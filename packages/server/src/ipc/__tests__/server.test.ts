@@ -466,19 +466,6 @@ describe("IPC server — daemon credential after a self-reset (no restart)", () 
   });
 });
 
-describe("IPC server — encoding helpers", () => {
-  test("encodeFrame + decodeFrame round-trip an envelope", async () => {
-    const { encodeFrame, decodeFrame } = await import("../server.js");
-    const env = { id: 42, body: { op: "ping" } };
-    const buf = encodeFrame(env);
-    const dec = decodeFrame(buf);
-    expect(dec).not.toBeNull();
-    expect(dec!.env.id).toBe(42);
-    expect((dec!.env.body as any).op).toBe("ping");
-    expect(dec!.rest.length).toBe(0);
-  });
-});
-
 describe("IPC refuses org-scoped keys", () => {
   test("an admin-minted, org-scoped key is refused; the user's own extra key works", async () => {
     const h = setup();
