@@ -153,24 +153,3 @@ async function handleEnvelope(
   // pending responses on the same socket if a handler ran concurrently.
   socket.write(Buffer.concat([lenBuf, buf as unknown as Buffer]));
 }
-
-// ---------------------------------------------------------------------------
-// Small helper exposed for tests — pack/unpack frames against a buffer.
-// ---------------------------------------------------------------------------
-
-/** Encode an envelope onto the wire (length-prefix + msgpack body). */
-export function encodeFrame(env: Envelope): Buffer {
-  const body = packr.pack(env);
-  const lenBuf = Buffer.alloc(4);
-  lenBuf.writeUInt32BE(body.length, 0);
-  return Buffer.concat([lenBuf, body as unknown as Buffer]);
-}
-
-/** Decode a single frame from a buffer, returning the envelope + leftover. */
-export function decodeFrame(buf: Buffer): { env: Envelope; rest: Buffer } | null {
-  if (buf.length < 4) return null;
-  const len = buf.readUInt32BE(0);
-  if (buf.length < 4 + len) return null;
-  const env = unpackr.unpack(buf.subarray(4, 4 + len)) as Envelope;
-  return { env, rest: buf.subarray(4 + len) };
-}
