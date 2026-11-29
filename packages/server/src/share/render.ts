@@ -25,25 +25,6 @@ export function escapeHtml(value: string): string {
 
 // --- File classification ---
 
-/** Extensions the shared MIME map does not cover but a browser can play. */
-const EXTRA_MIME: Record<string, string> = {
-  avif: "image/avif",
-  bmp: "image/bmp",
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  ogg: "audio/ogg",
-  oga: "audio/ogg",
-  opus: "audio/ogg",
-  m4a: "audio/mp4",
-  aac: "audio/aac",
-  flac: "audio/flac",
-  mp4: "video/mp4",
-  m4v: "video/mp4",
-  webm: "video/webm",
-  mov: "video/quicktime",
-  ogv: "video/ogg",
-};
-
 /**
  * Extensions that browsers render as an active document. These are never
  * previewed and never served with their own content type: download only.
@@ -104,8 +85,7 @@ export function classifyShareFile(path: string): ShareFileType {
   }
   if (HTML_EXT.has(ext)) return { mime: "text/html", kind: "html", downloadOnly: false };
 
-  let mime = detectMimeType(path);
-  if (mime === "application/octet-stream" && EXTRA_MIME[ext]) mime = EXTRA_MIME[ext];
+  const mime = detectMimeType(path);
 
   if (mime === "image/svg+xml" || mime === "text/html") {
     return { mime: "application/octet-stream", kind: "none", downloadOnly: true };

@@ -1,5 +1,32 @@
 import { describe, it, expect } from "bun:test";
-import { copiedMimeType, detectMimeType, withUtf8Charset } from "../mime.js";
+import { copiedMimeType, detectMimeType, isIndexableMimeType, withUtf8Charset } from "../mime.js";
+
+describe("media types", () => {
+  const cases: [string, string][] = [
+    ["a.avif", "image/avif"],
+    ["a.bmp", "image/bmp"],
+    ["a.mp3", "audio/mpeg"],
+    ["a.wav", "audio/wav"],
+    ["a.ogg", "audio/ogg"],
+    ["a.oga", "audio/ogg"],
+    ["a.opus", "audio/ogg"],
+    ["a.m4a", "audio/mp4"],
+    ["a.aac", "audio/aac"],
+    ["a.flac", "audio/flac"],
+    ["a.mp4", "video/mp4"],
+    ["a.m4v", "video/mp4"],
+    ["a.webm", "video/webm"],
+    ["a.mov", "video/quicktime"],
+    ["a.ogv", "video/ogg"],
+  ];
+
+  for (const [path, type] of cases) {
+    it(`detects ${path} as ${type} and does not index it`, () => {
+      expect(detectMimeType(path)).toBe(type);
+      expect(isIndexableMimeType(type)).toBe(false);
+    });
+  }
+});
 
 describe("detectMimeType", () => {
   // Standard extensions

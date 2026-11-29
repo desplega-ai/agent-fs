@@ -9,6 +9,23 @@ const MIME_MAP: Record<string, string> = {
   svg: "image/svg+xml",
   webp: "image/webp",
   ico: "image/x-icon",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  // Audio
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  // Video
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  ogv: "video/ogg",
   // Documents
   pdf: "application/pdf",
   // Text/code
