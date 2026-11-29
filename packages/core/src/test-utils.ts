@@ -41,6 +41,7 @@ export async function isMinioAvailable(): Promise<boolean> {
  */
 export function createTestDb(): DB {
   const sqlite = new Database(":memory:");
+  sqlite.exec("PRAGMA busy_timeout=5000;");
   sqliteVec.load(sqlite);
   sqlite.exec("PRAGMA journal_mode=WAL;");
   sqlite.exec("PRAGMA foreign_keys=ON;");

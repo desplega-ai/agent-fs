@@ -210,4 +210,47 @@ describe("Database initialization", () => {
       .get() as { journal_mode: string };
     expect(result.journal_mode).toBe("wal");
   });
+
+  test("startup waits for an exclusive lock before enabling WAL", async () => {
+    const testDbPath = makeTestDbPath();
+    const locker = Bun.spawn([
+      process.execPath,
+      "--eval",
+      `
+        import ${JSON.stringify(join(import.meta.dir, "../setup-sqlite.ts"))};
+        import { Database } from "bun:sqlite";
+        const sqlite = new Database(${JSON.stringify(testDbPath)});
+        sqlite.exec("CREATE TABLE lock_control (id INTEGER); BEGIN EXCLUSIVE;");
+        console.log("locked");
+        await Bun.stdin.stream().getReader().read();
+        await Bun.sleep(500);
+        sqlite.exec("COMMIT;");
+        sqlite.close();
+      `,
+    ], { stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 5_000 });
+    const stderr = new Response(locker.stderr).text();
+
+    try {
+      const reader = locker.stdout.getReader();
+      const { value } = await reader.read();
+      reader.releaseLock();
+      expect(new TextDecoder().decode(value)).toBe("locked\n");
+      // The child releases the lock independently while createDatabase blocks.
+      locker.stdin.end();
+      const db = createDatabase(testDbPath);
+      const sqlite = (db as any).$client as Database;
+      try {
+        expect(sqlite.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+        expect(sqlite.query("SELECT name FROM sqlite_master WHERE name = 'users'").get())
+          .toEqual({ name: "users" });
+      } finally {
+        sqlite.close();
+      }
+      expect(await locker.exited).toBe(0);
+      expect(await stderr).toBe("");
+    } finally {
+      locker.kill();
+      await locker.exited;
+    }
+  }, 10_000);
 });
