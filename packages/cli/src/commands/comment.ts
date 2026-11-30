@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
+import { parseNumericFlagOrExit } from "./ops.js";
 import { collect } from "./collect.js";
 
 export function commentCommands(
@@ -53,11 +54,12 @@ export function commentCommands(
           params.quote = { exact: opts.quote, prefix: opts.quotePrefix, suffix: opts.quoteSuffix };
         }
         if (opts.line) {
-          params.lineStart = parseInt(opts.line);
-          params.lineEnd = parseInt(opts.line);
+          const line = parseNumericFlagOrExit(opts.line, "line");
+          params.lineStart = line;
+          params.lineEnd = line;
         }
-        if (opts.lineStart) params.lineStart = parseInt(opts.lineStart);
-        if (opts.lineEnd) params.lineEnd = parseInt(opts.lineEnd);
+        if (opts.lineStart) params.lineStart = parseNumericFlagOrExit(opts.lineStart, "line-start");
+        if (opts.lineEnd) params.lineEnd = parseNumericFlagOrExit(opts.lineEnd, "line-end");
         if (opts.mention.length > 0) params.mentions = opts.mention;
         const result = await callOp("comment-add", params);
         console.log(JSON.stringify(result, null, 2));
@@ -110,8 +112,8 @@ export function commentCommands(
         if (path) params.path = path;
         if (opts.prefix !== undefined) params.pathPrefix = opts.prefix;
         if (opts.resolved) params.resolved = true;
-        if (opts.limit) params.limit = parseInt(opts.limit);
-        if (opts.offset) params.offset = parseInt(opts.offset);
+        if (opts.limit) params.limit = parseNumericFlagOrExit(opts.limit, "limit");
+        if (opts.offset) params.offset = parseNumericFlagOrExit(opts.offset, "offset");
         const result = await callOp("comment-list", params);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
