@@ -27,7 +27,8 @@ export async function tail(
   }
 
   const content = new TextDecoder().decode(body);
-  const lines = content.split("\n");
+  const endsWithNewline = content.endsWith("\n");
+  const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
   const totalLines = lines.length;
 
   const start = Math.max(0, totalLines - n);
@@ -35,7 +36,7 @@ export async function tail(
   const truncated = start > 0;
 
   return {
-    content: sliced.join("\n"),
+    content: sliced.join("\n") + (endsWithNewline ? "\n" : ""),
     totalLines,
     truncated,
   };
