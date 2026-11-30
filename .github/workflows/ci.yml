@@ -173,7 +173,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(Dockerfile$|docker/|docker-compose\.yml$|package\.json$|bun\.lock$|scripts/smoke-server-compose\.sh$|\.github/workflows/ci\.yml$)'; then
+          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(Dockerfile$|\.dockerignore$|docker/|docker-compose\.yml$|package\.json$|bun\.lock$|scripts/smoke-server-compose\.sh$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
