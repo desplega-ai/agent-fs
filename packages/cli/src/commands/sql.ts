@@ -3,6 +3,7 @@ import type { ApiClient } from "../api-client.js";
 import { getConfig, getOpDefinition } from "@/core";
 import { outputResult } from "../formatters.js";
 import { collect } from "./collect.js";
+import { parseNumericFlagOrExit } from "./ops.js";
 
 const FORMATS = new Set(["csv", "tsv", "parquet", "xlsx", "json", "ndjson", "sqlite", "duckdb"]);
 
@@ -90,7 +91,7 @@ Examples:
       }
 
       if (opts.maxRows !== undefined) {
-        params.maxRows = parseInt(opts.maxRows);
+        params.maxRows = parseNumericFlagOrExit(opts.maxRows, "max-rows");
       }
 
       try {
