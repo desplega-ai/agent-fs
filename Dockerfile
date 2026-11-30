@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM oven/bun:1.4.4 AS builder
 
 WORKDIR /app
@@ -13,9 +14,15 @@ COPY packages/just-bash/package.json packages/just-bash/
 # never mounts FUSE.
 COPY packages/fuse-helper-linux-x64/package.json packages/fuse-helper-linux-x64/
 COPY packages/fuse-helper-linux-arm64/package.json packages/fuse-helper-linux-arm64/
-RUN bun install --frozen-lockfile
+# The cache mount keeps downloaded packages across local rebuilds and never lands in a layer.
+RUN --mount=type=cache,id=bun-install-cache,target=/bun-install-cache,sharing=locked \
+    BUN_INSTALL_CACHE_DIR=/bun-install-cache bun install --frozen-lockfile
 
-COPY . .
+# Only what the CLI bundle reads: a COPY . . reran the build on any repo edit.
+# docs.ts embeds the skill text; core/src/version.ts reads the root package.json.
+COPY bunfig.toml tsconfig.json tsconfig.base.json ./
+COPY skills/agent-fs/SKILL.md skills/agent-fs/
+COPY packages/ packages/
 RUN bun run build
 
 FROM oven/bun:1.4.4-slim
@@ -33,7 +40,10 @@ COPY docker/prune-node-modules.sh /usr/local/bin/prune-node-modules
 # Prune in the same step as the install so the removed files never reach a
 # layer: GPU and other-platform native builds, and bun's cache, were most of
 # the image. See docker/prune-node-modules.sh for what goes and why.
-RUN bun install --frozen-lockfile --production && prune-node-modules
+# The install cache sits in a cache mount; prune-node-modules still clears the default path.
+RUN --mount=type=cache,id=bun-install-cache,target=/bun-install-cache,sharing=locked \
+    BUN_INSTALL_CACHE_DIR=/bun-install-cache bun install --frozen-lockfile --production \
+    && prune-node-modules
 COPY --from=builder /app/packages/cli/dist/ packages/cli/dist/
 
 LABEL org.opencontainers.image.source="https://github.com/desplega-ai/agent-fs"

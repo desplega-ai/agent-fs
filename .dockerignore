@@ -26,3 +26,8 @@ litefs.yml
 scripts/
 docs/
 .github/
+# Tests never reach the CLI bundle; keep them out of the context.
+tests/
+packages/**/__tests__/
+packages/**/__manual_tests__/
+packages/**/*.test.ts
