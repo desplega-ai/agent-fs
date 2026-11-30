@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { dispatchOp } from "../index.js";
 import { createTestContext } from "../../test-utils.js";
+import { ValidationError } from "../../errors.js";
 
 describe("write + cat operations", () => {
   test("write creates file and cat reads it back", async () => {
@@ -551,6 +552,22 @@ describe("grep operation", () => {
       path: "/",
     });
     expect((result as any).matches.length).toBeGreaterThan(0);
+  });
+
+  test("grep turns an invalid regex into a validation error", async () => {
+    const { ctx } = createTestContext();
+
+    let caught: unknown;
+    try {
+      await dispatchOp(ctx, "grep", { pattern: "(", path: "/" });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ValidationError);
+    expect((caught as ValidationError).message).toContain("Invalid regular expression");
+    expect((caught as ValidationError).field).toBe("pattern");
+    expect((caught as any).suggestion).toContain("Escape special characters");
   });
 });
 

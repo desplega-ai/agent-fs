@@ -78,8 +78,17 @@ export async function grep(
   params: GrepParams,
   timeoutMs = GREP_TIMEOUT_MS
 ): Promise<GrepResult> {
-  // Compile here so an invalid pattern throws the same SyntaxError as before.
-  new RegExp(params.pattern);
+  // Compile here so callers get a 4xx validation error instead of a worker
+  // SyntaxError that the server maps to a generic 500.
+  try {
+    new RegExp(params.pattern);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new ValidationError(`Invalid grep pattern: ${message}`, {
+      field: "pattern",
+      suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
+    });
+  }
   const pathPattern = likePrefix(normalizePrefix(params.path));
   const raw = (ctx.db as any).$client as Database;
 
