@@ -222,6 +222,7 @@ export {
 export { canRenderPdfPages } from "./search/pdf.js";
 export { prepareImageEmbeddings, scheduleImageEmbeddings } from "./search/image-embedding.js";
 export { startVectorSearchWorker } from "./search/vector-worker.js";
+export { startFtsSearchWorker, stopFtsSearchWorker, ftsWorkerRunning, runFts } from "./search/fts-worker.js";
 export type { EmbeddingProvider } from "./search/embeddings/index.js";
 export { generateOpenAPISpec } from "./openapi.js";
 export * from "./webhooks/index.js";

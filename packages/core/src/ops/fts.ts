@@ -1,5 +1,5 @@
 import type { OpContext } from "./types.js";
-import { ftsQuery, type FtsMatch } from "../search/fts.js";
+import { runFts, type FtsMatch } from "../search/fts-worker.js";
 import { withLeadingSlash } from "./paths.js";
 
 export interface FtsParams {
@@ -25,7 +25,7 @@ export async function fts(
   params: FtsParams
 ): Promise<FtsResult> {
   const started = performance.now();
-  const results = ftsQuery(ctx.db, {
+  const results = await runFts(ctx.db, {
     pattern: params.pattern,
     driveId: ctx.driveId,
     pathPrefix: params.path ? withLeadingSlash(params.path) : undefined,

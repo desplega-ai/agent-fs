@@ -16,6 +16,7 @@ import {
   scheduleImageEmbeddings,
   migrationCpuShare,
   startVectorSearchWorker,
+  startFtsSearchWorker,
   startServerTelemetry,
   isWebhookWorkerEnabled,
   startWebhookWorker,
@@ -140,15 +141,27 @@ const server = Bun.serve({
 console.log(`agent-fs daemon running on http://${server.hostname}:${server.port}`);
 
 if (ftsMigrationPending) {
-  runFtsMigration(sqlite, { log: (msg) => console.log(msg) }).catch((err) => {
-    console.error("search index migration failed (will resume on next start):", err);
-  });
+  runFtsMigration(sqlite, { log: (msg) => console.log(msg) })
+    .catch((err) => {
+      console.error("search index migration failed (will resume on next start):", err);
+    })
+    // While files_fts_legacy exists startFtsSearchWorker() declined to start,
+    // so nothing was started below. Now that the rename is done, try again.
+    .finally(() => startFtsSearchWorker(sqlite, getDbPath(), { log: (msg) => console.log(msg) }));
 }
 
 // Vector KNN scans every stored vector and can take seconds (the first scan
 // after a restart reads the whole table from disk). Running it on a worker
 // thread keeps /health and every other request answering meanwhile.
 startVectorSearchWorker(sqlite, getDbPath());
+
+// FTS5 spends its time inside SQLite too: the MATCH scan, the ORDER BY rank
+// over every candidate, and snippet() per returned row. A query matching a
+// common token can be slow enough to stall the whole server, so the keyword
+// half of search moves off-thread here as well. runFtsMigration() may still be
+// running; startFtsSearchWorker declines to start while files_fts_legacy
+// exists, and searches just run inline in the meantime.
+startFtsSearchWorker(sqlite, getDbPath(), { log: (msg) => console.log(msg) });
 
 if (provider && embeddingMigration) {
   embeddingMigration

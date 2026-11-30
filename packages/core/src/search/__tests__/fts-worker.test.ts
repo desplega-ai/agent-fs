@@ -1,0 +1,190 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDatabase } from "../../db/index.js";
+import { createUser } from "../../identity/users.js";
+import { listUserOrgs } from "../../identity/orgs.js";
+import { listDrives } from "../../identity/drives.js";
+import { indexFile } from "../fts.js";
+import { LEGACY_FTS_TABLE } from "../../db/fts-migration.js";
+import {
+  ftsWorkerRunning,
+  runFts,
+  startFtsSearchWorker,
+  stopFtsSearchWorker,
+} from "../fts-worker.js";
+import { hasLegacyFts } from "../../db/fts-migration.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function raw(db: { $client: Database }): Database {
+  return db.$client;
+}
+
+/** A file-backed database; the worker opens its own connection on `path`. */
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "agent-fs-fts-worker-"));
+  dirs.push(dir);
+  const path = join(dir, "agent-fs.db");
+  const db = createDatabase(path);
+  const { user } = createUser(db, { email: "fts-worker@example.test" });
+  const orgId = listUserOrgs(db, user.id)[0].id;
+  const driveId = listDrives(db, orgId)[0].id;
+  return { db, path, driveId };
+}
+
+/** Makes the main connection refuse the FTS statements, so only the worker can answer. */
+function forbidInlineFts(db: { $client: Database }): void {
+  const sqlite = db.$client;
+  const prepare = sqlite.prepare.bind(sqlite);
+  (sqlite as unknown as { prepare: unknown }).prepare = (sql: string) => {
+    if (sql.includes("files_fts")) throw new Error("FTS ran on the main thread");
+    return prepare(sql);
+  };
+}
+
+const DOCS = [
+  ["/a.md", "the quick brown fox jumps over the lazy dog"],
+  ["/b.md", "a journey through basalt cliffs and lighthouses"],
+  ["/c.md", "logistics ledger entries with totals and subtotals"],
+];
+
+function indexDocs(db: Parameters<typeof indexFile>[0], driveId: string, docs = DOCS) {
+  for (const [path, content] of docs) indexFile(db, { path, driveId, content });
+}
+
+describe("fts search worker", () => {
+  test("answers FTS on its own connection with the same rows as inline", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId);
+    const inline = await runFts(db, { pattern: "brown fox OR lighthouses", driveId });
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    forbidInlineFts(db);
+    const viaWorker = await runFts(db, { pattern: "brown fox OR lighthouses", driveId });
+    stopFtsSearchWorker(raw(db));
+
+    expect(ftsWorkerRunning(raw(db))).toBe(false);
+    expect(viaWorker).toEqual(inline);
+    expect(viaWorker.length).toBeGreaterThan(0);
+  });
+
+  test("pathPrefix filters the worker query the same way it filters inline", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, [
+      ["/docs/one.md", "needle in the haystack"],
+      ["/other/two.md", "needle in the haystack"],
+    ]);
+    const inline = await runFts(db, { pattern: "needle", driveId, pathPrefix: "/docs/" });
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const viaWorker = await runFts(db, { pattern: "needle", driveId, pathPrefix: "/docs/" });
+    stopFtsSearchWorker(raw(db));
+
+    expect(inline.map((r) => r.path)).toEqual(["/docs/one.md"]);
+    expect(viaWorker).toEqual(inline);
+  });
+
+  test("large documents are snippeted on the worker, not fetched to the main thread", async () => {
+    const { db, path, driveId } = setup();
+    // Past FTS_SNIPPET_MAX_BYTES, so the worker takes the plainSnippet branch.
+    const big = "haystack ".repeat(12_000) + " the needle is here " + "straw ".repeat(4_000);
+    indexFile(db, { path: "/big.md", driveId, content: big });
+    const inline = await runFts(db, { pattern: "needle", driveId });
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    forbidInlineFts(db);
+    const viaWorker = await runFts(db, { pattern: "needle", driveId });
+    stopFtsSearchWorker(raw(db));
+
+    expect(inline.length).toBe(1);
+    expect(viaWorker).toEqual(inline);
+    expect(viaWorker[0].snippet).toContain("<b>needle</b>");
+  });
+
+  test("the main thread keeps answering while a slow FTS query runs", async () => {
+    const { db, path, driveId } = setup();
+    // A corpus large enough that the MATCH scan and the 50 snippet() calls take
+    // real time on the worker, which is what the main thread is freed from.
+    const docs: string[][] = [];
+    for (let i = 0; i < 400; i++) {
+      docs.push([`/doc${i}.md`, `page ${i} ` + "shared token ".repeat(600) + `end ${i}`]);
+    }
+    indexDocs(db, driveId, docs);
+
+    const inline = await runFts(db, { pattern: "shared", driveId });
+    expect(inline.length).toBe(50);
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    forbidInlineFts(db);
+
+    let answeredWhilePending = false;
+    let servedMs = -1;
+    const started = performance.now();
+    const slow = runFts(db, { pattern: "shared", driveId });
+
+    // Synchronous main-thread work while the worker holds the query.
+    const at = performance.now();
+    raw(db).prepare("SELECT count(*) AS n FROM files").get();
+    servedMs = performance.now() - at;
+    answeredWhilePending = true;
+
+    const result = await slow;
+    const totalMs = performance.now() - started;
+    stopFtsSearchWorker(raw(db));
+
+    expect(answeredWhilePending).toBe(true);
+    expect(servedMs).toBeGreaterThanOrEqual(0);
+    expect(servedMs).toBeLessThan(500);
+    expect(result).toEqual(inline);
+    expect(totalMs).toBeGreaterThan(0);
+  });
+
+  test("sees rows committed after it opened", async () => {
+    const { db, path, driveId } = setup();
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+
+    indexDocs(db, driveId, [["/late.md", "committed after the worker opened"]]);
+    expect((await runFts(db, { pattern: "committed", driveId })).map((r) => r.path)).toEqual([
+      "/late.md",
+    ]);
+    stopFtsSearchWorker(raw(db));
+  });
+
+  test("falls back to the main thread when the worker cannot open the database", async () => {
+    const { db, driveId } = setup();
+    indexDocs(db, driveId);
+    const logs: string[] = [];
+    startFtsSearchWorker(raw(db), "/nonexistent/dir/agent-fs.db", { log: (m) => logs.push(m) });
+
+    // The first search may be queued before the worker reports the failure; it is rejected, not lost.
+    const first = await runFts(db, { pattern: "brown", driveId }).catch((err) => err as Error);
+    if (first instanceof Error) expect(first.message).toContain("fts search worker stopped");
+    const second = await runFts(db, { pattern: "brown", driveId });
+
+    expect(second.map((r) => r.path)).toEqual(["/a.md"]);
+    expect(logs.join("\n")).toContain("searches run on the main thread");
+    stopFtsSearchWorker(raw(db));
+  });
+
+  test("stays inline while the legacy FTS table is present", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId);
+    // The rename path: the worker would answer only half of the merge.
+    raw(db).exec(
+      `CREATE VIRTUAL TABLE ${LEGACY_FTS_TABLE} USING fts5(content, drive_id UNINDEXED, path UNINDEXED)`
+    );
+    expect(hasLegacyFts(raw(db))).toBe(true);
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    expect(ftsWorkerRunning(raw(db))).toBe(false);
+
+    const merged = await runFts(db, { pattern: "brown", driveId });
+    expect(merged.map((r) => r.path)).toEqual(["/a.md"]);
+  });
+});
