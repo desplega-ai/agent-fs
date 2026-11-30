@@ -78,8 +78,21 @@ export async function grep(
   params: GrepParams,
   timeoutMs = GREP_TIMEOUT_MS
 ): Promise<GrepResult> {
-  // Compile here so an invalid pattern throws the same SyntaxError as before.
-  new RegExp(params.pattern);
+  // Compile once here so an invalid pattern fails before the query and the
+  // worker. Anything other than an AgentFSError reaches the error handler
+  // mapped to a 500, so the SyntaxError has to become a ValidationError.
+  // (The result itself is unused; the worker recompiles.)
+  try {
+    void new RegExp(params.pattern);
+  } catch (err) {
+    throw new ValidationError(
+      `grep pattern "${params.pattern}" is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`,
+      {
+        field: "pattern",
+        suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
+      }
+    );
+  }
   const pathPattern = likePrefix(normalizePrefix(params.path));
   const raw = (ctx.db as any).$client as Database;
 
