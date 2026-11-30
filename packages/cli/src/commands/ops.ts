@@ -20,19 +20,50 @@ const SINCE_UNIT_MS: Record<string, number> = {
 };
 
 /**
+ * True when the server's `z.coerce.date()` will accept the value: an ISO-8601
+ * date, a date-like string `Date.parse` understands, or a finite epoch number.
+ */
+export function isParseableSince(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  if (Number.isFinite(Number(trimmed))) return true;
+  return !Number.isNaN(Date.parse(trimmed));
+}
+
+/**
  * Resolve a relative duration shorthand (e.g. "1h", "24h", "7d", "30m", "1w")
  * to an absolute ISO-8601 timestamp (now minus the duration). The `recent` op's
  * `since` field is a coerced Date server-side (`z.coerce.date()`), so durations
- * must be resolved client-side — `new Date("1h")` is an Invalid Date. Any value
- * that is not a bare <number><unit> token is returned unchanged, so real ISO
- * strings / epoch values still reach the server's coercion untouched.
+ * must be resolved client-side — `new Date("1h")` is an Invalid Date.
+ *
+ * Two inputs are rejected instead of reaching the server:
+ *
+ * - A value that is neither a duration nor a parseable date (`90min`, `1.5h`,
+ *   `yesterday`). `new Date("yesterday")` is an Invalid Date, so these only
+ *   ever produced a bare "since: Invalid date" 400 that named none of the
+ *   forms that actually work.
+ * - A duration whose result falls outside the representable Date range
+ *   (`99999999w`). `toISOString()` on an Invalid Date throws RangeError, which
+ *   used to escape as an uncaught exception and print a page of the minified
+ *   bundle above the message.
+ *
+ * Values that are already a date the server accepts are returned untouched.
  */
 export function resolveSinceDuration(value: string): string {
   const match = /^(\d+)\s*([smhdw])$/i.exec(value.trim());
-  if (!match) return value;
+  if (!match) {
+    if (isParseableSince(value)) return value;
+    throw new Error(
+      `--since ${value} is not a valid duration or date; use a duration (1h, 24h, 7d) or an ISO-8601 date`
+    );
+  }
   const amount = parseInt(match[1], 10);
   const unitMs = SINCE_UNIT_MS[match[2].toLowerCase()];
-  return new Date(Date.now() - amount * unitMs).toISOString();
+  const resolved = new Date(Date.now() - amount * unitMs);
+  if (Number.isNaN(resolved.getTime())) {
+    throw new Error(`--since ${value} is out of range`);
+  }
+  return resolved.toISOString();
 }
 
 /**
@@ -249,9 +280,17 @@ export function registerOpCommands(
 
       // `recent --since` advertises a duration shorthand (1h, 24h, 7d); the
       // server coerces `since` to a Date, so resolve durations to an absolute
-      // ISO timestamp here. ISO/epoch values pass through unchanged.
+      // ISO timestamp here. ISO/epoch values pass through unchanged. Guarded
+      // here because the move to the top-level try would mean a bad duration
+      // is reported as a connect/daemon failure, and a rejection has to exit 1
+      // with the reason in place — before any request goes out.
       if (def.name === "recent" && typeof params.since === "string") {
-        params.since = resolveSinceDuration(params.since);
+        try {
+          params.since = resolveSinceDuration(params.since);
+        } catch (err: any) {
+          console.error(`Error: ${err.message}`);
+          process.exit(1);
+        }
       }
 
       // `--raw` is CLI-only display sugar (skip the line-number gutter); the
