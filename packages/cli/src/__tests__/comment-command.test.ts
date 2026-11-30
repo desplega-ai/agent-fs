@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { commentCommands } from "../commands/comment.js";
 import type { ApiClient } from "../api-client.js";
 
@@ -212,6 +212,56 @@ describe("comment commands", () => {
         op: "comment-notification-read",
         params: { all: true, kinds: ["mention"], driveId: "drive-2" },
       },
+    ]);
+  });
+
+  /**
+   * `comment list --limit` went through a bare `parseInt`, so "abc" reached the
+   * server as `null` (a schema error that never names the flag) and "2x" was
+   * silently read as 2. Both must now fail in the CLI before any request.
+   */
+  test("comment list rejects a non-integer --limit before sending a request", async () => {
+    const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    const client = {
+      callOp: async (_orgId: string, op: string, params: Record<string, unknown>) => {
+        calls.push({ op, params });
+        return { comments: [] };
+      },
+    } as Pick<ApiClient, "callOp"> as ApiClient;
+    const command = commentCommands(client, () => "org-1", () => "drive-2");
+
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const exit = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit ${code}`);
+    }) as typeof process.exit);
+    try {
+      await expect(
+        command.parseAsync(["list", "--prefix", "/", "--limit", "2x"], { from: "user" })
+      ).rejects.toThrow(/exit 1|expects an integer/);
+      expect(error.mock.calls.map((c) => String(c[0])).join("\n")).toContain(
+        'Error: --limit expects an integer, got "2x"'
+      );
+      expect(calls).toEqual([]);
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  test("comment list still parses a valid --limit", async () => {
+    const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    const client = {
+      callOp: async (_orgId: string, op: string, params: Record<string, unknown>) => {
+        calls.push({ op, params });
+        return { comments: [] };
+      },
+    } as Pick<ApiClient, "callOp"> as ApiClient;
+    const command = commentCommands(client, () => "org-1", () => "drive-2");
+
+    await command.parseAsync(["list", "--prefix", "/", "--limit", "25"], { from: "user" });
+
+    expect(calls).toEqual([
+      { op: "comment-list", params: { pathPrefix: "/", limit: 25, driveId: "drive-2" } },
     ]);
   });
 });
