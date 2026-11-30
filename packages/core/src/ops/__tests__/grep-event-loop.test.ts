@@ -67,8 +67,13 @@ describe("grep keeps the event loop responsive", () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 
-  test("an invalid pattern still throws a SyntaxError", async () => {
+  test("an invalid pattern is a validation error, not a raw SyntaxError", async () => {
     const { ctx } = createTestContext();
-    await expect(dispatchOp(ctx, "grep", { pattern: "(", path: "/" })).rejects.toThrow(SyntaxError);
+    const err = (await dispatchOp(ctx, "grep", { pattern: "(", path: "/" }).catch(
+      (e) => e
+    )) as ValidationError;
+    expect(err).toBeInstanceOf(ValidationError);
+    expect(err.code).toBe("VALIDATION_ERROR");
+    expect(err.field).toBe("pattern");
   });
 });
