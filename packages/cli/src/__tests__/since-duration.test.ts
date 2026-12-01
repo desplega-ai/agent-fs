@@ -12,7 +12,7 @@ describe("resolveSinceDuration", () => {
     const before = Date.now();
     const iso = resolveSinceDuration("1h");
     const after = Date.now();
-    const t = Date.parse(iso);
+    const t = Date.parse(String(iso));
     expect(Number.isNaN(t)).toBe(false);
     // Should be roughly one hour before now (allow slop for the two Date.now calls).
     expect(after - 3_600_000 - t).toBeGreaterThanOrEqual(-5);
@@ -29,14 +29,14 @@ describe("resolveSinceDuration", () => {
       ["2w", 2 * 604_800_000],
     ];
     for (const [input, ms] of cases) {
-      const t = Date.parse(resolveSinceDuration(input));
+      const t = Date.parse(String(resolveSinceDuration(input)));
       expect(Math.abs(now - ms - t)).toBeLessThanOrEqual(1000);
     }
   });
 
   test("is case-insensitive and tolerates inner whitespace", () => {
-    const a = Date.parse(resolveSinceDuration("1H"));
-    const b = Date.parse(resolveSinceDuration("1 h"));
+    const a = Date.parse(String(resolveSinceDuration("1H")));
+    const b = Date.parse(String(resolveSinceDuration("1 h")));
     expect(Number.isNaN(a)).toBe(false);
     expect(Number.isNaN(b)).toBe(false);
   });
@@ -46,27 +46,30 @@ describe("resolveSinceDuration", () => {
     expect(resolveSinceDuration(iso)).toBe(iso);
   });
 
-  test("passes date-only strings and epoch values through unchanged", () => {
-    // `new Date("2026-06-10")` and `new Date(1700000000000)` are valid, so the
-    // server's z.coerce.date() accepts them and they must not be rewritten.
-    expect(resolveSinceDuration("1700000000000")).toBe("1700000000000");
+  test("passes date-only strings through unchanged and serializes epochs as numbers", () => {
+    // A JSON string epoch is rejected by the recent schema; send a number.
+    expect(resolveSinceDuration("1700000000000")).toBe(1700000000000);
     expect(resolveSinceDuration("2026-06-10")).toBe("2026-06-10");
+    expect(resolveSinceDuration(" 2026-06-10T18:19:06.068Z ")).toBe(
+      "2026-06-10T18:19:06.068Z"
+    );
   });
 
   test("rejects an out-of-range duration instead of throwing RangeError", () => {
     // `Date.now() - amount * unitMs` underflows the representable Date range,
     // so toISOString() used to throw RangeError uncaught and dump the bundle.
     expect(() => resolveSinceDuration("99999999w")).toThrow(
-      "--since 99999999w is out of range"
+      /--since must be a duration .* or an ISO-8601 date/
     );
-    // A digit string long enough that the product is Infinity.
-    expect(() => resolveSinceDuration("1" + "0".repeat(24) + "s")).toThrow(/out of range/);
+    expect(() => resolveSinceDuration("1" + "0".repeat(24) + "s")).toThrow(
+      /--since must be a duration .* or an ISO-8601 date/
+    );
   });
 
   test("rejects a near-miss duration with a hint naming the accepted forms", () => {
     for (const bad of ["90min", "1.5h", "2days", "1 h ago"]) {
       expect(() => resolveSinceDuration(bad)).toThrow(
-        /--since .* is not a valid duration or date; use a duration \(1h, 24h, 7d\) or an ISO-8601 date/
+        /--since must be a duration \(30s, 10m, 2h, 5d, 2w\) or an ISO-8601 date/
       );
     }
   });
@@ -74,9 +77,9 @@ describe("resolveSinceDuration", () => {
   test("rejects a token the server could never coerce", () => {
     // `new Date("yesterday")` is an Invalid Date: this used to travel to the
     // server and come back as a bare "since: Invalid date" 400.
-    expect(() => resolveSinceDuration("yesterday")).toThrow(/not a valid duration or date/);
-    expect(() => resolveSinceDuration("1y")).toThrow(/not a valid duration or date/);
-    expect(() => resolveSinceDuration("")).toThrow(/not a valid duration or date/);
+    expect(() => resolveSinceDuration("yesterday")).toThrow(/must be a duration/);
+    expect(() => resolveSinceDuration("1y")).toThrow(/must be a duration/);
+    expect(() => resolveSinceDuration("")).toThrow(/must be a duration/);
   });
 });
 
@@ -87,8 +90,8 @@ describe("isParseableSince", () => {
     }
   });
 
-  test("rejects empty, non-numeric and unparseable values", () => {
-    for (const bad of ["", " ", "yesterday", "1y", "1h", "abc", "Infinity"]) {
+  test("rejects empty, non-numeric and out-of-range epochs", () => {
+    for (const bad of ["", " ", "yesterday", "1y", "1h", "abc", "Infinity", "99999999999999999"]) {
       expect(isParseableSince(bad)).toBe(false);
     }
   });
