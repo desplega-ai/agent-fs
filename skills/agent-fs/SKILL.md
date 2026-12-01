@@ -181,7 +181,7 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 | `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
-| `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity (e.g., `--since 24h`) |
+| `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity. `--since` accepts `<integer><s\|m\|h\|d\|w>` (`90m`, `24h`, `2w`) or an ISO-8601 date; malformed or out-of-range values fail locally. |
 | `reindex` | `agent-fs reindex [path]` | Re-index files with failed/missing embeddings. Skip `indexed` and `skipped` files |
 
 **When to use which:**
