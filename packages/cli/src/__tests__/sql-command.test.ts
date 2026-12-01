@@ -100,12 +100,51 @@ describe("sql --max-rows", () => {
     }
   });
 
+  test("rejects a bad --max-rows during parsing, before root preAction", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const client = {
+      callOp: async (_orgId: string, _op: string, params: Record<string, unknown>) => {
+        calls.push(params);
+        return { rows: [], columns: [] };
+      },
+    } as Pick<ApiClient, "callOp"> as ApiClient;
+    let orgLookups = 0;
+    let preActions = 0;
+    const root = new Command("agent-fs").option("--org <id>");
+    root.hook("preAction", async () => {
+      preActions += 1;
+    });
+    root.addCommand(
+      sqlCommand(root, client, () => {
+        orgLookups += 1;
+        return "org-1";
+      })
+    );
+
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const exit = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit ${code}`);
+    }) as typeof process.exit);
+    try {
+      await expect(
+        root.parseAsync(["--org", "team", "sql", "SELECT 1", "--max-rows", "abc"], { from: "user" })
+      ).rejects.toThrow(/exit 1|expects an integer/);
+      expect(orgLookups).toBe(0);
+      expect(preActions).toBe(0);
+      expect(calls).toEqual([]);
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   test("still sends a valid --max-rows as a number", async () => {
     const calls: Array<Record<string, unknown>> = [];
     const cmd = makeSqlCommand((params) => calls.push(params));
 
     await cmd.parseAsync(["SELECT 1", "--max-rows", "10"], { from: "user" });
 
-    expect(calls).toEqual([{ query: "SELECT 1", maxRows: 10 }]);
+    expect(calls[0]).toMatchObject({ query: "SELECT 1", maxRows: 10 });
+    expect(typeof calls[0].maxRows).toBe("number");
   });
 });

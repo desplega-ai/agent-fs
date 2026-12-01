@@ -3,7 +3,7 @@ import type { ApiClient } from "../api-client.js";
 import { getConfig, getOpDefinition } from "@/core";
 import { outputResult } from "../formatters.js";
 import { collect } from "./collect.js";
-import { parseNumericFlagOrExit } from "./ops.js";
+import { numericOption } from "./ops.js";
 
 const FORMATS = new Set(["csv", "tsv", "parquet", "xlsx", "json", "ndjson", "sqlite", "duckdb"]);
 
@@ -48,7 +48,7 @@ export function sqlCommand(
       collect,
       [] as string[]
     )
-    .option("--max-rows <n>", "Max rows to return (default: 1000, max: 10000)")
+    .option("--max-rows <n>", "Max rows to return (default: 1000, max: 10000)", numericOption("max-rows"))
     .addHelpText(
       "after",
       `
@@ -62,7 +62,7 @@ Examples:
   echo "SELECT count(*) FROM '/data/events.ndjson'" | agent-fs sql
 `
     )
-    .action(async (queryArg: string | undefined, opts: { table: string[]; maxRows?: string }) => {
+    .action(async (queryArg: string | undefined, opts: { table: string[]; maxRows?: number }) => {
       let query = queryArg;
       if (query === undefined) {
         if (!process.stdin.isTTY) {
@@ -91,7 +91,7 @@ Examples:
       }
 
       if (opts.maxRows !== undefined) {
-        params.maxRows = parseNumericFlagOrExit(opts.maxRows, "max-rows");
+        params.maxRows = opts.maxRows;
       }
 
       try {

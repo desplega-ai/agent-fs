@@ -66,6 +66,11 @@ export function parseNumericFlagOrExit(value: unknown, flag: string): number {
   return parsed;
 }
 
+/** Commander option parser: validate during argument parsing, before preAction. */
+export function numericOption(flag: string): (value: string) => number {
+  return (value: string) => parseNumericFlagOrExit(value, flag);
+}
+
 const OP_COMMANDS: OpCommandDef[] = [
   { name: "write", args: [{ name: "path", required: true }], options: [{ flag: "--content <text>", description: "File content (reads stdin if omitted)" }, { flag: "--file <path>", description: "Read bytes from a local file and upload without text decoding" }, { flag: "-m, --message <msg>", description: "Version message" }, { flag: "--expected-version <n>", description: "Fail if file is not at this version (optimistic concurrency)" }] },
   { name: "cat", args: [{ name: "path", required: true }], options: [{ flag: "--offset <n>", description: "Line offset" }, { flag: "--limit <n>", description: "Max lines (default: 200 when stdout is a TTY, unlimited when piped/redirected)" }, { flag: "--raw", description: "Exact stored bytes: no line-number gutter" }] },

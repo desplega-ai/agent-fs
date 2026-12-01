@@ -248,6 +248,37 @@ describe("comment commands", () => {
     }
   });
 
+  test("rejects supplied empty numeric flags before sending a request", async () => {
+    const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    const client = {
+      callOp: async (_orgId: string, op: string, params: Record<string, unknown>) => {
+        calls.push({ op, params });
+        return {};
+      },
+    } as Pick<ApiClient, "callOp"> as ApiClient;
+    const command = commentCommands(client, () => "org-1", () => "drive-2");
+
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const exit = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit ${code}`);
+    }) as typeof process.exit);
+    try {
+      await expect(
+        command.parseAsync(["add", "/doc.md", "--body", "hi", "--line", ""], { from: "user" })
+      ).rejects.toThrow(/exit 1|expects an integer/);
+      await expect(
+        command.parseAsync(["list", "--limit="], { from: "user" })
+      ).rejects.toThrow(/exit 1|expects an integer/);
+      expect(calls).toEqual([]);
+      const stderr = error.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(stderr).toContain('--line expects an integer, got ""');
+      expect(stderr).toContain('--limit expects an integer, got ""');
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   test("comment list still parses a valid --limit", async () => {
     const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
     const client = {
