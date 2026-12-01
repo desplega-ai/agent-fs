@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
+import { numericOption } from "./ops.js";
 import { collect } from "./collect.js";
 
 export function commentCommands(
@@ -31,9 +32,9 @@ export function commentCommands(
     .command("add")
     .argument("<path>", "File path to comment on")
     .requiredOption("--body <text>", "Comment body")
-    .option("--line <n>", "Line number (sets both line-start and line-end)")
-    .option("--line-start <n>", "Start line")
-    .option("--line-end <n>", "End line")
+    .option("--line <n>", "Line number (sets both line-start and line-end)", numericOption("line"))
+    .option("--line-start <n>", "Start line", numericOption("line-start"))
+    .option("--line-end <n>", "End line", numericOption("line-end"))
     .option("--quoted-content <text>", "Quoted content from the file")
     .option("--quote <text>", "Exact text the comment anchors to (re-found after edits)")
     .option("--quote-prefix <text>", "Text just before --quote, to pick the right occurrence")
@@ -52,12 +53,12 @@ export function commentCommands(
         if (opts.quote) {
           params.quote = { exact: opts.quote, prefix: opts.quotePrefix, suffix: opts.quoteSuffix };
         }
-        if (opts.line) {
-          params.lineStart = parseInt(opts.line);
-          params.lineEnd = parseInt(opts.line);
+        if (opts.line !== undefined) {
+          params.lineStart = opts.line;
+          params.lineEnd = opts.line;
         }
-        if (opts.lineStart) params.lineStart = parseInt(opts.lineStart);
-        if (opts.lineEnd) params.lineEnd = parseInt(opts.lineEnd);
+        if (opts.lineStart !== undefined) params.lineStart = opts.lineStart;
+        if (opts.lineEnd !== undefined) params.lineEnd = opts.lineEnd;
         if (opts.mention.length > 0) params.mentions = opts.mention;
         const result = await callOp("comment-add", params);
         console.log(JSON.stringify(result, null, 2));
@@ -98,8 +99,8 @@ export function commentCommands(
     .argument("[path]", "File path to list comments for")
     .option("--prefix <path>", "Directory path prefix to list comments below")
     .option("--resolved", "Show resolved comments")
-    .option("--limit <n>", "Max results")
-    .option("--offset <n>", "Skip N results")
+    .option("--limit <n>", "Max results", numericOption("limit"))
+    .option("--offset <n>", "Skip N results", numericOption("offset"))
     .description("List comments")
     .action(async (path: string | undefined, opts: any) => {
       try {
@@ -110,8 +111,8 @@ export function commentCommands(
         if (path) params.path = path;
         if (opts.prefix !== undefined) params.pathPrefix = opts.prefix;
         if (opts.resolved) params.resolved = true;
-        if (opts.limit) params.limit = parseInt(opts.limit);
-        if (opts.offset) params.offset = parseInt(opts.offset);
+        if (opts.limit !== undefined) params.limit = opts.limit;
+        if (opts.offset !== undefined) params.offset = opts.offset;
         const result = await callOp("comment-list", params);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
