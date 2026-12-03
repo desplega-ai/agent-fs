@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Command } from "commander";
 import { registerOpCommands } from "../commands/ops.js";
+import { getOpDefinition } from "@/core";
 import type { ApiClient } from "../api-client.js";
 
 function makeRoot(onCall: (params: Record<string, unknown>) => void) {
@@ -51,6 +52,16 @@ describe("recent --since wire values", () => {
     });
     expect(calls[0].since).toBe(1700000000000);
     expect(typeof calls[0].since).toBe("number");
+  });
+
+  test("keeps a four-digit year as a date, so the server cutoff is that January 1", async () => {
+    const { program, calls } = makeRoot(() => {});
+    await program.parseAsync(["--org", "team", "recent", "/", "--since", "2026"], {
+      from: "user",
+    });
+    expect(calls[0].since).toBe("2026");
+    const parsed = getOpDefinition("recent")!.schema.parse(calls[0]) as { since: Date };
+    expect(parsed.since.toISOString()).toBe("2026-01-01T00:00:00.000Z");
   });
 
   test("trims a space-padded ISO timestamp before sending it", async () => {
