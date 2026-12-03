@@ -52,7 +52,8 @@ describe("on-write embedding queue", () => {
       const controlBase = heapBytes();
       let kept: string[] = [];
       for (let i = 0; i < FILES; i++) kept.push(Buffer.alloc(TEXT_CHARS, `k${i} `).toString());
-      expect(heapBytes() - controlBase).toBeGreaterThan(FILES * TEXT_CHARS * 0.9);
+      // Clear of the bound below by 4 MB, not near the full 24 MB: GC can free unrelated garbage between the two reads.
+      expect(heapBytes() - controlBase).toBeGreaterThan(QUEUE_BUDGET_CHARS + 4_000_000 + 4_000_000);
       kept = [];
 
       const base = heapBytes();

@@ -3,3 +3,9 @@
 **/.env
 **/.env.*
 .git
+# Tests never reach the bundle (tsconfig.app.json excludes __tests__, vite
+# bundles only imported files), so editing them must not rebuild the image.
+live/tests/
+live/test-results/
+live/playwright.config.ts
+live/src/**/__tests__/

@@ -451,6 +451,36 @@ describe("tail operation", () => {
     const result = await dispatchOp(ctx, "tail", { path: "/lines2.txt", lines: 2 });
     expect((result as any).content).toBe("line4\nline5");
   });
+
+  test("tail counts lines before a trailing newline", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/lines-trailing.txt", content: "a\nb\nc\n" });
+
+    const two = await dispatchOp(ctx, "tail", { path: "/lines-trailing.txt", lines: 2 });
+    expect(two).toMatchObject({ content: "b\nc\n", totalLines: 3, truncated: true });
+
+    const three = await dispatchOp(ctx, "tail", { path: "/lines-trailing.txt", lines: 3 });
+    expect(three).toMatchObject({ content: "a\nb\nc\n", totalLines: 3, truncated: false });
+
+    const ten = await dispatchOp(ctx, "tail", { path: "/lines-trailing.txt", lines: 10 });
+    expect(ten).toMatchObject({ content: "a\nb\nc\n", totalLines: 3, truncated: false });
+  });
+
+  test("tail keeps no-trailing-newline behavior", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/lines-no-trailing.txt", content: "a\nb\nc" });
+
+    const result = await dispatchOp(ctx, "tail", { path: "/lines-no-trailing.txt", lines: 2 });
+    expect(result).toMatchObject({ content: "b\nc", totalLines: 3, truncated: true });
+  });
+
+  test("tail returns empty content for an empty file", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/empty-tail.txt", content: "" });
+
+    const result = await dispatchOp(ctx, "tail", { path: "/empty-tail.txt", lines: 2 });
+    expect((result as any).content).toBe("");
+  });
 });
 
 describe("stat operation", () => {
