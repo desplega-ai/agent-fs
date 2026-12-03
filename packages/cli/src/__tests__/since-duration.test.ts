@@ -50,6 +50,9 @@ describe("resolveSinceDuration", () => {
     // A JSON string epoch is rejected by the recent schema; send a number.
     expect(resolveSinceDuration("1700000000000")).toBe(1700000000000);
     expect(resolveSinceDuration("2026-06-10")).toBe("2026-06-10");
+    // ISO-8601 years stay dates; as numbers they would mean 2026 ms after 1970.
+    expect(resolveSinceDuration("2026")).toBe("2026");
+    expect(resolveSinceDuration("+002026")).toBe("+002026");
     expect(resolveSinceDuration(" 2026-06-10T18:19:06.068Z ")).toBe(
       "2026-06-10T18:19:06.068Z"
     );

@@ -68,8 +68,8 @@ export function resolveSinceDuration(value: string): string | number {
   const trimmed = value.trim();
   const match = /^(\d+)\s*([smhdw])$/i.exec(trimmed);
   if (!match) {
-    // A bare four-digit value is an ISO-8601 year ("2026" = Jan 1 2026), not epoch ms.
-    if (/^\d{4}$/.test(trimmed)) return trimmed;
+    // An ISO-8601 year ("2026", expanded "+002026") means Jan 1 of that year, not epoch ms.
+    if (/^(\d{4}|[+-]\d{6})$/.test(trimmed)) return trimmed;
     if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed) && isEpochSince(trimmed)) {
       return Number(trimmed);
     }
