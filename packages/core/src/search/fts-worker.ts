@@ -185,7 +185,13 @@ self.onmessage = (event) => {
 
 export type { FtsMatch } from "./fts.js";
 
-type Pending = { resolve: (rows: FtsMatch[]) => void; reject: (err: Error) => void };
+type Pending = {
+  resolve: (rows: FtsMatch[]) => void;
+  reject: (err: Error) => void;
+  // Kept so a search queued when the worker dies can still run inline.
+  db: DB;
+  params: FtsWorkerParams;
+};
 
 interface FtsWorker {
   worker: Worker;
@@ -212,9 +218,7 @@ export function startFtsSearchWorker(
     if (state.broken) return;
     state.broken = true;
     log(`fts search worker stopped (${reason}); searches run on the main thread`);
-    for (const p of state.pending.values()) p.reject(new Error(`fts search worker stopped: ${reason}`));
-    state.pending.clear();
-    state.worker.terminate();
+    stopAndRunPendingInline(state);
   };
 
   state.worker.onmessage = (event: MessageEvent) => {
@@ -249,12 +253,25 @@ export function startFtsSearchWorker(
   workers.set(sqlite, state);
 }
 
+/** Terminates the worker; searches already queued on it re-run inline, like every later one. */
+function stopAndRunPendingInline(state: FtsWorker): void {
+  state.broken = true;
+  state.worker.terminate();
+  for (const p of state.pending.values()) {
+    try {
+      p.resolve(ftsQuery(p.db, p.params));
+    } catch (err) {
+      p.reject(err as Error);
+    }
+  }
+  state.pending.clear();
+}
+
 /** Stops the worker for `sqlite` (tests). */
 export function stopFtsSearchWorker(sqlite: Database): void {
   const state = workers.get(sqlite);
   if (!state) return;
-  state.broken = true;
-  state.worker.terminate();
+  stopAndRunPendingInline(state);
   workers.delete(sqlite);
 }
 
@@ -277,7 +294,7 @@ export function runFts(db: DB, params: FtsWorkerParams): Promise<FtsMatch[]> {
   const id = state.nextId++;
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   return new Promise<FtsMatch[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
+    state.pending.set(id, { resolve, reject, db, params });
     state.worker.postMessage({ id, sql, binds, ...params });
   });
 }

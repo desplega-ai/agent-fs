@@ -107,6 +107,45 @@ describe("fts search worker", () => {
     expect(viaWorker[0].snippet).toContain("<b>needle</b>");
   });
 
+  test("worker and inline agree on large-doc snippets for every query shape", async () => {
+    const { db, path, driveId } = setup();
+    // Past FTS_SNIPPET_MAX_BYTES, so both paths build the snippet with plainSnippet,
+    // the hand-copied part of the worker source.
+    const filler = "haystack ".repeat(4_000);
+    const many = Array.from({ length: 40 }, (_, i) => `term${i}`);
+    const big =
+      filler +
+      " foobar alpha beta naïve café Ünïcode 東京 near " +
+      many.join(" ") +
+      " " +
+      filler;
+    indexFile(db, { path: "/big.md", driveId, content: big });
+    const patterns = [
+      "foo*",
+      "{content}: alpha",
+      "content: beta",
+      "alpha NEAR beta", // bare NEAR is a token in FTS5, an operator in queryTerms
+      "NEAR(alpha beta, 3)",
+      "naïve OR café OR ünïcode",
+      "東京",
+      '"alpha beta"',
+      "alpha NOT missing",
+      many.join(" OR "),
+    ];
+    const inline: unknown[] = [];
+    for (const pattern of patterns) inline.push(await runFts(db, { pattern, driveId }));
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    forbidInlineFts(db);
+    for (const [i, pattern] of patterns.entries()) {
+      const viaWorker = await runFts(db, { pattern, driveId });
+      expect(viaWorker.length, pattern).toBe(1);
+      expect(viaWorker[0].snippet, pattern).toContain("<b>");
+      expect(viaWorker, pattern).toEqual(inline[i] as typeof viaWorker);
+    }
+    stopFtsSearchWorker(raw(db));
+  });
+
   test("the main thread keeps answering while a slow FTS query runs", async () => {
     const { db, path, driveId } = setup();
     // A corpus large enough that the MATCH scan and the 50 snippet() calls take
@@ -162,14 +201,23 @@ describe("fts search worker", () => {
     const logs: string[] = [];
     startFtsSearchWorker(raw(db), "/nonexistent/dir/agent-fs.db", { log: (m) => logs.push(m) });
 
-    // The first search may be queued before the worker reports the failure; it is rejected, not lost.
-    const first = await runFts(db, { pattern: "brown", driveId }).catch((err) => err as Error);
-    if (first instanceof Error) expect(first.message).toContain("fts search worker stopped");
+    // Queued before the worker reports the failure: it re-runs inline, not rejected.
+    const first = await runFts(db, { pattern: "brown", driveId });
+    expect(first.map((r) => r.path)).toEqual(["/a.md"]);
     const second = await runFts(db, { pattern: "brown", driveId });
 
     expect(second.map((r) => r.path)).toEqual(["/a.md"]);
     expect(logs.join("\n")).toContain("searches run on the main thread");
     stopFtsSearchWorker(raw(db));
+  });
+
+  test("a search queued when the worker is stopped re-runs inline instead of hanging", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId);
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const queued = runFts(db, { pattern: "brown", driveId });
+    stopFtsSearchWorker(raw(db));
+    expect((await queued).map((r) => r.path)).toEqual(["/a.md"]);
   });
 
   test("stays inline while the legacy FTS table is present", async () => {
