@@ -1,0 +1,28 @@
+# TLS for the Fly deployment, terminated inside the machine (fly.toml routes raw TCP).
+# Fly's own edge TLS offers only X25519 key exchange and a P-256 cert. Caddy offers
+# X25519MLKEM768 (post-quantum hybrid) first by default, and issues P-384 leaf keys here.
+{
+	key_type p384
+	servers {
+		listener_wrappers {
+			# Fly's proxy_proto handler sends the client address first. Only Fly's
+			# proxy reaches these ports, so every source may send the header.
+			proxy_protocol {
+				allow 0.0.0.0/0 ::/0
+			}
+			tls
+		}
+		# Fly routes TCP only, so no HTTP/3 over UDP.
+		protocols h1 h2
+	}
+}
+
+# Comma-separated, built by start.sh. Certificates and the ACME account are
+# stored under XDG_DATA_HOME, the /data volume, so a restart does not re-issue.
+{$AGENT_FS_TLS_HOSTS} {
+	reverse_proxy 127.0.0.1:7433 {
+		# Overwrite whatever the client sent: the API trusts this header on Fly
+		# (packages/server/src/middleware/ip-rate-limit.ts).
+		header_up Fly-Client-IP {remote_host}
+	}
+}

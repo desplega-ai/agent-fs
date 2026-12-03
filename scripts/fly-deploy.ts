@@ -289,6 +289,8 @@ async function main(): Promise<void> {
     "--region", region,
     "-y",
   ]);
+  // fly.toml routes raw TCP to Caddy in the machine; shared IPv4 cannot route that.
+  await run("fly", ["ips", "allocate-v4", "--yes", "-a", appName]);
 
   // ---- Step 3: Configure storage ----
 

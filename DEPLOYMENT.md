@@ -123,6 +123,11 @@ fly launch --no-deploy --copy-config
 # 2. Create a persistent volume for SQLite data
 fly volumes create agent_fs_data --size 1 --region ord -y
 
+# 2b. Dedicated IPv4: TLS ends in the machine (Caddy, docker/fly/Caddyfile), so Fly
+#     routes raw TCP, which its shared IPv4 cannot. Custom domain: point its A/AAAA
+#     at the app's IPs and run `fly secrets set AGENT_FS_TLS_EXTRA_HOSTS=<domain>`.
+fly ips allocate-v4 --yes
+
 # 3. Provision storage (pick one)
 
 # Option A: Tigris (zero-config, auto-injects AWS_* env vars)
