@@ -1,5 +1,5 @@
 import type { OpContext } from "./types.js";
-import { ftsQuery } from "../search/fts.js";
+import { runFts } from "../search/fts-worker.js";
 import { findVectorCandidates } from "../search/vector-candidates.js";
 import { similarityFromDistance, toUnitVector } from "../search/vectors.js";
 import type { ChunkKind } from "../search/pipeline.js";
@@ -180,11 +180,11 @@ async function vectorSearch(
   );
 }
 
-function keywordSearch(
+async function keywordSearch(
   ctx: OpContext,
   query: string,
   limit: number
-): RankedItem[] {
+): Promise<RankedItem[]> {
   // Convert natural language query to FTS5 OR'd quoted terms
   const ftsPattern = query
     .split(/\s+/)
@@ -195,7 +195,7 @@ function keywordSearch(
   if (!ftsPattern) return [];
 
   try {
-    const results = ftsQuery(ctx.db, {
+    const results = await runFts(ctx.db, {
       pattern: ftsPattern,
       driveId: ctx.driveId,
     });

@@ -45,15 +45,16 @@ export function removeFromIndex(
     .run(params.driveId, params.path);
 }
 
-const MAX_RESULTS = 50;
+/** One result set: the op caps at this, and the worker returns exactly this many. */
+export const FTS_MAX_RESULTS = 50;
 
 // Snippets are HTML fragments: document text is escaped and the only markup is
 // the <b></b> around matches, so a client can render them as HTML. Matches are
 // first marked with control characters (FTS5 snippet() cannot escape), then
 // the text is escaped and the marks become tags.
-const MARK_OPEN = "\u0002";
-const MARK_CLOSE = "\u0003";
-const HTML_ESCAPES: Record<string, string> = {
+export const MARK_OPEN = "\u0002";
+export const MARK_CLOSE = "\u0003";
+export const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
   "<": "&lt;",
   ">": "&gt;",
@@ -76,6 +77,60 @@ function markedToHtml(marked: string): string {
 const FTS5_SNIPPET_SQL = (table: string) =>
   `snippet(${table}, 1, char(2), char(3), '...', 32)`;
 
+/**
+ * Step-1 SQL, shared by the main-thread and worker paths so the two cannot
+ * answer a different query. `prefixPattern` is the escaped `LIKE` value from
+ * `likePrefix`, not the raw path prefix.
+ */
+function ftsTopRowsSql(prefixPattern?: string): string {
+  const pathFilter = prefixPattern ? " AND d.path LIKE ? ESCAPE '\\'" : "";
+  return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes
+       FROM files_fts AS f
+       JOIN files_fts_docs AS d ON d.id = f.rowid
+       WHERE f.content MATCH ? AND d.drive_id = ?${pathFilter}
+       ORDER BY f.rank
+       LIMIT ${FTS_MAX_RESULTS}`;
+}
+
+export const FTS_SNIPPET_FOR_ROW_SQL =
+  `SELECT ${FTS5_SNIPPET_SQL("files_fts")} AS snippet FROM files_fts WHERE content MATCH ? AND rowid = ?`;
+
+export const FTS_CONTENT_FOR_ROW_SQL = `SELECT content FROM files_fts_docs WHERE id = ?`;
+
+/** A row from step 1: the rank candidates, plus what step 2 needs to build the snippet. */
+interface FtsCandidateRow {
+  id: number;
+  path: string;
+  rank: number;
+  bytes: number;
+}
+
+/**
+ * SQL and binds for step 1, shared by the main-thread and worker paths so the
+ * two cannot answer a different query. `pathPrefix` is the raw prefix; it is
+ * escaped here.
+ */
+export function ftsCandidateQuery(
+  pattern: string,
+  driveId: string,
+  pathPrefix?: string
+): { sql: string; binds: unknown[] } {
+  if (!pathPrefix) return { sql: ftsTopRowsSql(), binds: [pattern, driveId] };
+  const prefixPattern = likePrefix(pathPrefix);
+  return {
+    sql: ftsTopRowsSql(prefixPattern),
+    binds: [pattern, driveId, prefixPattern],
+  };
+}
+
+/**
+ * FTS5 snippet() and highlight() cost O(hits²) per document: 8,000 hits of a
+ * term in one document take 0.3 s, so a multi-MB CSV with a common word in
+ * every row takes minutes. Larger documents get a snippet built here instead,
+ * around the first match of a query term.
+ */
+export const FTS_SNIPPET_MAX_BYTES = 32 * 1024;
+
 export interface FtsMatch {
   path: string;
   snippet: string;
@@ -93,7 +148,7 @@ export function ftsQuery(
   // the legacy table. Query it too, minus rows the new layout has superseded.
   if (!hasLegacyFts(raw)) return results;
   results.push(...ftsQueryTable(raw, LEGACY_FTS_TABLE, params));
-  return results.sort((a, b) => a.rank - b.rank).slice(0, MAX_RESULTS);
+  return results.sort((a, b) => a.rank - b.rank).slice(0, FTS_MAX_RESULTS);
 }
 
 /**
@@ -119,19 +174,8 @@ function ftsQueryTable(
   // Step 1: the top rows by rank, with no snippet. drive_id and path come from
   // the content table by rowid: reading them through the FTS table would load
   // each matching document in full. octet_length() reads only the row header.
-  const pathFilter = params.pathPrefix ? " AND d.path LIKE ? ESCAPE '\\'" : "";
-  const binds: unknown[] = [params.pattern, params.driveId];
-  if (params.pathPrefix) binds.push(likePrefix(params.pathPrefix));
-  const top = raw
-    .prepare(
-      `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes
-       FROM files_fts AS f
-       JOIN files_fts_docs AS d ON d.id = f.rowid
-       WHERE f.content MATCH ? AND d.drive_id = ?${pathFilter}
-       ORDER BY f.rank
-       LIMIT ${MAX_RESULTS}`
-    )
-    .all(...(binds as any[])) as { id: number; path: string; rank: number; bytes: number }[];
+  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
+  const top = raw.prepare(sql).all(...(binds as any[])) as FtsCandidateRow[];
 
   // Step 2: snippets for those rows only.
   return top.map((row) => ({
@@ -141,31 +185,21 @@ function ftsQueryTable(
   }));
 }
 
-/**
- * FTS5 snippet() and highlight() cost O(hits²) per document: 8,000 hits of a
- * term in one document take 0.3 s, so a multi-MB CSV with a common word in
- * every row takes minutes. Larger documents get a snippet built here instead,
- * around the first match of a query term.
- */
-const FTS5_SNIPPET_MAX_BYTES = 32 * 1024;
-
 function snippetFor(raw: Database, pattern: string, id: number, bytes: number): string {
-  if (bytes <= FTS5_SNIPPET_MAX_BYTES) {
+  if (bytes <= FTS_SNIPPET_MAX_BYTES) {
     const row = raw
-      .query(
-        `SELECT ${FTS5_SNIPPET_SQL("files_fts")} AS snippet FROM files_fts WHERE content MATCH ? AND rowid = ?`
-      )
+      .query(FTS_SNIPPET_FOR_ROW_SQL)
       .get(pattern, id) as { snippet: string } | null;
     return markedToHtml(row?.snippet ?? "");
   }
-  const row = raw.query("SELECT content FROM files_fts_docs WHERE id = ?").get(id) as
+  const row = raw.query(FTS_CONTENT_FOR_ROW_SQL).get(id) as
     | { content: string }
     | null;
   return row ? plainSnippet(row.content, pattern) : "";
 }
 
-const SNIPPET_BEFORE = 60;
-const SNIPPET_AFTER = 180;
+export const SNIPPET_BEFORE = 60;
+export const SNIPPET_AFTER = 180;
 
 /** A window of `content` around the first match of a term of `pattern`, HTML-escaped, matches in <b>. */
 export function plainSnippet(content: string, pattern: string): string {
@@ -195,7 +229,7 @@ export function plainSnippet(content: string, pattern: string): string {
  * terms would take seconds per large document. Terms past the limit still
  * match in FTS5; they are only left out of the snippet window and highlight.
  */
-const MAX_SNIPPET_TERMS = 32;
+export const MAX_SNIPPET_TERMS = 32;
 
 /** Bare, distinct terms of an FTS5 query: no operators, column filters or quotes. A trailing `*` marks a prefix. */
 function queryTerms(pattern: string): { text: string; prefix: boolean }[] {
@@ -234,7 +268,7 @@ function legacyFtsQuery(
     FROM ${table}
     WHERE content MATCH ? AND drive_id = ?${pathFilter}${legacyRowIsCurrent(table)}
     ORDER BY rank
-    LIMIT ${MAX_RESULTS}
+    LIMIT ${FTS_MAX_RESULTS}
   `;
   const binds: unknown[] = [params.pattern, params.driveId];
   if (params.pathPrefix) binds.push(likePrefix(params.pathPrefix));
