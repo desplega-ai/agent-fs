@@ -8,7 +8,20 @@ import { MULTIPART_THRESHOLD_BYTES, uploadMultipart } from "../lib/multipart-upl
 interface OpCommandDef {
   name: string;
   args: Array<{ name: string; required: boolean }>;
-  options: Array<{ flag: string; description: string }>;
+  options: Array<{ flag: string; description: string; parser?: (value: string) => unknown }>;
+}
+
+const SINCE_HINT =
+  "--since must be a duration (30s, 10m, 2h, 5d, 2w) or an ISO-8601 date";
+
+/** True for a numeric string that `new Date(n)` can represent. */
+function isEpochSince(value: string): boolean {
+  const numeric = Number(value);
+  return (
+    /^[+-]?\d+(?:\.\d+)?$/.test(value) &&
+    Number.isFinite(numeric) &&
+    !Number.isNaN(new Date(numeric).getTime())
+  );
 }
 
 const SINCE_UNIT_MS: Record<string, number> = {
@@ -20,19 +33,66 @@ const SINCE_UNIT_MS: Record<string, number> = {
 };
 
 /**
+ * True when the server's `z.coerce.date()` will accept the value: an ISO-8601
+ * date, a date-like string `Date.parse` understands, or an epoch number in the
+ * representable Date range.
+ */
+export function isParseableSince(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return isEpochSince(trimmed);
+  return !Number.isNaN(Date.parse(trimmed));
+}
+
+/**
  * Resolve a relative duration shorthand (e.g. "1h", "24h", "7d", "30m", "1w")
  * to an absolute ISO-8601 timestamp (now minus the duration). The `recent` op's
  * `since` field is a coerced Date server-side (`z.coerce.date()`), so durations
- * must be resolved client-side — `new Date("1h")` is an Invalid Date. Any value
- * that is not a bare <number><unit> token is returned unchanged, so real ISO
- * strings / epoch values still reach the server's coercion untouched.
+ * must be resolved client-side — `new Date("1h")` is an Invalid Date.
+ *
+ * Two inputs are rejected instead of reaching the server:
+ *
+ * - A value that is neither a duration nor a parseable date (`90min`, `1.5h`,
+ *   `yesterday`). `new Date("yesterday")` is an Invalid Date, so these only
+ *   ever produced a bare "since: Invalid date" 400 that named none of the
+ *   forms that actually work.
+ * - An out-of-range duration or epoch. `toISOString()` on an Invalid Date
+ *   throws RangeError, and a JSON string epoch such as `"1700000000000"` is
+ *   rejected by the recent schema.
+ *
+ * Valid epochs are returned as JSON numbers. Date strings are returned trimmed;
+ * otherwise an epoch-as-string or space-padded ISO value reached the server in
+ * a shape it rejects.
  */
-export function resolveSinceDuration(value: string): string {
-  const match = /^(\d+)\s*([smhdw])$/i.exec(value.trim());
-  if (!match) return value;
+export function resolveSinceDuration(value: string): string | number {
+  const trimmed = value.trim();
+  const match = /^(\d+)\s*([smhdw])$/i.exec(trimmed);
+  if (!match) {
+    // An ISO-8601 year ("2026", expanded "+002026") means Jan 1 of that year, not epoch ms.
+    if (/^(\d{4}|[+-]\d{6})$/.test(trimmed)) return trimmed;
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed) && isEpochSince(trimmed)) {
+      return Number(trimmed);
+    }
+    if (isParseableSince(trimmed)) return trimmed;
+    throw new Error(SINCE_HINT);
+  }
   const amount = parseInt(match[1], 10);
   const unitMs = SINCE_UNIT_MS[match[2].toLowerCase()];
-  return new Date(Date.now() - amount * unitMs).toISOString();
+  const resolved = new Date(Date.now() - amount * unitMs);
+  if (Number.isNaN(resolved.getTime())) {
+    throw new Error(SINCE_HINT);
+  }
+  return resolved.toISOString();
+}
+
+/** Commander parser for `recent --since`; rejects before root preAction. */
+export function parseSinceOption(value: string): string | number {
+  try {
+    return resolveSinceDuration(value);
+  } catch (err: any) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
 }
 
 /**
@@ -86,7 +146,7 @@ const OP_COMMANDS: OpCommandDef[] = [
   { name: "log", args: [{ name: "path", required: true }], options: [{ flag: "--limit <n>", description: "Max entries" }] },
   { name: "diff", args: [{ name: "path", required: true }], options: [{ flag: "--v1 <n>", description: "First version" }, { flag: "--v2 <n>", description: "Second version" }] },
   { name: "revert", args: [{ name: "path", required: true }], options: [{ flag: "--to <n>", description: "Version to revert to" }] },
-  { name: "recent", args: [{ name: "path", required: false }], options: [{ flag: "--since <duration>", description: "Time filter (e.g., 1h, 24h)" }, { flag: "--limit <n>", description: "Max entries" }] },
+  { name: "recent", args: [{ name: "path", required: false }], options: [{ flag: "--since <duration>", description: "Time filter (e.g., 1h, 24h)", parser: parseSinceOption }, { flag: "--limit <n>", description: "Max entries" }] },
   { name: "grep", args: [{ name: "pattern", required: true }, { name: "path", required: true }], options: [] },
   { name: "fts", args: [{ name: "pattern", required: true }], options: [{ flag: "--path <prefix>", description: "Path prefix filter" }] },
   { name: "search", args: [{ name: "query", required: true }], options: [{ flag: "--limit <n>", description: "Max results" }] },
@@ -154,7 +214,11 @@ export function registerOpCommands(
     }
 
     for (const opt of def.options) {
-      cmd.option(opt.flag, opt.description);
+      if (opt.parser) {
+        cmd.option(opt.flag, opt.description, opt.parser);
+      } else {
+        cmd.option(opt.flag, opt.description);
+      }
     }
 
     if (def.name === "cat") {
@@ -270,9 +334,17 @@ export function registerOpCommands(
 
       // `recent --since` advertises a duration shorthand (1h, 24h, 7d); the
       // server coerces `since` to a Date, so resolve durations to an absolute
-      // ISO timestamp here. ISO/epoch values pass through unchanged.
+      // ISO timestamp here. ISO/epoch values pass through unchanged. Guarded
+      // here because the move to the top-level try would mean a bad duration
+      // is reported as a connect/daemon failure, and a rejection has to exit 1
+      // with the reason in place — before any request goes out.
       if (def.name === "recent" && typeof params.since === "string") {
-        params.since = resolveSinceDuration(params.since);
+        try {
+          params.since = resolveSinceDuration(params.since);
+        } catch (err: any) {
+          console.error(`Error: ${err.message}`);
+          process.exit(1);
+        }
       }
 
       // `--raw` is CLI-only display sugar (skip the line-number gutter); the
