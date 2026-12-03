@@ -10,6 +10,8 @@ kill_timeout = 10
 
 [build]
   dockerfile = 'Dockerfile'
+  # The `fly` stage adds Caddy, which terminates TLS inside the machine.
+  build-target = 'fly'
 
 [env]
   AGENT_FS_HOME = '/data'
@@ -28,19 +30,54 @@ kill_timeout = 10
   auto_extend_size_increment = '1gb'
   auto_extend_size_limit = '10gb'
 
-[http_service]
-  internal_port = 7433
-  force_https = true
+# Raw TCP: Fly forwards bytes and Caddy in the machine does TLS (docker/fly/Caddyfile).
+# Fly's edge TLS offers only X25519 key exchange and a P-256 cert; Caddy offers
+# X25519MLKEM768 and a P-384 leaf. proxy_proto passes the client address to Caddy.
+# Raw TCP needs a dedicated IPv4 (`fly ips allocate-v4`): shared IPv4 routes only
+# Fly's http and tls handlers. Custom domains: AGENT_FS_TLS_EXTRA_HOSTS (docker/fly/start.sh).
+[[services]]
+  protocol = 'tcp'
+  internal_port = 443
   auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 1
 
-  [[http_service.checks]]
+  [[services.ports]]
+    port = 443
+    handlers = ['proxy_proto']
+    proxy_proto_options = { version = 'v2' }
+
+  # Limits now count connections, not requests: room for every worker's keep-alive.
+  [services.concurrency]
+    type = 'connections'
+    soft_limit = 200
+    hard_limit = 250
+
+  [[services.tcp_checks]]
     interval = '30s'
     timeout = '5s'
     grace_period = '10s'
-    method = 'GET'
-    path = '/health'
+
+# Port 80: Caddy redirects to HTTPS and answers ACME HTTP-01. No proxy_proto:
+# Caddy's automatic HTTP server does not read the header.
+[[services]]
+  protocol = 'tcp'
+  internal_port = 80
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[services.ports]]
+    port = 80
+
+# The API itself, behind Caddy.
+[checks.api]
+  type = 'http'
+  port = 7433
+  path = '/health'
+  interval = '30s'
+  timeout = '5s'
+  grace_period = '10s'
 
 # Dedicated CPU: a shared-cpu-1x machine runs out of CPU budget on a large
 # index (a vector scan reads every stored vector), and Fly then fails its
@@ -50,7 +87,3 @@ kill_timeout = 10
   size = 'performance-1x'
   memory = '4gb'
   cpus = 1
-
-[[statics]]
-  guest_path = '/app/public'
-  url_prefix = '/public'

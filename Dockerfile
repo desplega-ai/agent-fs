@@ -25,7 +25,7 @@ COPY skills/agent-fs/SKILL.md skills/agent-fs/
 COPY packages/ packages/
 RUN bun run build
 
-FROM oven/bun:1.4.4-slim
+FROM oven/bun:1.4.4-slim AS runtime
 
 WORKDIR /app
 COPY --from=builder /app/package.json /app/bun.lock ./
@@ -58,3 +58,14 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["bun", "-e", "fetch('http://127.0.0.1:' + (process.env.SERVER_PORT || process.env.PORT || 7433) + '/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 
 CMD ["bun", "run", "packages/cli/dist/cli.js", "server"]
+
+# Fly only (fly.toml build-target): Caddy terminates TLS inside the machine, so the
+# endpoint offers post-quantum hybrid key exchange. See docker/fly/Caddyfile.
+FROM runtime AS fly
+COPY --from=caddy:2.11.9 /usr/bin/caddy /usr/bin/caddy
+COPY docker/fly/ /etc/agent-fs-fly/
+ENV XDG_DATA_HOME=/data XDG_CONFIG_HOME=/data
+CMD ["bash", "/etc/agent-fs-fly/start.sh"]
+
+# Default target (GHCR image, docker compose): the API server alone, no Caddy.
+FROM runtime
