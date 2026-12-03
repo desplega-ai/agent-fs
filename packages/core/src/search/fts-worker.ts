@@ -133,7 +133,17 @@ function prepare(sql) {
   return stmt;
 }
 
+// Ranking and snippets read one snapshot. Outside a transaction each statement
+// sees the latest commit, so a file reindexed between the two (new rowid) would
+// come back with an empty snippet. Inline, both run before any write can land.
+let readSnapshot = null;
+
 function runQuery(msg) {
+  if (!readSnapshot) readSnapshot = db.transaction(rankAndSnippet).deferred;
+  return readSnapshot(msg);
+}
+
+function rankAndSnippet(msg) {
   // The SQL text varies with pathPrefix (the LIKE filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
   const top = prepare(msg.sql).all(...msg.binds);

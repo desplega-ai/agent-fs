@@ -113,7 +113,12 @@ describe("fts search worker", () => {
     // the hand-copied part of the worker source.
     const filler = "haystack ".repeat(4_000);
     const many = Array.from({ length: 40 }, (_, i) => `term${i}`);
+    // "content term39" sits before every other term: a worker that kept the
+    // column name as a term, or highlighted past the 32-term cap, would cut its
+    // window there instead of at the inline match.
     const big =
+      filler +
+      " content term39 " +
       filler +
       " foobar alpha beta naïve café Ünïcode 東京 near " +
       many.join(" ") +
@@ -193,6 +198,33 @@ describe("fts search worker", () => {
       "/late.md",
     ]);
     stopFtsSearchWorker(raw(db));
+  });
+
+  test("ranking and snippets read one snapshot while files are reindexed", async () => {
+    const { db, path, driveId } = setup();
+    // Reindexing deletes and re-inserts the doc row, so every pass gives the
+    // 50 matches new rowids. A snippet read outside the ranking's snapshot
+    // looks up a rowid that is gone and comes back empty.
+    const docs = Array.from({ length: 50 }, (_, i) => [`/r${i}.md`, "reindex target words"]);
+    indexDocs(db, driveId, docs);
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+
+    let empty = 0;
+    for (let round = 0; round < 20; round++) {
+      let done = false;
+      const search = runFts(db, { pattern: "target", driveId }).finally(() => {
+        done = true;
+      });
+      while (!done) {
+        indexDocs(db, driveId, docs);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const rows = await search;
+      expect(rows.length).toBe(50);
+      empty += rows.filter((r) => !r.snippet.includes("<b>target</b>")).length;
+    }
+    stopFtsSearchWorker(raw(db));
+    expect(empty).toBe(0);
   });
 
   test("falls back to the main thread when the worker cannot open the database", async () => {
