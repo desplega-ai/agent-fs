@@ -58,6 +58,10 @@ export interface ShareCreateResult {
   expiresAt: string | null
   /** `null` = unlimited, `1` = one-off. */
   maxViews: number | null
+  /** The link asks for a password. Absent on servers without `share-passwords`. */
+  protected?: boolean
+  /** Only with `generatePassword`: the password, returned this once. */
+  password?: string
 }
 
 export interface ApiError {
@@ -338,7 +342,7 @@ export class AgentFsClient {
     orgId: string,
     driveId: string,
     path: string,
-    options?: { expiresIn?: number | null; maxViews?: number },
+    options?: { expiresIn?: number | null; maxViews?: number; password?: string; generatePassword?: boolean },
   ): Promise<ShareCreateResult> {
     return this.callOp<ShareCreateResult>(orgId, "share-create", { path, ...options }, driveId)
   }

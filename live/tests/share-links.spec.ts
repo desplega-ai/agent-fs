@@ -11,6 +11,7 @@ interface Link {
   expiresAt: string | null
   /** Unset on a revoked link models one revoked before revokers were recorded. */
   revokedBy?: string
+  protected?: boolean
 }
 
 const DRIVES: Record<string, string> = { drive: "QA", other: "Research" }
@@ -54,9 +55,14 @@ async function installFixture(page: Page, features = ["share-links", "share-no-e
         case "share-create": {
           minted += 1
           const id = `new-${minted}`
-          calls.push(`create ${body.driveId} ${norm}`)
-          links.unshift({ id, driveId: body.driveId, path: norm, kind: "file", status: "active", createdBy: ME, expiresAt: "2026-11-06T12:00:00.000Z" })
-          json = { url: `http://fixture.test/share/tok${minted}`, sharePath: `/share/tok${minted}`, expiresAt: "2026-11-06T12:00:00.000Z", expiresIn: 86400, kind: "file" }
+          const secret = body.generatePassword ? " generate" : body.password ? ` password=${body.password}` : ""
+          calls.push(`create ${body.driveId} ${norm}${secret}`)
+          const isProtected = Boolean(body.generatePassword || body.password)
+          links.unshift({ id, driveId: body.driveId, path: norm, kind: "file", status: "active", createdBy: ME, expiresAt: "2026-11-06T12:00:00.000Z", protected: isProtected })
+          json = {
+            url: `http://fixture.test/share/tok${minted}`, sharePath: `/share/tok${minted}`, expiresAt: "2026-11-06T12:00:00.000Z", expiresIn: 86400, kind: "file",
+            protected: isProtected, ...(body.generatePassword && { password: "ABCD-EFGH-JKMN-PQRS" }),
+          }
           break
         }
         case "share-list": {
@@ -79,6 +85,7 @@ async function installFixture(page: Page, features = ["share-links", "share-no-e
               expiresAt: l.expiresAt,
               views: 2,
               maxViews: null,
+              protected: Boolean(l.protected),
               lastViewedAt: null,
               revokedAt: l.status === "revoked" ? "2026-11-05T11:00:00.000Z" : null,
               revokedBy: l.revokedBy ? { userId: l.revokedBy, email: `${l.revokedBy}@example.test`, displayName: l.revokedBy === ME ? "QA" : "Bo" } : null,
@@ -107,7 +114,7 @@ function seed(links: Link[]) {
     { id: "exact-1", driveId: "drive", path: "/docs/a.md", kind: "file", status: "active", createdBy: ME, expiresAt: "2026-11-06T12:00:00.000Z" },
     { id: "exact-2", driveId: "drive", path: "/docs/a.md", kind: "file", status: "active", createdBy: "bo", expiresAt: null },
     { id: "site-1", driveId: "drive", path: "/docs", kind: "site", status: "active", createdBy: ME, expiresAt: "2026-11-08T12:00:00.000Z" },
-    { id: "other-1", driveId: "other", path: "/paper.md", kind: "file", status: "active", createdBy: ME, expiresAt: null },
+    { id: "other-1", driveId: "other", path: "/paper.md", kind: "file", status: "active", createdBy: ME, expiresAt: null, protected: true },
   )
 }
 
@@ -182,9 +189,48 @@ test("creating a link adds it to the dialog list", async ({ page }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
   const dialog = await openShareDialog(page)
   await expect(dialog.getByRole("region", { name: "Existing links" })).toHaveCount(0)
+  // No share-passwords feature: no password choice.
+  await expect(dialog.getByText("Password", { exact: true })).toHaveCount(0)
   await dialog.getByRole("button", { name: "Copy link" }).click()
   await expect(dialog.getByRole("region", { name: "Existing links" }).getByText("Existing links (1)")).toBeVisible()
   expect(calls).toContain("create drive /docs/a.md")
+})
+
+test("a file link can carry a generated or typed password, and the list shows the lock badge", async ({ page }) => {
+  const { calls } = await installFixture(page, ["share-links", "share-no-expiry", "share-list", "share-passwords"])
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+  const dialog = await openShareDialog(page)
+  const choice = (name: string) => dialog.getByRole("radio", { name }).or(dialog.getByRole("button", { name, exact: true })).first()
+
+  await choice("Generate one").click()
+  await expect(dialog.getByText(/different channel than the link/)).toBeVisible()
+  await dialog.getByRole("button", { name: "Copy link" }).click()
+  expect(calls).toContain("create drive /docs/a.md generate")
+  await expect(dialog.getByRole("textbox", { name: "Password", exact: true })).toHaveValue("ABCD-EFGH-JKMN-PQRS")
+  await expect(dialog.getByText(/shown only now/)).toBeVisible()
+  await dialog.getByRole("button", { name: "Copy password" }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("ABCD-EFGH-JKMN-PQRS")
+  await expect(dialog.getByRole("region", { name: "Existing links" }).getByText("Password", { exact: true })).toBeVisible()
+
+  // A new choice drops the minted link and its password from view.
+  await choice("Type my own").click()
+  await expect(dialog.getByRole("textbox", { name: "Password", exact: true })).toHaveCount(0)
+  const input = dialog.getByLabel("Password for the link")
+  await input.fill("short")
+  await expect(dialog.getByRole("button", { name: "Copy link" })).toBeDisabled()
+  await input.fill("correct horse battery")
+  await dialog.getByRole("button", { name: "Copy link" }).click()
+  expect(calls).toContain("create drive /docs/a.md password=correct horse battery")
+  await expect(dialog.getByRole("textbox", { name: "Password", exact: true })).toHaveValue("correct horse battery")
+})
+
+test("the Shared links page marks password links", async ({ page }) => {
+  const { links } = await installFixture(page)
+  seed(links)
+  await page.goto("/shares/~/org/drive")
+  const list = page.getByRole("list", { name: "Shared links" })
+  await expect(list.getByRole("listitem").filter({ hasText: "/paper.md" }).getByText("Password", { exact: true })).toBeVisible()
+  await expect(list.getByText("Password", { exact: true })).toHaveCount(1)
 })
 
 test("the Shared links page lists links from every drive and revokes on the link's own drive", async ({ page }) => {

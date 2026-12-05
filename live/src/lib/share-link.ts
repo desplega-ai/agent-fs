@@ -7,6 +7,11 @@ export { InvalidShareResponseError, resolveShareUrl }
 
 export const SHARE_LINKS_FEATURE = "share-links"
 export const SHARE_NO_EXPIRY_FEATURE = "share-no-expiry"
+export const SHARE_PASSWORDS_FEATURE = "share-passwords"
+
+/** What the server accepts for a password (share-create schema). */
+export const SHARE_PASSWORD_MIN_LENGTH = 8
+export const SHARE_PASSWORD_MAX_LENGTH = 256
 
 /**
  * Expiry choices offered when sharing. The server allows 60 seconds to 7 days,
@@ -37,6 +42,11 @@ export function supportsNoExpiry(health?: HealthResponse): boolean {
   return health?.features?.includes(SHARE_NO_EXPIRY_FEATURE) === true
 }
 
+/** Servers that can protect a file link with a password say so in `/health`. */
+export function supportsSharePasswords(health?: HealthResponse): boolean {
+  return health?.features?.includes(SHARE_PASSWORDS_FEATURE) === true
+}
+
 /**
  * The expiry to send for a choice: "Never" (`null`) only while the server
  * offers it. A Never chosen before the server changed, or before its health
@@ -60,6 +70,12 @@ export function isUnknownOpError(err: unknown): boolean {
   return err instanceof Error && /unknown operation/i.test(err.message)
 }
 
+export interface ShareOptions {
+  expiresIn?: number | null
+  password?: string
+  generatePassword?: boolean
+}
+
 /**
  * Mint a share link and put it on the clipboard. Safari only allows the write
  * inside the click's user activation, so when the browser supports it the
@@ -70,12 +86,12 @@ async function mintAndCopy(
   orgId: string,
   driveId: string,
   path: string,
-  expiresIn?: number | null,
+  options: ShareOptions,
 ): Promise<ShareCreateResult & { link: string }> {
   // The endpoint this request goes to, fixed before it is sent.
   const endpoint = client.endpoint
   const request = client
-    .createShare(orgId, driveId, path, expiresIn === undefined ? undefined : { expiresIn })
+    .createShare(orgId, driveId, path, options)
     .then((result) => ({ ...result, link: resolveShareUrl(endpoint, result) }))
 
   if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
@@ -95,24 +111,25 @@ async function mintAndCopy(
  * Copy a fresh share link for `path` and report the outcome as a toast. The
  * link lives `expiresIn` seconds, the server's default of 24 hours, or
  * forever when `expiresIn` is null. For a folder the server returns a site share,
- * and `sharePath` is `/site/<token>/`. Returns the copied link, or null when
- * it failed.
+ * and `sharePath` is `/site/<token>/`. Returns the result with the copied
+ * `link` (and a generated `password`, shown once), or null when it failed.
  */
 export async function copyShareLink(
   client: AgentFsClient,
   orgId: string,
   driveId: string,
   path: string,
-  options: { expiresIn?: number | null } = {},
-): Promise<string | null> {
+  options: ShareOptions = {},
+): Promise<(ShareCreateResult & { link: string }) | null> {
   try {
-    const result = await mintAndCopy(client, orgId, driveId, path, options.expiresIn)
+    const result = await mintAndCopy(client, orgId, driveId, path, options)
+    const who = result.protected ? "Anyone with the link and the password" : "Anyone with the link"
     toast.success(result.kind === "site" ? "Site link copied" : "Share link copied", {
       description: result.expiresIn === null
-        ? "Anyone with the link can view it until it is revoked"
-        : `Anyone with the link can view it for ${describeExpiry(result.expiresIn)}`,
+        ? `${who} can view it until it is revoked`
+        : `${who} can view it for ${describeExpiry(result.expiresIn)}`,
     })
-    return result.link
+    return result
   } catch (err) {
     if (err instanceof InvalidShareResponseError) {
       toast.error("Couldn't create a share link", { description: "The server returned an invalid link." })

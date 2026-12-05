@@ -7,7 +7,7 @@ import { useShareList } from "@/hooks/use-share-list"
 import { useManageableDrives } from "@/hooks/use-org-members"
 import type { ShareListItem } from "@/api/types"
 import { auditLines, driveOptions, lifetimeLabel, lifetimeTitle, statusLabel, viewsLabel } from "@/lib/share-list"
-import { RevokeButton } from "@/components/ShareLinksList"
+import { PasswordBadge, RevokeButton } from "@/components/ShareLinksList"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -154,6 +154,7 @@ function SharedLinkRow({ item, orgId, viewerId }: { item: ShareListItem; orgId: 
           </Link>
           <Badge variant="outline">{item.kind === "site" ? "Site" : "File"}</Badge>
           <Badge variant={item.status === "active" ? "secondary" : "destructive"}>{statusLabel(item.status)}</Badge>
+          {item.protected && <PasswordBadge />}
         </div>
         <p className="text-xs text-muted-foreground">
           <span>{item.drive.name ?? item.drive.id}</span>
