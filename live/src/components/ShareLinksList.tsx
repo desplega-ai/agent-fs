@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { Lock } from "lucide-react"
 import { useAuth } from "@/contexts/auth"
 import { useRevokeShare, useShareList } from "@/hooks/use-share-list"
 import type { ShareListItem } from "@/api/types"
@@ -58,6 +59,7 @@ function ShareLinkRow({ item }: { item: ShareListItem }) {
         <div className="flex flex-wrap items-center gap-1">
           <Badge variant="outline">{item.kind === "site" ? "Site" : "File"}</Badge>
           <Badge variant={item.status === "active" ? "secondary" : "destructive"}>{statusLabel(item.status)}</Badge>
+          {item.protected && <PasswordBadge />}
           {item.status !== "revoked" && (
             <span className="text-muted-foreground" title={lifetimeTitle(item)}>
               {lifetimeLabel(item)}
@@ -75,6 +77,16 @@ function ShareLinkRow({ item }: { item: ShareListItem }) {
       </div>
       {item.canRevoke && item.status !== "revoked" && <RevokeButton item={item} />}
     </li>
+  )
+}
+
+/** The link asks for a password before it opens. Only that fact is listed; the server never sends the hash. */
+export function PasswordBadge() {
+  return (
+    <Badge variant="outline" title="Viewers must enter a password to open this link">
+      <Lock aria-hidden />
+      Password
+    </Badge>
   )
 }
 

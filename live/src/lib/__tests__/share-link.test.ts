@@ -8,7 +8,7 @@ mock.module("../../stores/toast", () => ({
   },
 }))
 
-const { copyShareLink, describeExpiry, effectiveShareExpiry, InvalidShareResponseError, isUnknownOpError, resolveShareUrl, SHARE_EXPIRY_CHOICES, supportsNoExpiry, supportsShareLinks } = await import("../share-link")
+const { copyShareLink, describeExpiry, effectiveShareExpiry, InvalidShareResponseError, isUnknownOpError, resolveShareUrl, SHARE_EXPIRY_CHOICES, supportsNoExpiry, supportsSharePasswords, supportsShareLinks } = await import("../share-link")
 
 const result = {
   id: "s1",
@@ -21,6 +21,12 @@ const result = {
 }
 
 describe("share link support", () => {
+  test("only servers that advertise share-passwords offer a password", () => {
+    expect(supportsSharePasswords({ ok: true, version: "x", features: ["share-links", "share-passwords"] })).toBe(true)
+    expect(supportsSharePasswords({ ok: true, version: "x", features: ["share-links"] })).toBe(false)
+    expect(supportsSharePasswords(undefined)).toBe(false)
+  })
+
   test("only servers that advertise share-links show the action", () => {
     expect(supportsShareLinks({ ok: true, version: "x", features: ["share-links"] })).toBe(true)
     expect(supportsShareLinks({ ok: true, version: "x", features: ["other"] })).toBe(false)
@@ -133,7 +139,7 @@ describe("copyShareLink", () => {
   test("copies the link built from the endpoint and reports success", async () => {
     const written = stubClipboard()
     const client = { endpoint: "https://api.example", createShare: async () => result } as any
-    expect(await copyShareLink(client, "org", "drive", "/a.md")).toBe("https://api.example/share/tok")
+    expect((await copyShareLink(client, "org", "drive", "/a.md"))?.link).toBe("https://api.example/share/tok")
     expect(written).toEqual(["https://api.example/share/tok"])
     const shown = toasts.at(-1)!
     expect(shown.message).toBe("Share link copied")
@@ -150,7 +156,7 @@ describe("copyShareLink", () => {
         return { ...result, expiresIn: null, expiresAt: null }
       },
     } as any
-    expect(await copyShareLink(client, "org", "drive", "/a.md", { expiresIn: null })).toBe("https://api.example/share/tok")
+    expect((await copyShareLink(client, "org", "drive", "/a.md", { expiresIn: null }))?.link).toBe("https://api.example/share/tok")
     expect(requested).toEqual([{ expiresIn: null }])
     expect(written).toEqual(["https://api.example/share/tok"])
     expect(toasts.at(-1)!.description).toBe("Anyone with the link can view it until it is revoked")
@@ -190,7 +196,7 @@ describe("copyShareLink", () => {
       endpoint: "https://api.example",
       createShare: async (_org: string, _drive: string, path: string) => (paths.push(path), site),
     } as any
-    expect(await copyShareLink(client, "org", "drive", "reports")).toBe("https://api.example/site/tok/")
+    expect((await copyShareLink(client, "org", "drive", "reports"))?.link).toBe("https://api.example/site/tok/")
     expect(paths).toEqual(["reports"])
     expect(written).toEqual(["https://api.example/site/tok/"])
     expect(toasts.at(-1)!.message).toBe("Site link copied")
@@ -205,7 +211,22 @@ describe("copyShareLink", () => {
     } as any
     await copyShareLink(client, "org", "drive", "/a.md", { expiresIn: 3600 })
     await copyShareLink(client, "org", "drive", "/a.md")
-    expect(calls).toEqual([{ expiresIn: 3600 }, undefined])
+    expect(calls).toEqual([{ expiresIn: 3600 }, {}])
+  })
+
+  test("asks for a generated password and returns it with the link", async () => {
+    stubClipboard()
+    const calls: unknown[] = []
+    const client = {
+      endpoint: "https://api.example",
+      createShare: async (_o: string, _d: string, _p: string, options: unknown) => (
+        calls.push(options), { ...result, protected: true, password: "ABCD-EFGH-JKMN-PQRS" }
+      ),
+    } as any
+    const shared = await copyShareLink(client, "org", "drive", "/a.md", { expiresIn: 3600, generatePassword: true })
+    expect(calls).toEqual([{ expiresIn: 3600, generatePassword: true }])
+    expect(shared?.password).toBe("ABCD-EFGH-JKMN-PQRS")
+    expect(toasts.at(-1)!.description).toBe("Anyone with the link and the password can view it for 24 hours")
   })
 
   test("an older server produces a clear message instead of a crash", async () => {

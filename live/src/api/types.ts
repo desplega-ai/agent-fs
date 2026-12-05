@@ -590,6 +590,8 @@ export interface ShareListItem {
   expiresAt: string | null
   views: number
   maxViews: number | null
+  /** The link asks for a password. Absent on servers without `share-passwords`; the hash is never sent. */
+  protected?: boolean
   lastViewedAt: string | null
   revokedAt: string | null
   /** Null while active, and for links revoked before revokers were recorded. */
