@@ -340,7 +340,8 @@ CREATE TABLE IF NOT EXISTS shares (
   created_by TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   revoked_at INTEGER,
-  revoked_by TEXT
+  revoked_by TEXT,
+  password_hash TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS shares_token_hash_uq ON shares(token_hash);

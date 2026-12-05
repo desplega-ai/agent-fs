@@ -6,7 +6,7 @@ import { runMigrations } from "../migrate.js";
 test("an existing DB without shares.revoked_by gets the column, and old revoked rows keep a null revoker", () => {
   const raw = new Database(":memory:");
   try {
-    const oldSql = CREATE_TABLES_SQL.replace("  revoked_at INTEGER,\n  revoked_by TEXT\n", "  revoked_at INTEGER\n");
+    const oldSql = CREATE_TABLES_SQL.replace("  revoked_at INTEGER,\n  revoked_by TEXT,\n  password_hash TEXT\n", "  revoked_at INTEGER\n");
     expect(oldSql).not.toContain("revoked_by");
     raw.exec(oldSql);
     raw

@@ -2,6 +2,7 @@ export const SERVER_FEATURES = [
   "share-links",
   "share-no-expiry",
   "share-list",
+  "share-passwords",
   "comment-path-prefix",
   "drive-members",
   "drive-invites",

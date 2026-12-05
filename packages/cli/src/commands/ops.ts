@@ -170,6 +170,9 @@ const OP_COMMANDS: OpCommandDef[] = [
       { flag: "--expires-in <seconds|never>", description: "Expiry in seconds (default: 86400 = 24h, max: 604800 = 7d), or never: no time limit (share-revoke and --max-views still end the link)" },
       { flag: "--max-views <n>", description: "Limit how many times the page can be opened" },
       { flag: "--one-off", description: "Single-use link (same as --max-views 1)" },
+      { flag: "--generate-password", description: "Protect the file link with a generated password, printed once. Send it through a different channel than the link" },
+      { flag: "--password <password>", description: "Protect the file link with this password (8-256 characters). Prefer --password-stdin, which keeps it out of shell history" },
+      { flag: "--password-stdin", description: "Read the password from the first line of stdin" },
     ],
   },
   {
@@ -308,6 +311,17 @@ export function registerOpCommands(
       if (params.oneOff !== undefined) {
         if (params.oneOff) params.maxViews = 1;
         delete params.oneOff;
+      }
+      if (def.name === "share-create") {
+        const sources = [params.password !== undefined, params.passwordStdin === true, params.generatePassword === true];
+        if (sources.filter(Boolean).length > 1) {
+          console.error("Error: use only one of --password, --password-stdin and --generate-password");
+          process.exit(1);
+        }
+        if (params.passwordStdin) {
+          params.password = (await Bun.stdin.text()).split(/\r?\n/)[0];
+        }
+        delete params.passwordStdin;
       }
       // `share-list --mine` selects the cross-drive scope.
       if (def.name === "share-list" && params.mine !== undefined) {

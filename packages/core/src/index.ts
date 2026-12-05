@@ -101,11 +101,15 @@ export {
   presignShareUrl,
   presignedUrlDeadline,
   recordShareViewed,
+  recordShareUnlockLocked,
+  unlockShare,
+  verifySharePassword,
   isWellFormedShareToken,
   extractShareToken,
   SHARE_DEFAULT_TTL_SECONDS,
   SHARE_MAX_TTL_SECONDS,
   SHARE_VIEW_GRANT_TTL_SECONDS,
+  SHARE_UNLOCK_TTL_SECONDS,
 } from "./ops/share.js";
 export type {
   ShareRecord,

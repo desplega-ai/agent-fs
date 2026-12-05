@@ -83,6 +83,10 @@ export function runMigrations(sqlite: Database): void {
   if (!shareCols.some((c) => c.name === "revoked_by")) {
     sqlite.exec("ALTER TABLE shares ADD COLUMN revoked_by TEXT");
   }
+  // Migration 3c4: add shares.password_hash. Existing links stay unprotected.
+  if (!shareCols.some((c) => c.name === "password_hash")) {
+    sqlite.exec("ALTER TABLE shares ADD COLUMN password_hash TEXT");
+  }
 
   // Migration 3d: add content_chunks.page for PDF text chunks.
   const chunkCols = sqlite

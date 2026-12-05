@@ -351,6 +351,12 @@ function formatShareCreate(result: any): string {
     ? "unlimited"
     : result.maxViews === 1 ? "one-off (1 view)" : `up to ${result.maxViews}`;
   let out = `${result.url}\n\nExpires: ${formatShareExpiry(result)}\nViews:   ${views}`;
+  if (result.password) {
+    out += `\nPassword: ${result.password}  (shown once)`;
+    out += `\n         Send it through a different channel than the link, never in the same message.`;
+  } else if (result.protected) {
+    out += `\nPassword: set (not shown)`;
+  }
   out += `\nID:      ${result.id}  (revoke: agent-fs share-revoke ${result.id})`;
   if (result.appUrl) out += `\nApp:     ${result.appUrl}`;
   return out;
@@ -403,7 +409,7 @@ function formatShareList(result: any): string {
 
   const showDrive = result.scope === "mine";
   const showRelation = shares.some((s) => s.relation !== undefined);
-  const headers = ["ID", ...(showDrive ? ["DRIVE"] : []), "PATH", "KIND", "STATUS", "EXPIRES", "VIEWS", "CREATED", "CREATOR"];
+  const headers = ["ID", ...(showDrive ? ["DRIVE"] : []), "PATH", "KIND", "STATUS", "PW", "EXPIRES", "VIEWS", "CREATED", "CREATOR"];
   const rows = shares.map((s) => {
     const path = s.kind === "site" && s.path !== "/" ? `${s.path}/` : s.path;
     return [
@@ -412,6 +418,7 @@ function formatShareList(result: any): string {
       showRelation && s.relation === "covering" ? `${path} (covers)` : path,
       s.kind,
       s.status,
+      s.protected ? "yes" : "-",
       s.expiresAt === null ? "never" : formatDate(s.expiresAt),
       s.maxViews === null || s.maxViews === undefined ? String(s.views) : `${s.views}/${s.maxViews}`,
       formatDate(s.createdAt),

@@ -164,6 +164,8 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     const share = findShareByToken(db, token);
     if (!share || share.kind !== "site") return plain(404, "Not found");
     if (!isLive(share)) return plain(410, "This link has expired");
+    // share-create refuses a password on a folder; never serve one unprotected.
+    if (share.passwordHash) return plain(403, "This link cannot be opened");
 
     const rest = tail.slice(1);
     const wantsIndex = rest === "" || rest.endsWith("/");
