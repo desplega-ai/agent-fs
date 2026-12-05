@@ -397,3 +397,5 @@ For users who need SQLite replication across multiple Fly.io instances, a refere
 To enable LiteFS, you would need to switch the Dockerfile base image to include the LiteFS binary and update the `CMD` to run via `litefs mount`. See `litefs.yml` for the static lease (single-node) and commented-out Consul (multi-node) configurations.
 
 Set `AGENT_FS_WEBHOOK_WORKER` only on the primary. agent-fs does not detect the LiteFS primary, and a worker on a replica cannot write delivery results.
+
+Share-link rate limits and the wrong-password lockout of password share links are counted in each process's memory. On several nodes each node counts on its own, so a guesser gets that many more tries, and a restart resets the counters.

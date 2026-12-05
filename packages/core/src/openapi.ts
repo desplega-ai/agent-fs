@@ -159,7 +159,7 @@ export function generateOpenAPISpec() {
         get: {
           summary: "Public share page",
           description:
-            "Unauthenticated HTML preview of a file shared with the share-create op, with a Download button. The token is the only credential. Expired, revoked and used-up links return the same 'link expired' page (404 for an unknown token, 410 otherwise). Each successful page view counts against maxViews.",
+            "Unauthenticated HTML preview of a file shared with the share-create op, with a Download button. The token is the only credential. Expired, revoked and used-up links return the same 'link expired' page (404 for an unknown token, 410 otherwise). Each successful page view counts against maxViews. A password link (share-create with password) answers 401 with a password form that shows no file details, until the request carries the session cookie set by POST /share/{token}/unlock; with it the page renders without counting another view.",
           operationId: "sharePage",
           tags: ["Share"],
           security: [],
@@ -169,9 +169,39 @@ export function generateOpenAPISpec() {
           responses: {
             "200": { description: "The share page", content: { "text/html": { schema: { type: "string" } } } },
             "302": { description: "The share is a folder (kind \"site\"): redirect to /site/{token}/" },
+            "401": { description: "Password link without a session: the password form", content: { "text/html": { schema: { type: "string" } } } },
             "404": { description: "Unknown token or file no longer available", content: { "text/html": { schema: { type: "string" } } } },
             "410": { description: "Link expired, revoked or used up", content: { "text/html": { schema: { type: "string" } } } },
             "429": { description: "Too many requests from this address" },
+          },
+        },
+      },
+      "/share/{token}/unlock": {
+        post: {
+          summary: "Unlock a password share link",
+          description:
+            "Form POST (application/x-www-form-urlencoded, field `password`, body at most 1 KB) from the password form. A correct password counts one view and sets an HttpOnly, SameSite=Lax session cookie scoped to /share/{token} (Secure on https) that opens the page, /raw and /download for 12 hours, capped at the link's expiry, then redirects (303) to the page. A used-up link keeps working for the session that spent its last view. 5 wrong guesses from one address in 15 minutes lock that address out of this link; 50 from all addresses in an hour lock the link for every address without a session (and record one `share_unlock_locked` event). A password in the query string is never accepted.",
+          operationId: "shareUnlock",
+          tags: ["Share"],
+          security: [],
+          parameters: [
+            { name: "token", in: "path", required: true, schema: { type: "string", minLength: 43, maxLength: 43 } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/x-www-form-urlencoded": {
+                schema: { type: "object", properties: { password: { type: "string" } }, required: ["password"] },
+              },
+            },
+          },
+          responses: {
+            "303": { description: "Correct password: session cookie set, redirect to /share/{token}" },
+            "401": { description: "Wrong password: the form with an error", content: { "text/html": { schema: { type: "string" } } } },
+            "404": { description: "Unknown token" },
+            "410": { description: "Link expired, revoked or used up" },
+            "413": { description: "Body larger than 1 KB" },
+            "429": { description: "Too many wrong guesses: the form with the wait, and Retry-After" },
           },
         },
       },

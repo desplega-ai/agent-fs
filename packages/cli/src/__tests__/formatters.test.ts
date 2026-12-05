@@ -129,6 +129,27 @@ describe("share-create formatter", () => {
     const site = captureOutput(() => outputResult("share-create", { ...result, kind: "site", url: "http://127.0.0.1:7433/site/tok/" }, false));
     expect(site).toContain("Expires: never (no time limit)");
   });
+
+  test("a generated password is printed once with the different-channel warning; a given one is not echoed", () => {
+    const result = {
+      id: "share-4",
+      kind: "file",
+      url: "http://127.0.0.1:7433/share/tok",
+      sharePath: "/share/tok",
+      path: "/notes.md",
+      expiresIn: 3600,
+      expiresAt: "2026-03-19T13:00:00.000Z",
+      maxViews: null,
+      protected: true,
+    };
+    const generated = captureOutput(() => outputResult("share-create", { ...result, password: "7KQ4-M2XD-9RPA-H3TC" }, false));
+    expect(generated).toContain("Password: 7KQ4-M2XD-9RPA-H3TC  (shown once)");
+    expect(generated).toContain("different channel than the link");
+    const given = captureOutput(() => outputResult("share-create", result, false));
+    expect(given).toContain("Password: set (not shown)");
+    const open = captureOutput(() => outputResult("share-create", { ...result, protected: false }, false));
+    expect(open).not.toContain("Password:");
+  });
 });
 
 describe("stat formatter embedding status", () => {
@@ -290,17 +311,18 @@ describe("share-list formatter", () => {
     const result = {
       shares: [
         { ...base, id: "s1", path: "/a/b.md", kind: "file", relation: "exact", status: "active", expiresAt: null },
-        { ...base, id: "s2", path: "/a/b.md", kind: "file", relation: "exact", status: "exhausted", expiresAt: "2026-11-06T10:00:00.000Z", views: 1, maxViews: 1 },
+        { ...base, id: "s2", path: "/a/b.md", kind: "file", relation: "exact", status: "exhausted", expiresAt: "2026-11-06T10:00:00.000Z", views: 1, maxViews: 1, protected: true },
         { ...base, id: "s3", path: "/a", kind: "site", relation: "covering", status: "active", expiresAt: "2026-11-06T10:00:00.000Z" },
       ],
       total: 3, limit: 100, offset: 0, scope: "drive", visibility: "all",
     };
     const out = captureOutput(() => outputResult("share-list", result, false));
     const lines = out.split("\n");
-    expect(lines[0]).toMatch(/^ID\s+PATH\s+KIND\s+STATUS\s+EXPIRES\s+VIEWS\s+CREATED\s+CREATOR$/);
+    expect(lines[0]).toMatch(/^ID\s+PATH\s+KIND\s+STATUS\s+PW\s+EXPIRES\s+VIEWS\s+CREATED\s+CREATOR$/);
     expect(lines.find((l) => l.startsWith("s1"))).toContain("never");
-    expect(lines.find((l) => l.startsWith("s2"))).toMatch(/exhausted.*1\/1/);
+    expect(lines.find((l) => l.startsWith("s2"))).toMatch(/exhausted\s+yes.*1\/1/);
     expect(lines.find((l) => l.startsWith("s3"))).toContain("/a/ (covers)");
+    expect(lines.find((l) => l.startsWith("s1"))).toMatch(/active\s+-\s+never/);
     expect(out).not.toContain("(only your links)");
     expect(out).toContain("agent-fs share-revoke <id>");
     expect(out).not.toContain("Showing");

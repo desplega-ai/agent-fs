@@ -2497,6 +2497,102 @@ async function runStandardTests(daemonUrl: string) {
     assert(parsed.maxViews, 1);
   });
 
+  // -- password share links --
+
+  runJson('write /share-e2e-pw.md --content "# Password heading"');
+
+  await test("share-create --generate-password: form, wrong password, then a session that does not re-count", async () => {
+    const health = await (await fetch(`${daemonUrl}/health`)).json() as any;
+    assert(health.features?.includes("share-passwords"), true, "Expected share-passwords in /health features");
+
+    const r = runJson("share-create /share-e2e-pw.md --generate-password");
+    assert(r.protected, true);
+    assert(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/.test(r.password), true, `Unexpected password ${r.password}`);
+    assertIncludes(run("share-create /share-e2e-pw.md --generate-password"), "different channel");
+
+    const form = await fetch(r.url);
+    assert(form.status, 401);
+    const formHtml = await form.text();
+    assertIncludes(formHtml, 'type="password"');
+    assert(formHtml.includes("Password heading"), false, "The form must not show the file");
+
+    const post = (password: string) => fetch(`${r.url}/unlock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ password }).toString(),
+      redirect: "manual",
+    });
+    assert((await post("not the password")).status, 401);
+    const ok = await post(r.password);
+    assert(ok.status, 303);
+    const cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0];
+    assertIncludes(cookie, "afs_share_session=");
+
+    for (let i = 0; i < 2; i++) {
+      const page = await fetch(r.url, { headers: { Cookie: cookie } });
+      assert(page.status, 200);
+      assertIncludes(await page.text(), "Password heading");
+    }
+    const dl = await fetch(`${r.url}/download`, { headers: { Cookie: cookie } });
+    assert(dl.status, 200);
+    assertIncludes(await dl.text(), "Password heading");
+    assert((await fetch(`${r.url}/download`, { redirect: "manual" })).status, 403);
+
+    const row = runJson("share-list /share-e2e-pw.md").shares.find((x: any) => x.id === r.id);
+    assert(row.protected, true);
+    assert(row.views, 1);
+  });
+
+  await test("share-create --password-stdin sets the password without echoing it", async () => {
+    const out = execSync(`${cmd} --json share-create /share-e2e-pw.md --password-stdin`, {
+      input: "stdin password 123\n",
+      encoding: "utf-8",
+      env: { ...testEnv(), AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`, AGENT_FS_API_KEY: apiKey },
+      timeout: 30_000,
+    });
+    const r = JSON.parse(out);
+    assert(r.protected, true);
+    assert(r.password, undefined);
+    const ok = await fetch(`${r.url}/unlock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ password: "stdin password 123" }).toString(),
+      redirect: "manual",
+    });
+    assert(ok.status, 303);
+  });
+
+  await test("share-create password via MCP, and a folder rejects a password", async () => {
+    await fetch(`${daemonUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(apiKey),
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "e2e-share-pw", version: "1.0.0" } },
+      }),
+    });
+    const mcp = await fetch(`${daemonUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(apiKey),
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "share-create", arguments: { path: "/share-e2e-pw.md", password: "mcp password 123" } },
+      }),
+    });
+    const parsed = JSON.parse((await mcp.json() as any).result.content[0].text);
+    assert(parsed.protected, true);
+    assert("password" in parsed, false, "A given password must never be returned");
+
+    runJson(`write /pw-folder-e2e/index.html --content '<p>x</p>'`);
+    let failed = false;
+    try {
+      run("share-create /pw-folder-e2e --generate-password");
+    } catch {
+      failed = true;
+    }
+    assert(failed, true, "Expected a folder share with a password to fail");
+  });
+
   // -- site shares (a shared folder served at /site/:token/) --
 
   await test("/health advertises html-sites", async () => {

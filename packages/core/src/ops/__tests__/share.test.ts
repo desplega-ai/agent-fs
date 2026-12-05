@@ -11,6 +11,7 @@ import {
   capUrlTtlSeconds,
   extractShareToken,
   findShareByToken,
+  generateSharePassword,
   generateShareToken,
   getShareState,
   hashShareToken,
@@ -21,6 +22,8 @@ import {
   presignShareUrl,
   presignedUrlDeadline,
   siteObjectKey,
+  unlockShare,
+  SHARE_UNLOCK_TTL_SECONDS,
 } from "../share.js";
 import type { ShareCreateResult } from "../share.js";
 import type { OpContext } from "../types.js";
@@ -608,5 +611,70 @@ describe("presignShareUrl", () => {
     const share = await shareExpiringIn(60);
     const opaque = async () => "https://s3.example/k?sig=abc";
     expect(await presignShareUrl({ getPresignedUrl: opaque } as any, share, "k", { capSeconds: 300 })).toBeNull();
+  });
+});
+
+describe("password links", () => {
+  const rowOf = (id: string) => t.db.select().from(schema.shares).where(eq(schema.shares.id, id)).get()!;
+
+  test("stores only a bcrypt hash of a given password and never returns it", async () => {
+    const r = await create({ password: "correct horse battery" });
+    expect(r.protected).toBe(true);
+    expect(r.password).toBeUndefined();
+    const row = rowOf(r.id);
+    expect(row.passwordHash).toStartWith("$2b$10$");
+    expect(JSON.stringify(row)).not.toContain("correct horse battery");
+    expect(await Bun.password.verify("correct horse battery", row.passwordHash!)).toBe(true);
+    expect(await Bun.password.verify("wrong horse battery", row.passwordHash!)).toBe(false);
+  });
+
+  test("generatePassword returns a readable 80-bit password once, and only its hash is stored", async () => {
+    const r = await create({ generatePassword: true });
+    expect(r.protected).toBe(true);
+    expect(r.password).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
+    expect(await Bun.password.verify(r.password!, rowOf(r.id).passwordHash!)).toBe(true);
+    expect(generateSharePassword()).not.toBe(generateSharePassword());
+  });
+
+  test("a link without a password is unprotected", async () => {
+    const r = await create();
+    expect(r.protected).toBe(false);
+    expect(rowOf(r.id).passwordHash).toBeNull();
+  });
+
+  test("passwords past bcrypt's 72-byte limit still differ after byte 72", async () => {
+    const a = "a".repeat(100) + "x".repeat(100);
+    const b = "a".repeat(100) + "y".repeat(100);
+    const r = await create({ password: a });
+    expect(await Bun.password.verify(b, rowOf(r.id).passwordHash!)).toBe(false);
+  });
+
+  test("rejects a short password, both flags together, and a password on a folder", async () => {
+    await expect(create({ password: "short12" })).rejects.toThrow();
+    await expect(create({ password: "long enough pw", generatePassword: true })).rejects.toMatchObject({
+      name: "ValidationError",
+    });
+    await dispatchOp(ctx, "write", { path: "/site/index.html", content: "<h1>hi</h1>" });
+    await expect(create({ path: "/site", generatePassword: true })).rejects.toMatchObject({ name: "ValidationError" });
+    expect(t.db.select().from(schema.shares).all().filter((s) => s.passwordHash)).toHaveLength(0);
+  });
+
+  test("unlock counts one view and mints a 12h session that the byte routes accept", async () => {
+    const r = await create({ password: "correct horse battery", maxViews: 1 });
+    const token = tokenOf(r);
+    const now = new Date();
+    expect(authorizeShareBytes(t.db, token, null, now)).toMatchObject({ ok: false, reason: "grant_required" });
+
+    const opened = unlockShare(t.db, token, now)!;
+    expect(opened.share.views).toBe(1);
+    const ttl = opened.grant!.expiresAt.getTime() - now.getTime();
+    expect(ttl).toBeLessThanOrEqual(SHARE_UNLOCK_TTL_SECONDS * 1000);
+    expect(ttl).toBeGreaterThan(SHARE_UNLOCK_TTL_SECONDS * 1000 - 2_000);
+
+    // The last view is spent, yet the session that spent it keeps working until it expires.
+    expect(authorizeShareBytes(t.db, token, opened.grant!.token, now).ok).toBe(true);
+    expect(unlockShare(t.db, token, now)).toBeNull();
+    expect(authorizeShareBytes(t.db, token, opened.grant!.token, new Date(opened.grant!.expiresAt.getTime() + 1)))
+      .toMatchObject({ ok: false });
   });
 });

@@ -1,17 +1,24 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { getCookie } from "hono/cookie";
 import {
   authorizeShareBytes,
   findShareByToken,
   getShareState,
   openShareView,
   presignShareUrl,
+  recordShareUnlockLocked,
   recordShareViewed,
   shareStorageKey,
+  unlockShare,
+  verifySharePassword,
 } from "@/core";
 import type { DB, StorageAdapter, ShareByteAccess, ShareRecord } from "@/core";
 import { decodeIndexableText, encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
-import { ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
+import { clientIp, ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
+import { resolveApiUrl } from "../public-url.js";
+import { UnlockLimiter } from "../share/unlock-limit.js";
 import {
   buildCsp,
   classifyShareFile,
@@ -21,7 +28,9 @@ import {
   isLinkPreviewBot,
   isMarkdownSafeToRender,
   pageScripts,
+  PASSWORD_PAGE_CSP,
   renderExpiredPage,
+  renderPasswordPage,
   renderPreviewBotPage,
   renderSharePage,
   renderUnavailablePage,
@@ -62,6 +71,12 @@ function contentDisposition(kind: "inline" | "attachment", filename: string): st
   return `${kind}; filename*=UTF-8''${encodeRFC5987ValueChars(filename)}`;
 }
 
+/**
+ * Session of an unlocked password link: a view grant (see `unlockShare`).
+ * Scoped by Path to this one link, so one name serves every share.
+ */
+const SESSION_COOKIE = "afs_share_session";
+
 function filenameOf(share: ShareRecord): string {
   return share.path.split("/").pop() || "download";
 }
@@ -76,8 +91,13 @@ function filenameOf(share: ShareRecord): string {
  * page. The status differs (404 unknown, 410 known) but a token is 256 random
  * bits, so only someone who already holds a real token can tell them apart.
  */
-export function shareRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute: number }) {
+export function shareRoutes(
+  db: DB,
+  s3: StorageAdapter,
+  opts: { requestsPerMinute: number; unlockLimiter?: UnlockLimiter }
+) {
   const router = new Hono();
+  const unlockLimiter = opts.unlockLimiter ?? new UnlockLimiter();
 
   // Registered first so it wraps everything below, including the 429 the rate
   // limiter answers with and the response `onError` builds. Whatever headers a
@@ -107,15 +127,25 @@ export function shareRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinut
   router.get("/:token", async (c) => {
     const token = c.req.param("token");
     const share = findShareByToken(db, token);
+    if (!share) return expired(null);
 
-    if (!share || getShareState(share, new Date()) !== "active") return expired(share);
+    // A password link's session outlives the last view: that view was its own.
+    const session = share.passwordHash !== null && authorizeBytes(c).ok;
+    const state = getShareState(share, new Date());
+    if (state !== "active" && !(state === "exhausted" && session)) return expired(share);
 
     // A shared folder is a site, served by its own route. No view is counted.
-    if (share.kind === "site") return redirect(`/site/${token}/`);
+    // share-create refuses a password on a folder; never serve one unprotected.
+    if (share.kind === "site") {
+      return share.passwordHash ? plain(403, "This link cannot be opened") : redirect(`/site/${token}/`);
+    }
 
-    // HEAD probes and link-preview crawlers must not spend a view.
+    // HEAD probes and link-preview crawlers must not spend a view. The bot
+    // page carries no file details, so it is safe for a password link too.
     if (c.req.raw.method === "HEAD") return html(200, "");
     if (isLinkPreviewBot(c.req.header("user-agent"))) return html(200, renderPreviewBotPage());
+
+    if (share.passwordHash && !session) return html(401, renderPasswordPage({ token }), PASSWORD_PAGE_CSP);
 
     const key = shareStorageKey(share);
     if (!key) return html(404, renderUnavailablePage());
@@ -135,11 +165,16 @@ export function shareRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinut
     // decides a race for the last view, and what refuses a link that expired
     // while we waited on storage. A view-limited link also gets the grant this
     // page needs for its byte fetches.
-    const opened = openShareView(db, token, new Date());
-    if (!opened) return expired(share);
-    const spent = opened.share;
-    const grant = opened.grant?.token ?? null;
-    recordShareViewed(db, spent);
+    let spent = share;
+    let grant: string | null = null;
+    if (!session) {
+      const opened = openShareView(db, token, new Date());
+      if (!opened) return expired(share);
+      spent = opened.share;
+      grant = opened.grant?.token ?? null;
+      recordShareViewed(db, spent);
+    }
+    // else: the view was counted at unlock, and the session cookie authorizes /raw and /download.
 
     const viewsLeft = spent.maxViews === null ? null : Math.max(0, spent.maxViews - spent.views);
 
@@ -185,8 +220,60 @@ export function shareRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinut
   // carry the grant that was issued with a counted page view (`?g=`). Time and
   // revocation are re-read at every step below, never carried over an await.
 
+  // A password link's session cookie stands in for `?g=`.
   const authorizeBytes = (c: Context) =>
-    authorizeShareBytes(db, c.req.param("token")!, c.req.query("g"), new Date());
+    authorizeShareBytes(db, c.req.param("token")!, c.req.query("g") || getCookie(c, SESSION_COOKIE), new Date());
+
+  // --- Password unlock ---
+  //
+  // Form POST only: a password in the URL would travel next to the link. The
+  // lockout is booked before bcrypt runs, so a flood of guesses costs no CPU.
+
+  router.post(
+    "/:token/unlock",
+    bodyLimit({ maxSize: 1024, onError: () => plain(413, "Request too large") }),
+    async (c) => {
+      const token = c.req.param("token");
+      const share = findShareByToken(db, token);
+      if (!share) return expired(null);
+      if (!share.passwordHash || share.kind !== "file") return seeOther(`/share/${token}`);
+      if (getShareState(share, new Date()) !== "active") return expired(share);
+
+      const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+      const password = typeof form.password === "string" ? form.password : "";
+
+      const ip = clientIp(c);
+      const attempt = unlockLimiter.begin(share.id, ip);
+      if (attempt.locked) {
+        const minutes = Math.ceil(attempt.retryAfterSeconds / 60);
+        const error = `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+        const res = html(429, renderPasswordPage({ token, error }), PASSWORD_PAGE_CSP);
+        res.headers.set("Retry-After", String(attempt.retryAfterSeconds));
+        return res;
+      }
+      if (attempt.tripped) recordShareUnlockLocked(db, share);
+
+      if (!(await verifySharePassword(password, share.passwordHash))) {
+        return html(401, renderPasswordPage({ token, error: "Wrong password." }), PASSWORD_PAGE_CSP);
+      }
+      unlockLimiter.succeed(share.id, ip);
+
+      const now = new Date();
+      const opened = unlockShare(db, token, now);
+      if (!opened?.grant) return expired(share);
+      recordShareViewed(db, opened.share);
+
+      const maxAge = Math.max(1, Math.floor((opened.grant.expiresAt.getTime() - now.getTime()) / 1000));
+      const secure = resolveApiUrl(c)?.startsWith("https://") ? "; Secure" : "";
+      // See-other after POST, so a refresh does not resubmit the password.
+      const res = seeOther(`/share/${token}`);
+      res.headers.set(
+        "Set-Cookie",
+        `${SESSION_COOKIE}=${opened.grant.token}; Max-Age=${maxAge}; Path=/share/${token}; HttpOnly; SameSite=Lax${secure}`
+      );
+      return res;
+    }
+  );
 
   // --- Inline bytes for the page's embed ---
 
@@ -290,6 +377,10 @@ function htmlTooLarge(): Response {
     413,
     `This page is larger than ${SHARE_HTML_MAX_BYTES / 1024 / 1024} MB and cannot be rendered from a share link`
   );
+}
+
+function seeOther(location: string): Response {
+  return new Response(null, { status: 303, headers: shareSecurityHeaders({ Location: location }) });
 }
 
 function redirect(location: string): Response {

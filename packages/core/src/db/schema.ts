@@ -393,6 +393,8 @@ export const shares = sqliteTable(
     revokedAt: integer("revoked_at", { mode: "timestamp" }),
     /** Who revoked the link. Null for links revoked before this column existed. */
     revokedBy: text("revoked_by"),
+    /** bcrypt hash of the link's password; null = no password. Never returned by any API. */
+    passwordHash: text("password_hash"),
   },
   (table) => ({
     tokenHashUq: uniqueIndex("shares_token_hash_uq").on(table.tokenHash),

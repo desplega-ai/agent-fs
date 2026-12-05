@@ -30,6 +30,12 @@ export const SHARE_NEVER_EXPIRES_AT = new Date(Date.UTC(2999, 0, 1));
  * bytes on its own. Capped to the share's own remaining lifetime.
  */
 export const SHARE_VIEW_GRANT_TTL_SECONDS = 3_600;
+/**
+ * How long the session of a password link lasts after a correct password:
+ * refreshes, the embed and Download work without asking again or spending a
+ * view. Capped to the share's own remaining lifetime.
+ */
+export const SHARE_UNLOCK_TTL_SECONDS = 43_200;
 
 /** 32 random bytes → 256 bits of entropy, base64url → 43 chars. */
 const TOKEN_BYTES = 32;
@@ -78,6 +84,8 @@ export interface ShareRecord {
   createdBy: string;
   createdAt: Date;
   revokedAt: Date | null;
+  /** bcrypt hash when the link has a password. Server-side only: never put it in a response. */
+  passwordHash: string | null;
 }
 
 /** `file`: one file, opened at /share/<token>. `site`: a folder, served at /site/<token>/. */
@@ -100,6 +108,7 @@ function toRecord(row: typeof schema.shares.$inferSelect): ShareRecord {
     createdBy: row.createdBy,
     createdAt: row.createdAt,
     revokedAt: row.revokedAt,
+    passwordHash: row.passwordHash ?? null,
   };
 }
 
@@ -114,7 +123,10 @@ export function findShareByToken(db: DB, token: string): ShareRecord | null {
 }
 
 /** Why a share can or cannot be opened right now. Read-only; never counts a view. */
-export function getShareState(share: ShareRecord, now: Date = new Date()): ShareState {
+export function getShareState(
+  share: Pick<ShareRecord, "revokedAt" | "expiresAt" | "maxViews" | "views">,
+  now: Date = new Date()
+): ShareState {
   if (share.revokedAt) return "revoked";
   if (share.expiresAt.getTime() <= now.getTime()) return "expired";
   if (share.maxViews !== null && share.views >= share.maxViews) return "exhausted";
@@ -195,23 +207,41 @@ export function openShareView(
 
     tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
     if (share.maxViews === null) return { share, grant: null };
+    return { share, grant: mintGrant(tx, share, now, SHARE_VIEW_GRANT_TTL_SECONDS) };
+  });
+}
 
-    // Second precision, like every timestamp column here. Rounding down can only
-    // shorten the grant.
-    const nowSeconds = Math.floor(now.getTime() / 1000) * 1000;
-    const expiresAt = new Date(
-      Math.min(nowSeconds + SHARE_VIEW_GRANT_TTL_SECONDS * 1000, share.expiresAt.getTime())
-    );
-    const grantToken = generateShareToken();
-    tx.insert(schema.shareViewGrants)
-      .values({
-        grantHash: hashShareToken(grantToken),
-        shareId: share.id,
-        expiresAt,
-        createdAt: now,
-      })
-      .run();
-    return { share, grant: { token: grantToken, expiresAt } };
+function mintGrant(tx: Tx, share: ShareRecord, now: Date, ttlSeconds: number): ShareViewGrant {
+  // Second precision, like every timestamp column here. Rounding down can only
+  // shorten the grant.
+  const nowSeconds = Math.floor(now.getTime() / 1000) * 1000;
+  const expiresAt = new Date(Math.min(nowSeconds + ttlSeconds * 1000, share.expiresAt.getTime()));
+  const grantToken = generateShareToken();
+  tx.insert(schema.shareViewGrants)
+    .values({
+      grantHash: hashShareToken(grantToken),
+      shareId: share.id,
+      expiresAt,
+      createdAt: now,
+    })
+    .run();
+  return { token: grantToken, expiresAt };
+}
+
+/**
+ * A correct password was given: spend one view and mint the session grant
+ * (`SHARE_UNLOCK_TTL_SECONDS`) that the page, `/raw` and `/download` accept
+ * instead of a password, in one transaction like {@link openShareView}. So a
+ * password link's `maxViews` counts sessions, not page loads. Null when the
+ * view could not be spent (revoked, expired or used up). The caller verifies
+ * the password first.
+ */
+export function unlockShare(db: DB, token: string, now: Date = new Date()): OpenedShareView | null {
+  return db.transaction((tx) => {
+    const share = consumeShareView(tx, token, now);
+    if (!share) return null;
+    tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
+    return { share, grant: mintGrant(tx, share, now, SHARE_UNLOCK_TTL_SECONDS) };
   });
 }
 
@@ -224,7 +254,7 @@ export type ShareByteAccess =
  *
  * - unlimited link: the token is enough while the link is active. It already
  *   opens the page as often as its holder likes, so bytes add no new exposure.
- * - view-limited link: the token is NOT enough. The request must carry the
+ * - view-limited or password link: the token is NOT enough. The request must carry the
  *   grant issued with a counted view of this very share, unexpired. A used-up
  *   link therefore never serves bytes to anyone who only holds the token, and
  *   an unspent one serves them only to a client that opened a view.
@@ -243,7 +273,7 @@ export function authorizeShareBytes(
 
   const state = getShareState(share, now);
   if (state === "revoked" || state === "expired") return { ok: false, reason: "gone" };
-  if (share.maxViews === null) return { ok: true, share };
+  if (share.maxViews === null && share.passwordHash === null) return { ok: true, share };
 
   const denied = state === "exhausted" ? "gone" : "grant_required";
   if (!grant || !isWellFormedShareToken(grant)) return { ok: false, reason: denied };
@@ -374,28 +404,35 @@ export function siteObjectKey(share: ShareRecord, rest: string): string | null {
  * flagged `anonymous`. Best effort: a failure here must never block the view.
  */
 export function recordShareViewed(db: DB, share: ShareRecord): void {
+  recordShareEvent(db, share, "share_viewed", { viewNumber: share.views });
+}
+
+/**
+ * Audit trail: a password link took too many wrong guesses from all addresses
+ * together and is locked for a while. One event per lockout, not per guess.
+ */
+export function recordShareUnlockLocked(db: DB, share: ShareRecord): void {
+  recordShareEvent(db, share, "share_unlock_locked", {});
+}
+
+function recordShareEvent(db: DB, share: ShareRecord, type: string, extra: Record<string, unknown>): void {
   try {
     db.insert(schema.events)
       .values({
         id: crypto.randomUUID(),
         orgId: share.orgId,
-        type: "share_viewed",
+        type,
         resourceType: "share",
         resourceId: share.id,
         actor: share.createdBy,
         target: null,
         status: "created",
-        metadata: JSON.stringify({
-          anonymous: true,
-          path: share.path,
-          driveId: share.driveId,
-          viewNumber: share.views,
-        }),
+        metadata: JSON.stringify({ anonymous: true, path: share.path, driveId: share.driveId, ...extra }),
         createdAt: new Date(),
       })
       .run();
   } catch (err) {
-    console.warn("share_viewed event not recorded:", err);
+    console.warn(`${type} event not recorded:`, err);
   }
 }
 
@@ -406,6 +443,10 @@ export interface ShareCreateParams {
   /** Seconds; omitted = 24 hours; `null` = the link never expires. */
   expiresIn?: number | null;
   maxViews?: number;
+  /** Viewers must enter it before the file opens. Stored as a bcrypt hash only. */
+  password?: string;
+  /** Generate a password and return it once in the response. */
+  generatePassword?: boolean;
 }
 
 export interface ShareCreateResult {
@@ -432,6 +473,34 @@ export interface ShareCreateResult {
   expiresAt: string | null;
   /** `null` = unlimited; `1` = one-off. */
   maxViews: number | null;
+  /** The link asks for a password before it opens. */
+  protected: boolean;
+  /** Only when `generatePassword` was set: the password, shown this once. */
+  password?: string;
+}
+
+/** Crockford base32: no I, L, O or U, so a password reads aloud without 1/I or 0/O mixups. */
+const PASSWORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** 16 symbols (80 bits) as `XXXX-XXXX-XXXX-XXXX`. 32 divides 256, so `& 31` is unbiased. */
+export function generateSharePassword(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const chars = Array.from(bytes, (b) => PASSWORD_ALPHABET[b & 31]).join("");
+  return chars.match(/.{4}/g)!.join("-");
+}
+
+/** bcrypt, cost 10. Bun pre-hashes input past bcrypt's 72-byte limit, so long passwords keep every byte. */
+export function hashSharePassword(password: string): Promise<string> {
+  return Bun.password.hash(password, { algorithm: "bcrypt", cost: 10 });
+}
+
+/** Constant-time check against the stored hash. A corrupt hash is a mismatch, never a throw. */
+export async function verifySharePassword(password: string, hash: string): Promise<boolean> {
+  try {
+    return await Bun.password.verify(password, hash);
+  } catch {
+    return false;
+  }
 }
 
 export async function shareCreate(
@@ -455,6 +524,23 @@ export async function shareCreate(
       suggestion: "Leave out maxViews; use expiresIn and share-revoke to limit a site link",
     });
   }
+  const wantsPassword = params.password !== undefined || params.generatePassword === true;
+  if (params.password !== undefined && params.generatePassword) {
+    throw new ValidationError("Pass either password or generatePassword, not both", {
+      field: "password",
+      suggestion: "Use generatePassword to get a strong password back, or password to set your own",
+    });
+  }
+  if (kind === "site" && wantsPassword) {
+    // A site's pages run in an opaque-origin sandbox, so their fetch() calls
+    // would not carry the session cookie the password unlocks.
+    throw new ValidationError("Password protection is not supported when sharing a folder yet", {
+      field: "password",
+      suggestion: "Share a single file with a password, or share the folder without one",
+    });
+  }
+  const password = params.generatePassword ? generateSharePassword() : params.password;
+  const passwordHash = password === undefined ? null : await hashSharePassword(password);
 
   // `null` is a choice (never expires); only an omitted value takes the default.
   const neverExpires = params.expiresIn === null;
@@ -484,6 +570,7 @@ export async function shareCreate(
       views: 0,
       createdBy: ctx.userId,
       createdAt: now,
+      passwordHash,
     })
     .run();
 
@@ -498,6 +585,8 @@ export async function shareCreate(
     expiresIn,
     expiresAt: neverExpires ? null : expiresAt.toISOString(),
     maxViews: params.maxViews ?? null,
+    protected: passwordHash !== null,
+    ...(params.generatePassword && { password }),
   };
 }
 

@@ -287,6 +287,11 @@ audio.media,video.media{width:100%}
 .center{max-width:520px;margin:12vh auto;padding:0 20px;text-align:center}
 .center h1{font-size:22px;margin:0 0 10px}
 .center p{color:var(--muted)}
+.unlock{display:flex;gap:8px;justify-content:center;margin-top:16px}
+.unlock input{flex:1;max-width:280px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
+.unlock input:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.unlock .btn{border:0;font:inherit;cursor:pointer}
+.center p.error{color:var(--caution)}
 footer{max-width:920px;margin:0 auto;padding:16px 20px 32px;color:var(--muted);font-size:12px}
 main.wide+footer{max-width:1180px}
 .hljs-keyword,.hljs-selector-tag,.hljs-meta .hljs-keyword,.hljs-doctag,.hljs-template-tag{color:var(--hl-kw)}
@@ -354,6 +359,28 @@ export function renderExpiredPage(): string {
 </div>`
   );
 }
+
+/**
+ * Password form of a protected file link. No file name, size or preview: the
+ * link alone reveals nothing. `token` is the 43-char base64url share token.
+ */
+export function renderPasswordPage(input: { token: string; error?: string }): string {
+  const error = input.error ? `<p class="error" role="alert">${escapeHtml(input.error)}</p>\n` : "";
+  return shell(
+    "Password required · agent-fs",
+    `<div class="center">
+<h1>This file is password protected</h1>
+<p>Enter the password you were given to open it.</p>
+${error}<form class="unlock" method="post" action="/share/${input.token}/unlock">
+<input type="password" name="password" aria-label="Password" autocomplete="current-password" required autofocus>
+<button type="submit" class="btn">Open</button>
+</form>
+</div>`
+  );
+}
+
+/** The password page is the one share page that may submit a form, to its own origin. */
+export const PASSWORD_PAGE_CSP = buildCsp(null).replace("form-action 'none'", "form-action 'self'");
 
 /** The link is valid but its file is gone (deleted or moved). */
 export function renderUnavailablePage(): string {

@@ -299,7 +299,7 @@ describe("share-list status", () => {
 describe("share-list never exposes the link", () => {
   const KEYS = [
     "canRevoke", "createdAt", "createdBy", "drive", "expiresAt", "id", "kind", "lastViewedAt",
-    "maxViews", "path", "revokedAt", "revokedBy", "status", "views",
+    "maxViews", "path", "protected", "revokedAt", "revokedBy", "status", "views",
   ];
 
   test("returns exactly the documented fields and no token, hash or URL", async () => {
@@ -322,5 +322,17 @@ describe("share-list never exposes the link", () => {
     }
     expect(json).not.toContain("/share/");
     expect(json).not.toContain("/site/");
+  });
+  test("flags a password link as protected and never returns the password or its hash", async () => {
+    const open = await share(t.ctx, "/a/b.md");
+    const locked = await share(t.ctx, "/a/c.md", { password: "correct horse battery" });
+    const r = await list(t.ctx);
+    expect(r.shares.find((x) => x.id === open.id)!.protected).toBe(false);
+    expect(r.shares.find((x) => x.id === locked.id)!.protected).toBe(true);
+    const json = JSON.stringify(r);
+    expect(json).not.toContain("correct horse battery");
+    expect(json).not.toContain("password_hash");
+    expect(json).not.toContain("passwordHash");
+    expect(json).not.toContain("$2");
   });
 });

@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { schema } from "../db/index.js";
@@ -40,6 +40,8 @@ export interface ShareListItem {
   expiresAt: string | null;
   views: number;
   maxViews: number | null;
+  /** The link asks for a password before it opens. The password and its hash are never returned. */
+  protected: boolean;
   lastViewedAt: string | null;
   revokedAt: string | null;
   /** Who revoked the link. `null` while active, and for links revoked before revokers were recorded. */
@@ -178,6 +180,8 @@ export async function shareList(
       revokedBy: s.revokedBy,
       revokerEmail: revoker.email,
       revokerName: revoker.displayName,
+      // Only whether a password is set: the hash itself is never selected.
+      protected: sql<number>`(${s.passwordHash} IS NOT NULL)`,
     })
     .from(s)
     .leftJoin(schema.drives, eq(schema.drives.id, s.driveId))
@@ -191,7 +195,7 @@ export async function shareList(
 
   const shares = rows.map((row): ShareListItem => {
     const kind: ShareKind = row.kind === "site" ? "site" : "file";
-    const status = getShareState({ ...row, kind }, now);
+    const status = getShareState(row, now);
     const item: ShareListItem = {
       id: row.id,
       drive: { id: row.driveId, name: row.driveName ?? null },
@@ -207,6 +211,7 @@ export async function shareList(
       expiresAt: row.neverExpires ? null : row.expiresAt.toISOString(),
       views: row.views,
       maxViews: row.maxViews,
+      protected: row.protected === 1,
       lastViewedAt: row.lastViewedAt ? row.lastViewedAt.toISOString() : null,
       revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
       revokedBy: row.revokedBy
