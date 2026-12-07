@@ -13,7 +13,7 @@ import { schema } from "../db/index.js";
 import { extractIndexableText, copiedMimeType } from "./mime.js";
 import { clearSearchData } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { favoritesAfterMove } from "./favorite.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
@@ -27,6 +27,7 @@ export async function mv(
 ): Promise<MvResult> {
   const from = normalizePath(params.from);
   const to = normalizePath(params.to);
+  assertFilePath(to, "to");
   if (from === to) {
     throw new ValidationError("Source and destination are the same path");
   }
