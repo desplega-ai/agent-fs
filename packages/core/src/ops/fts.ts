@@ -1,6 +1,7 @@
 import type { OpContext } from "./types.js";
 import { runFts, type FtsMatch } from "../search/fts-worker.js";
 import { withLeadingSlash } from "./paths.js";
+import { ValidationError } from "../errors.js";
 
 export interface FtsParams {
   pattern: string;
@@ -25,11 +26,27 @@ export async function fts(
   params: FtsParams
 ): Promise<FtsResult> {
   const started = performance.now();
-  const results = await runFts(ctx.db, {
-    pattern: params.pattern,
-    driveId: ctx.driveId,
-    pathPrefix: params.path ? withLeadingSlash(params.path) : undefined,
-  });
+  let results: FtsMatch[];
+  try {
+    results = await runFts(ctx.db, {
+      pattern: params.pattern,
+      driveId: ctx.driveId,
+      pathPrefix: params.path ? withLeadingSlash(params.path) : undefined,
+    });
+  } catch (err) {
+    // An invalid FTS5 MATCH expression is a caller error, not a server
+    // fault: SQLite throws a plain error that the server would map to a
+    // 500, so convert it to a ValidationError on the pattern field.
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith("fts5: syntax error") || message === "unterminated string") {
+      throw new ValidationError(`Invalid FTS5 pattern: ${message}`, {
+        field: "pattern",
+        suggestion:
+          "Wrap the text in double quotes for a literal phrase, or use grep for a plain substring",
+      });
+    }
+    throw err;
+  }
 
   const matches = results.map((r) => ({
     path: r.path,
