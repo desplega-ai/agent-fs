@@ -1481,6 +1481,26 @@ async function runStandardTests(daemonUrl: string) {
     assert(runJson("cat /dash-mv/report.md").content, "keep");
   });
 
+  await test("write, mv and cp refuse the drive root as a file path", () => {
+    // `/` is the drive root, never a file name: a file stored there was hidden
+    // from `ls /` and overwritten by the next one (#290).
+    runJson("write /root-dest.md --content keep");
+    for (const args of ["write / --content x", "mv /root-dest.md /", "cp /root-dest.md /"]) {
+      let refused = false;
+      try {
+        run(args);
+      } catch (e: any) {
+        refused = true;
+        assertIncludes(`${e.stderr ?? ""}${e.stdout ?? ""}${e.message}`, "not the drive root", args);
+      }
+      assert(refused, true, `${args} should be refused`);
+    }
+    const names = runJson("ls /").entries.map((e: any) => e.name);
+    assert(names.includes("root-dest.md"), true, "root-dest.md should still be listed after the refused mv");
+    assert(runJson("cat /root-dest.md").content, "keep");
+    runJson("rm /root-dest.md");
+  });
+
   await test("write --expected-version 0 recreates a moved or removed path", () => {
     runJson("write /recreate/a.txt --content one --expected-version 0");
     runJson("mv /recreate/a.txt /recreate/b.txt");

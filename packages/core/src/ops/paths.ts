@@ -17,6 +17,23 @@ export function normalizePath(path: string): string {
   return p;
 }
 
+/**
+ * Refuse the drive root as the path of a file. {@link normalizePath} turns `/`
+ * and an empty path into `/`, which read ops like `ls` and `tree` pass
+ * legitimately, but a file stored there is hidden from `ls` and overwritten by
+ * the next file stored there. So ops that create a file check its path.
+ * @param path a path returned by {@link normalizePath}
+ * @param field the request field the path came from, e.g. `to` for `mv`
+ */
+export function assertFilePath(path: string, field = "path"): void {
+  if (path === "/") {
+    throw new ValidationError("Path must name a file, not the drive root", {
+      field,
+      suggestion: "Give a file name, e.g. /notes.md",
+    });
+  }
+}
+
 /** Ensure a directory prefix starts with `/` and ends with `/`. */
 export function normalizePrefix(path: string): string {
   let p = path;
