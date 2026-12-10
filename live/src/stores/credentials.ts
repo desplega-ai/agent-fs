@@ -2,7 +2,17 @@ export interface Credential {
   id: string
   name: string
   endpoint: string
+  /** An API key, or for an OIDC sign-in the current access token. */
   apiKey: string
+  /** SPIKE (auth-server): set when the credential came from "sign in with the swarm". */
+  oidc?: {
+    issuer: string
+    clientId: string
+    audience: string
+    tokenEndpoint: string
+    refreshToken?: string
+    expiresAt: number
+  }
 }
 
 const CREDENTIALS_KEY = "agent-fs-credentials"

@@ -16,6 +16,9 @@ COPY package.json /repo/
 COPY live/ /repo/live/
 # Off by default for self-hosted images; pass --build-arg VITE_ANONYMIZED_TELEMETRY=true to send it.
 ARG VITE_ANONYMIZED_TELEMETRY=false
+# SPIKE (auth-server): the agent-fs API a self-hosted live app signs in to when a link names none.
+ARG VITE_DEFAULT_API_URL=
+ENV VITE_DEFAULT_API_URL=$VITE_DEFAULT_API_URL
 RUN pnpm run build
 
 FROM nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6

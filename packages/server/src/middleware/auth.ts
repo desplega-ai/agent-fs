@@ -1,9 +1,10 @@
 import type { Context, Next } from "hono";
 import { getUserByApiKey } from "@/core";
 import type { DB } from "@/core";
+import { OidcAuthError, getOidcConfig, looksLikeJwt, resolveOidcUser, verifyOidcToken } from "../oidc.js";
 
 // Paths that don't require authentication
-const PUBLIC_PATHS = ["/auth/register", "/health", "/ready"];
+const PUBLIC_PATHS = ["/auth/register", "/auth/oidc-config", "/health", "/ready"];
 
 /**
  * An org-scoped key (minted by an org admin) only reaches `/orgs/<scopeOrgId>`
@@ -42,6 +43,31 @@ export function authMiddleware(db: DB) {
     }
 
     const apiKey = authHeader.slice(7);
+
+    // SPIKE (auth-server): a human's request carries a JWT access token from
+    // the swarm's auth server instead of an API key.
+    const oidc = getOidcConfig();
+    if (oidc && looksLikeJwt(apiKey)) {
+      try {
+        const payload = await verifyOidcToken(oidc, apiKey);
+        const oidcUser = resolveOidcUser(db, payload);
+        c.set("user", oidcUser);
+        c.set("apiKeyId", "oidc");
+        c.set("scopeOrgId", null);
+        return next();
+      } catch (err) {
+        if (!(err instanceof OidcAuthError)) throw err;
+        return c.json(
+          {
+            error: "UNAUTHORIZED",
+            message: `Invalid access token: ${err.message}`,
+            suggestion: "Sign in again",
+          },
+          401
+        );
+      }
+    }
+
     const user = getUserByApiKey(db, apiKey);
 
     if (!user) {

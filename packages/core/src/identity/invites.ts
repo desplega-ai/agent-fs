@@ -290,6 +290,52 @@ export function acceptInvite(
   return { orgId: invite.orgId, role, drives: held, skippedDrives };
 }
 
+/**
+ * SPIKE (auth-server): apply every open, unexpired invite addressed to `email`
+ * to `userId`. Called when a request authenticates with an OIDC token whose
+ * issuer vouches for that email (`email_verified`), so the verified email is
+ * the proof the accept link gave before. Returns the orgs joined.
+ */
+export function acceptOpenInvitesForVerifiedEmail(
+  db: DB,
+  params: { userId: string; email: string }
+): string[] {
+  const email = normalizeInviteEmail(params.email);
+  const rows = db
+    .select()
+    .from(schema.orgInvites)
+    .where(and(eq(schema.orgInvites.email, email), isOpen))
+    .all()
+    .filter((row) => row.expiresAt.getTime() > Date.now());
+  const joined: string[] = [];
+  for (const row of rows) {
+    const invite = toRecord(row);
+    db.transaction((tx) => {
+      const consumed = tx
+        .update(schema.orgInvites)
+        .set({ acceptedAt: new Date(), acceptedBy: params.userId })
+        .where(and(eq(schema.orgInvites.id, invite.id), isOpen))
+        .returning({ id: schema.orgInvites.id })
+        .all();
+      if (consumed.length === 0) return;
+      grantOrgRole(tx, { orgId: invite.orgId, userId: params.userId, role: invite.orgRole });
+      const existing = new Set(
+        tx
+          .select({ id: schema.drives.id })
+          .from(schema.drives)
+          .where(eq(schema.drives.orgId, invite.orgId))
+          .all()
+          .map((d) => d.id)
+      );
+      for (const grant of invite.drives.filter((g) => existing.has(g.driveId))) {
+        grantDriveRole(tx, { driveId: grant.driveId, userId: params.userId, role: grant.role });
+      }
+      joined.push(invite.orgId);
+    });
+  }
+  return joined;
+}
+
 /** Open invites of an org, newest first. Expired ones are included and flagged. */
 export function listInvites(
   db: DB,

@@ -15,9 +15,17 @@ import {
 } from "@/core";
 import type { DB } from "@/core";
 import type { AppEnv } from "../types.js";
+import { getOidcConfig } from "../oidc.js";
 
 export function authRoutes(db: DB) {
   const router = new Hono<AppEnv>();
+
+  // SPIKE (auth-server): public. Tells the live app where to send a human to
+  // sign in. `null` means this server only takes API keys.
+  router.get("/oidc-config", (c) => {
+    const oidc = getOidcConfig();
+    return c.json({ oidc: oidc ? { issuer: oidc.issuer, clientId: oidc.clientId, audience: oidc.audience } : null });
+  });
 
   router.post("/register", async (c) => {
     const { email } = await c.req.json();

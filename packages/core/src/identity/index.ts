@@ -5,6 +5,7 @@ export {
   profileUpdateSchema,
   getUserByApiKey,
   getUserByEmail,
+  resolveUserByEmail,
   resetApiKey,
   resetApiKeyOrgless,
 } from "./users.js";
@@ -22,6 +23,7 @@ export type { MemberRole, DriveGrant, InviteResult, AddedInviteResult, OrgInfo }
 export {
   INVITE_TTL_SECONDS,
   acceptInvite,
+  acceptOpenInvitesForVerifiedEmail,
   getInvitePreview,
   listInvites,
   revokeInvite,

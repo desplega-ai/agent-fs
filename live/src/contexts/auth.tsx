@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react"
 import { useNavigate } from "react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { AgentFsClient } from "@/api/client"
@@ -10,6 +10,7 @@ import {
 } from "@/stores/credentials"
 import { treeExpansionStore } from "@/stores/tree-expansion"
 import { credentialsRedirect } from "@/lib/key-handoff"
+import { fetchOidcConfig, oidcEndpointFor, refreshOidcCredential, startOidcLogin } from "@/lib/oidc"
 import { drivePathFor, isAdminView, namesFor, withManaged, type DriveLists, type DriveView } from "@/lib/drive-route"
 
 interface AuthContextValue {
@@ -51,16 +52,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => localStorage.getItem("agent-fs-active-drive")
   )
 
+  // Bumped when an OIDC access token is refreshed, so the client is rebuilt.
+  const [tokenVersion, setTokenVersion] = useState(0)
   const credential = useMemo(() => {
     if (!credentialId) return null
     return getActiveCredential()
-  }, [credentialId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credentialId, tokenVersion])
 
+  // SPIKE (auth-server): no credential. If the server this link points at
+  // trusts an auth server, go there (a signed-in browser comes straight back,
+  // no screen). Only a server without one falls back to the key form.
   useEffect(() => {
-    if (!credential) {
-      navigate(credentialsRedirect(window.location), { replace: true })
+    if (credential) return
+    let cancelled = false
+    const toKeyForm = () => {
+      if (!cancelled) navigate(credentialsRedirect(window.location), { replace: true })
+    }
+    const endpoint = oidcEndpointFor(window.location.search)
+    if (!endpoint) {
+      toKeyForm()
+      return
+    }
+    void fetchOidcConfig(endpoint).then((config) => {
+      if (cancelled) return
+      if (!config) return toKeyForm()
+      startOidcLogin(endpoint, config, window.location.pathname + window.location.search).catch(toKeyForm)
+    })
+    return () => {
+      cancelled = true
     }
   }, [credential, navigate])
+
+  // Refresh the access token one minute before it expires.
+  useEffect(() => {
+    if (!credential?.oidc) return
+    const wait = Math.max(credential.oidc.expiresAt - Date.now() - 60_000, 0)
+    const timer = setTimeout(() => {
+      void refreshOidcCredential(credential).then((fresh) => {
+        if (fresh) setTokenVersion((v) => v + 1)
+      })
+    }, wait)
+    return () => clearTimeout(timer)
+  }, [credential])
 
   const client = useMemo(() => {
     if (!credential) return null
@@ -68,7 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [credential])
 
   const { data: user, error: meError, isLoading: meLoading } = useQuery({
-    queryKey: ["me", credential?.id],
+    queryKey: ["me", credential?.id, tokenVersion],
     queryFn: () => client!.getMe(),
     enabled: !!client,
     retry: false,
@@ -157,11 +191,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ? "No org found for this API key"
       : null
 
+  const oidcRecovery = useRef(false)
   useEffect(() => {
-    if (meError) {
-      navigate(credentialsRedirect(window.location), { replace: true })
+    if (!meError) return
+    // An OIDC credential that stopped working: refresh once, else sign in again.
+    if (credential?.oidc && !oidcRecovery.current) {
+      oidcRecovery.current = true
+      const { endpoint, oidc } = credential
+      void refreshOidcCredential(credential).then((fresh) => {
+        if (fresh) {
+          setTokenVersion((v) => v + 1)
+          return
+        }
+        startOidcLogin(endpoint, oidc, window.location.pathname + window.location.search).catch(() =>
+          navigate(credentialsRedirect(window.location), { replace: true })
+        )
+      })
+      return
     }
-  }, [meError, navigate])
+    navigate(credentialsRedirect(window.location), { replace: true })
+  }, [meError, navigate, credential])
 
   if (!credential || !client) return null
 

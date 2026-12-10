@@ -9,6 +9,7 @@
     "@desplega.ai/agent-fs-mcp": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "hono": "^4.12.8",
+    "jose": "6.2.1",
     "msgpackr": "^1"
   }
 }

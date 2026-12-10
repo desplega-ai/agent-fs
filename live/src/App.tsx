@@ -11,6 +11,7 @@ import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { AcceptInvitePage } from "@/pages/AcceptInvite"
 import { ApiKeysPage } from "@/pages/ApiKeys"
 import { CredentialsPage } from "@/pages/Credentials"
+import { OidcCallbackPage } from "@/pages/OidcCallback"
 import { FileBrowserPage } from "@/pages/FileBrowser"
 import { FileDetailPage } from "@/pages/FileDetail"
 import { PresentPage } from "@/pages/PresentPage"
@@ -278,6 +279,7 @@ export default function App() {
             <BrowserRouter>
               <Routes>
                 <Route path="/credentials" element={<CredentialsPage />} />
+                <Route path="/auth/callback" element={<OidcCallbackPage />} />
                 {/* /invite#<token> is the current link; /invite/:token is kept for links issued before it. */}
                 <Route path="/invite" element={<AcceptInvitePage />} />
                 <Route path="/invite/:token" element={<AcceptInvitePage />} />
