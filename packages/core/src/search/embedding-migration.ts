@@ -4,7 +4,8 @@ import type { DB } from "../db/index.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { getS3Key } from "../ops/versioning.js";
-import { extractIndexableText, detectMimeType } from "../ops/mime.js";
+import { extractIndexableText, detectMimeType, isHtmlMimeType } from "../ops/mime.js";
+import { removeFromIndex } from "./fts.js";
 import {
   clearEmbeddings,
   indexFileEmbeddings,
@@ -53,6 +54,14 @@ const CURRENT_KEY = "embedding_job_current";
  * to the embedding path. 1: empty text, and OpenAI requests over its limits.
  */
 const FAILED_RETRY = 1;
+
+const HTML_TEXT_KEY = "html_text_extraction";
+
+/**
+ * Bump to index every HTML file again on the next boot, after a change to the
+ * text extracted from HTML. 1: text without markup, and `noindex`.
+ */
+const HTML_TEXT = 1;
 
 export function embeddingFormat(provider: EmbeddingProvider): string {
   return `${provider.name}:v${REVISIONS[provider.name] ?? 2}`;
@@ -182,6 +191,20 @@ export function prepareEmbeddingMigration(sqlite: Database, provider: EmbeddingP
         "WHERE embedding_status IS NULL AND is_deleted = 0 AND content_type = 'application/pdf'"
     )
     .run();
+
+  // Once: HTML indexed before its text was extracted still holds raw markup in FTS and in its chunks.
+  const htmlText = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(HTML_TEXT_KEY) as { value: string } | null;
+  if (htmlText?.value !== String(HTML_TEXT)) {
+    sqlite.transaction(() => {
+      sqlite
+        .prepare(
+          "UPDATE files SET embedding_status = 'pending' " +
+            "WHERE is_deleted = 0 AND lower(ltrim(content_type)) LIKE 'text/html%'"
+        )
+        .run();
+      setMeta.run(HTML_TEXT_KEY, String(HTML_TEXT));
+    })();
+  }
 
   // Last, so this boot's failed-file retry cannot queue the interrupted file again.
   const current = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(CURRENT_KEY) as { value: string } | null;
@@ -334,14 +357,19 @@ async function runPendingEmbeddingsUnlocked(
         // Spans the read and extraction only; a marker left at boot names the file that stopped the process.
         setCurrent.run(CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
         const object = await s3.getObject(getS3Key(row.orgId, row.driveId, row.path));
-        const extracted = await extractIndexableText(
-          object.body,
-          object.contentType ?? detectMimeType(row.path)
-        );
+        const contentType = object.contentType ?? detectMimeType(row.path);
+        const extracted = await extractIndexableText(object.body, contentType);
         clearCurrent.run(CURRENT_KEY);
         // Nothing to embed: drop chunks of an older, text version too.
         if (extracted === null) {
-          if (clearEmbeddings(db, row, "text")) result.skipped++;
+          // A page that opts out with `noindex` leaves full-text search too, in the
+          // same transaction as the version check so a newer write keeps its entry.
+          const cleared = sqlite.transaction(() => {
+            if (!clearEmbeddings(db, row, "text")) return false;
+            if (isHtmlMimeType(contentType)) removeFromIndex(db, row);
+            return true;
+          })();
+          if (cleared) result.skipped++;
           else result.superseded++;
           continue;
         }
@@ -351,7 +379,8 @@ async function runPendingEmbeddingsUnlocked(
             driveId: row.driveId,
             content: extracted.text,
             pageStarts: extracted.pageStarts,
-            refreshFts: extracted.pageStarts !== undefined,
+            // FTS holds extracted text for these two, so a backfill refreshes it with the vectors.
+            refreshFts: extracted.pageStarts !== undefined || isHtmlMimeType(contentType),
             version: row.version,
           })
         );

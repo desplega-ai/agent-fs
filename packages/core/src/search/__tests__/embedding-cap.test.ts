@@ -46,9 +46,10 @@ async function waitForStatus(db: DB, path: string, expected: string) {
 }
 
 describe("embedding byte cap", () => {
-  test.each(["write", "migration", "reindex"])("%s embeds stripped HTML under the cap and keeps full FTS", async (mode) => {
+  // Markdown, not .html: an HTML page is indexed as its extracted text, which has no payload to strip.
+  test.each(["write", "migration", "reindex"])("%s embeds stripped markup under the cap and keeps full FTS", async (mode) => {
     const { ctx, db, driveId, s3 } = createTestContext();
-    const path = "/infographic.html";
+    const path = "/infographic.md";
     const before = `<p>${"searchable caption ".repeat(50)}</p><img src="data:image/png;base64,`;
     const after = '"><p>terminalword</p>';
     const payload = "Ab09+/".repeat(3500);
@@ -97,7 +98,7 @@ describe("embedding byte cap", () => {
   test("cap changes can overcount legacy FTS bytes but the pipeline applies the stripped cap", async () => {
     const { ctx, db, s3, driveId } = createTestContext();
     prepareEmbeddingMigration(raw(db), provider);
-    const path = "/legacy.html";
+    const path = "/legacy.md";
     const content = `<img src="data:image/png;base64,${"A".repeat(2000)}">caption`;
     await write(ctx, { path, content });
     raw(db).prepare("UPDATE files SET embedding_status = NULL WHERE path = ?").run(path);

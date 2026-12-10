@@ -6,7 +6,7 @@ import { canRenderPdfPages } from "../search/pdf.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
 import { schedulePendingEmbeddings } from "../search/embedding-migration.js";
 import type { OpContext } from "./types.js";
-import { detectMimeType, extractIndexableText } from "./mime.js";
+import { detectMimeType, extractIndexableText, indexableTextOf } from "./mime.js";
 
 export function clearSearchData(ctx: OpContext, path: string, kind: ChunkDeleteScope): void {
   if (kind !== "image") removeFromIndex(ctx.db, { path, driveId: ctx.driveId });
@@ -49,6 +49,21 @@ export async function indexTextForSearch(
     pageStarts,
   });
   if (!queued) void schedulePendingEmbeddings(ctx.db, ctx.s3, ctx.embeddingProvider!);
+}
+
+/**
+ * Indexes a text file from the content a write, edit or append already holds.
+ * An HTML page goes in as its text, and one that opts out leaves the index.
+ */
+export async function indexContentForSearch(
+  ctx: OpContext,
+  path: string,
+  content: string,
+  contentType: string
+): Promise<void> {
+  const text = indexableTextOf(content, contentType);
+  if (text === null) clearSearchData(ctx, path, "all");
+  else await indexTextForSearch(ctx, path, text);
 }
 
 export async function indexBytesForSearch(
