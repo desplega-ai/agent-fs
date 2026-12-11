@@ -928,34 +928,31 @@ describe("conflict-safe writes", () => {
     expect(written.size).toBe(2);
   });
 
-  test("a file that the Mac makes at the conflict copy name during the upload keeps its name, and the copy keeps the Mac edit", async () => {
+  test("a create at the conflict copy name during the upload waits, finds the copy, and later chunks still land in the copy", async () => {
     const COPY = "a (conflict 2026-12-10 143022).md";
-    const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate });
+    const { drive, client } = setup({ "/a.md": "aaaa" }, 60_000, { now: fixedDate });
     const root = await client.mnt();
     const fh = (await client.lookup(root, "a.md")).fh!;
-    expect(await client.readAll(fh)).toBe("v1");
-    drive.agentWrite("/a.md", "agent edit");
+    expect(await client.readAll(fh)).toBe("aaaa");
+    drive.agentWrite("/a.md", "bbbb");
     expect(await client.setattrSize(fh, 0)).toBe(0);
-    await client.write(fh, 0, "mac edit");
     const realWrite = drive.write.bind(drive);
     let made: Promise<{ status: number; fh: Uint8Array | null }> | undefined;
     drive.write = async (p, bytes, base) => {
       if (p === `/${COPY}` && !made) {
-        made = client.create(root, COPY); // the name is still free on the drive
-        await made;
+        made = client.create(root, COPY, 1); // GUARDED, while the name is still free on the drive
+        await Bun.sleep(5);
       }
       return realWrite(p, bytes, base);
     };
 
-    expect(await client.commit(fh)).toBe(0);
-    const other = (await made!).fh!;
-    drive.write = realWrite;
-    await client.write(other, 0, "other app");
-    expect(await client.commit(other)).toBe(0);
+    expect((await fileSync(client, fh, 0, "12")).u32()).toBe(0);
+    expect((await made!).status).toBe(17); // it waited for the copy, then found it
+    expect((await fileSync(client, fh, 2, "34")).u32()).toBe(0);
 
-    expect(drive.text(`/${COPY}`)).toBe("mac edit");
-    expect(drive.text("/a (conflict 2026-12-10 143022) (conflict 2026-12-10 143022).md")).toBe("other app");
-    expect(await client.readAll(other)).toBe("other app");
+    expect(drive.text(`/${COPY}`)).toBe("1234");
+    expect(drive.text("/a.md")).toBe("bbbb");
+    expect([...drive.files.keys()].sort()).toEqual([`/${COPY}`, "/a.md"]);
   });
 
   test("a handle of a deleted file at the conflict copy name does not write into the new copy", async () => {

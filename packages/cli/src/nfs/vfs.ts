@@ -206,6 +206,8 @@ export class Vfs {
   // Names that the Mac looked up and found absent, and has not seen since. A rename onto such a
   // name must find it still absent, also when the listing got old and now shows an agent file.
   private seenAbsent = new Set<string>();
+  // Conflict copy names in upload (see resolveConflictLocked).
+  private reserved = new Map<string, Promise<void>>();
   // Folder -> last time this mount changed it (see dropListing).
   private dirTimes = new Map<string, number>();
   // Per-path queue: uploads, buffer loads, remove and rename of a path run one at a time.
@@ -660,9 +662,15 @@ export class Vfs {
     return this.serial([dir], (d) => this.createLocked(d, name, exclusive));
   }
 
+  /** Wait while a conflict copy uploads to this name. */
+  private async waitReserved(path: string): Promise<void> {
+    while (this.reserved.has(path)) await this.reserved.get(path);
+  }
+
   private async createLocked(dir: string, name: string, exclusive: boolean): Promise<{ path: string; attr: Attr }> {
     await this.requireDir(dir);
     const path = this.child(dir, name);
+    await this.waitReserved(path);
     if (REFUSED.test(name)) throw new FsError(NFS3ERR_ACCES);
     const found = await this.exists(path);
     if (found) {
@@ -682,6 +690,7 @@ export class Vfs {
     await this.requireDir(dir);
     const path = this.child(dir, name);
     if (REFUSED.test(name)) throw new FsError(NFS3ERR_ACCES);
+    await this.waitReserved(path);
     if (await this.exists(path)) throw new FsError(NFS3ERR_EXIST);
     // shortcut: object storage has no folders, so an empty one lives only in
     // this process until a file lands in it; upgrade with a server-side marker.
@@ -784,6 +793,7 @@ export class Vfs {
     const from = this.child(fromDir, fromName);
     const to = this.child(toDir, toName);
     if (from === to) return;
+    await this.waitReserved(to);
     // A folder that moves or goes away before the move commits sends us back to re-check both sides.
     const epoch = this.treeEpoch;
     await this.requireDir(toDir);
@@ -1062,52 +1072,70 @@ export class Vfs {
       this.finishUploadLocked(path, d, gen, snapshot, head.version);
       return false;
     }
-    let copyPath: string | undefined;
-    let copyVersion = 0;
+    // The copy name is reserved from its upload until the handle has moved there: a create or a
+    // rename of the Mac onto it waits, and then finds the copy.
+    let release: (() => void) | undefined;
+    const reserve = (name: string) => {
+      let done!: () => void;
+      this.reserved.set(name, new Promise<void>((r) => (done = r)));
+      release = () => {
+        this.reserved.delete(name);
+        done();
+      };
+    };
     try {
-      for (const candidate of this.conflictCopyPaths(path)) {
-        // An unsaved file of the Mac has this name: its own upload must stay create-only.
-        if (this.dirty.has(candidate)) continue;
-        try {
-          copyVersion = await this.api.write(candidate, snapshot, 0);
-          // The upload was create-only, so cached bytes of this name are of a file that is gone.
-          this.forget(candidate);
-          copyPath = candidate;
-          break;
-        } catch (err) {
-          // The name is taken: try the next one.
-          if (!(err instanceof ConflictError)) throw err;
+      let copyPath: string | undefined;
+      let copyVersion = 0;
+      try {
+        for (const candidate of this.conflictCopyPaths(path)) {
+          // An unsaved file of the Mac has this name: its own upload must stay create-only.
+          if (this.dirty.has(candidate)) continue;
+          reserve(candidate);
+          try {
+            copyVersion = await this.api.write(candidate, snapshot, 0);
+            // The upload was create-only, so cached bytes of this name are of a file that is gone.
+            this.forget(candidate);
+            copyPath = candidate;
+            break;
+          } catch (err) {
+            // The name is taken: try the next one.
+            release?.();
+            release = undefined;
+            if (!(err instanceof ConflictError)) throw err;
+          }
         }
+        if (!copyPath) throw new FsError(NFS3ERR_IO, `no free conflict copy name for ${path}`);
+      } catch (err) {
+        return this.retryLater(d, `conflict copy for ${path}`, err);
       }
-      if (!copyPath) throw new FsError(NFS3ERR_IO, `no free conflict copy name for ${path}`);
-    } catch (err) {
-      return this.retryLater(d, `conflict copy for ${path}`, err);
-    }
-    this.log(`agent-fs nfs: conflict on ${path} (base v${this.base.get(path) ?? 0}), saved Mac version to ${copyPath}`);
-    this.forget(path);
-    this.dropListing(parentOf(path));
-    // The open handle of the Mac follows its bytes to the copy: an app that writes on (more chunks,
-    // a later save through the same handle) writes into its copy, not into the agent file. The
-    // name shows the drive version, with a new handle. An old handle of the copy name is of a file
-    // that is gone, so it goes.
-    d.flushedGen = gen;
-    if (this.dirty.has(copyPath)) {
-      // The Mac made a file of that name while the copy uploaded. That file keeps the name and its
-      // handle: its create-only upload then ends as a conflict copy of its own. This handle stays.
-      if (this.dirty.get(path) === d && d.gen === gen) this.dirty.delete(path);
-      else if (this.dirty.get(path) === d) this.schedule(d, this.flushIdleMs);
+      this.log(`agent-fs nfs: conflict on ${path} (base v${this.base.get(path) ?? 0}), saved Mac version to ${copyPath}`);
+      this.forget(path);
+      this.dropListing(parentOf(path));
+      // The open handle of the Mac follows its bytes to the copy: an app that writes on (more chunks,
+      // a later save through the same handle) writes into its copy, not into the agent file. The
+      // name shows the drive version, with a new handle. An old handle of the copy name is of a file
+      // that is gone, so it goes.
+      d.flushedGen = gen;
+      if (this.dirty.has(copyPath)) {
+        // The Mac made a file of that name while the copy uploaded. That file keeps the name and its
+        // handle: its create-only upload then ends as a conflict copy of its own. This handle stays.
+        if (this.dirty.get(path) === d && d.gen === gen) this.dirty.delete(path);
+        else if (this.dirty.get(path) === d) this.schedule(d, this.flushIdleMs);
+        return true;
+      }
+      this.base.set(copyPath, copyVersion);
+      if (this.dirty.get(path) === d) {
+        if (d.gen === gen) this.dirty.delete(path);
+        else this.rekey(d, copyPath);
+      }
+      this.dropId(copyPath);
+      this.moveId(path, copyPath);
+      // No head: the Mac knows from now on that the file is gone (base 0).
+      if (!head && !this.dirty.has(path)) this.base.set(path, 0);
       return true;
+    } finally {
+      release?.();
     }
-    this.base.set(copyPath, copyVersion);
-    if (this.dirty.get(path) === d) {
-      if (d.gen === gen) this.dirty.delete(path);
-      else this.rekey(d, copyPath);
-    }
-    this.dropId(copyPath);
-    this.moveId(path, copyPath);
-    // No head: the Mac knows from now on that the file is gone (base 0).
-    if (!head && !this.dirty.has(path)) this.base.set(path, 0);
-    return true;
   }
 
   /** Candidate paths for a conflict copy of `path`: the plain name, then ` 2`, ` 3`. */
