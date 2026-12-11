@@ -135,12 +135,13 @@ bun remove -g @desplega.ai/agent-fs # optional: remove the CLI
 - A file is downloaded whole, once, and held in memory, because the server has no range reads yet. The read cache is 256 MB; a larger file stays in memory until another file is downloaded or saved. Large files (multi-GB video) are slow and use that much RAM.
 - Unsaved writes are held in RAM. If the CLI is killed with `kill -9` before an upload, those bytes are lost. A clean `agent-fs unmount` uploads first.
 - The mount remembers, for each file, the version that the Mac last read or wrote. If an agent changed the file after that, a save from the Mac does not replace the agent version. The mount saves your edit as a conflict copy in the same folder: `<name> (conflict YYYY-MM-DD HHMMSS)<ext>`, where `<name>` is the file name without its extension and the time is local. If that name exists, the mount adds ` 2`, then ` 3`, before the extension. The mount writes one line per conflict copy to `~/.agent-fs/mount.log`.
-- A file that an agent deleted follows the same rule. A save from an app that still has it open goes to a conflict copy, and the file stays deleted. The next save to that name makes a new file.
+- A file that an agent deleted follows the same rule. The next save or create of that name from the Mac goes to a conflict copy, and the file stays deleted. The one after that makes a new file.
+- A rename onto a file that an agent changed, deleted or created since the Mac last saw it does not replace that file. The renamed file gets a conflict copy name.
 - One gap of the conflict rule: NFSv3 does not tell the server which app reads a file. When any app, such as Quick Look, reads a file after an agent edit, the mount treats that version as seen. A later save from an editor that still shows the older text then replaces the agent edit, with no conflict copy.
 - A second gap: the mount knows only the reads of the mount process that runs now. After a remount, or for a file that the Mac never opened, a save replaces the current drive version.
 - After "Save Anyway" in a document app, a `<name>.sb-...` file can stay visible in the folder until the unmount. It is in memory only, not on the drive.
 - If a document app stops in the middle of a save, the file can stay hidden on the Mac until the unmount. The drive still holds it.
-- After an agent deletes a file that the Mac opened, the next access to that name from the Mac fails once with "Stale NFS file handle". Run the command again.
+- After an agent deletes a file that the Mac opened, the next access from the Mac fails once with "Stale NFS file handle". After that the name works again, under the rule for a deleted file above.
 - Deleting a file (`rm`, Finder) makes no version check: it also deletes a file that an agent changed. The version history on the drive keeps it.
 - Renaming or moving a file that an agent changed since the Mac last read it fails with an I/O error. Open the file (or `cat` it), then rename again. The reason is in `~/.agent-fs/mount.log`.
 - Renaming a folder that already exists on the drive fails. Renaming files works, and so does renaming a new empty folder.

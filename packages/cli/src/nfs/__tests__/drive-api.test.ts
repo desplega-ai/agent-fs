@@ -69,6 +69,10 @@ describe("agentFsDriveApi", () => {
     expect(toFsError(new Error("File not found"))).toEqual(new FsError(NFS3ERR_NOENT, "File not found"));
     expect(toFsError(new Error("Permission denied"))).toEqual(new FsError(NFS3ERR_ACCES, "Permission denied"));
     expect(toFsError(new Error("boom"))).toEqual(new FsError(NFS3ERR_IO, "boom"));
+    // "The drive is gone" or a proxy page is not "this file is gone": that would read as version 0.
+    expect(toFsError(new Error("Drive not found: d1")).status).toBe(NFS3ERR_IO);
+    expect(toFsError(new Error("Unexpected response from daemon (404): 404 Not Found")).status).toBe(NFS3ERR_IO);
+    expect(toFsError(new Error("File not found: /a.md")).status).toBe(NFS3ERR_NOENT);
   });
 
   test("read returns bytes, version, and contentHash from getRaw", async () => {

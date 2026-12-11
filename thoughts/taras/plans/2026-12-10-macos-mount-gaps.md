@@ -181,12 +181,16 @@ Implemented by Gemini 4 Neon. Two review rounds (Neon, Opus) found data-loss pat
 - A rename target that the Mac sees but never read has no base. The `api.move` path replaces it with no check.
 - A conflict whose head is a delete record sets the base to 0 ("the Mac knows that the file is gone"), once no unsaved bytes wait at that path. The next save that creates the file, or renames a file there, makes it again. Without this, each later save of that path is a conflict copy.
 - A truncate (SETATTR size 0) of a file that the Mac read and an agent deleted makes a buffer with the old base, so the save ends as a conflict copy. This holds only while the base is above 0: after that conflict copy, a second truncate through the same open handle returns `NFS3ERR_STALE`.
-- A write with no truncate to a file that an agent deleted: `NFS3ERR_STALE` when the folder listing shows the delete. While the listing is still old, the write ends as a conflict copy if the bytes are cached, and as `NFS3ERR_NOENT` if they are not.
+- A write with no truncate to a file that an agent deleted: `NFS3ERR_STALE` when the folder listing shows the delete. While the listing is still old, the write ends as a conflict copy if the bytes are cached, and as `NFS3ERR_STALE` if they are not.
 - A file that the Mac creates at a name whose base is above 0 uploads against that base. Such a name has no file only after an agent delete or move (a remove or rename by the Mac drops the base), so the first create after an agent delete ends as a conflict copy, and the next one makes the file.
 - A rename that lands a new file drops the folder listing again after its upload, and a listing load that started before a drop is not kept.
 - A write that lands while the unsaved bytes of the original upload fails the first rename of a safe-save with `NFS3ERR_IO`: a stand-in never uploads.
 - A safe-save file that an older mount left on the drive can be removed through the mount.
 - Older defect of `main` (v0.18.48), fixed here at the wish of Taras (2026-12-11): after an agent deleted a file that the Mac opened, `echo x > file` failed with "No such file or directory" for good. GETATTR on the old handle returned `NFS3ERR_NOENT`, so the macOS client kept the name in its cache. The calls that take the handle of the object itself (GETATTR, SETATTR, ACCESS, READ, WRITE, FSSTAT, FSINFO, PATHCONF, COMMIT) now return `NFS3ERR_STALE` for an object that is gone. Control on `main`: three creates in 30 s all failed. With the fix: the first access fails once with "Stale NFS file handle", the second create goes to a conflict copy (the rule above), the third makes the file.
+- What the Mac itself removed leaves no base: a remove of a file that is gone on the drive (an agent delete, or a remove whose reply was lost) succeeds and drops the base, and an rmdir or a folder rename drops each base under the folder.
+- What is gone has no live handle: a new file, a new folder and a conflict copy get a new handle, and a folder that is gone makes its handle stale (`NFS3ERR_STALE`) for a listing, a lookup and a create in it.
+- An upload unregisters a folder listing load that is in flight, for a plain save too, so an older listing cannot hide the saved file.
+- `toFsError` maps "Drive not found", "Org not found", "User not found" and a proxy page to an I/O error. Only a missing file is `NFS3ERR_NOENT`, which reads as version 0 and as a stale handle.
 - The base lives only in `Vfs.base`. `Dirty` has no `base` field (item 3 of "Changes Required" asked for one): two copies of one value went out of step.
 - A download whose content hash does not match its bytes sets no base and no cache. The raw route reads the bytes and the version in two steps.
 - A rename of a file whose unsaved edit ends as a conflict copy fails with `NFS3ERR_IO`. The drive file at the source is the agent version and does not move.
@@ -208,6 +212,9 @@ Known and not fixed:
 - A stand-in that the app never removes (seen after "Save Anyway") stays in RAM and visible on the mount until the unmount.
 - The rename that ends a save waits for the upload. The mount is `soft` with `timeo=600,retrans=2`: an upload above about 60 s makes the client send the RENAME again, and the second one returns NOENT though the save landed.
 - A rename of a file with unsaved bytes to a memory-only name that is not a safe-save name returns `NFS3ERR_ACCES` (before this change it moved the buffer to memory and left the drive file visible).
+- A rename whose reply was lost (the drive took the `mv`, the client got a timeout) leaves the base of the old name. The next create of that name then ends as a conflict copy once, with no agent action.
+- A download that races with an agent delete on the server can come back with the version of the delete record and no content hash. The mount takes it, and the next save then makes the file again with no conflict copy. A check here would stop the cache for each file that has no hash.
+- The message of commit `434967f` says "the name works again after that". Exact: the next create goes to a conflict copy, and the one after it makes the file. Say this in the PR body.
 - `renameLocked` has five branches in one closure. An extraction of the stored-to-stored branch is a follow-up.
 - If an app stops after the first rename of a safe-save and never removes or renames the stand-in, the file stays hidden on the Mac until the unmount. The drive holds it.
 

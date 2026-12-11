@@ -322,8 +322,11 @@ export class Vfs {
     }
   }
 
+  /** `path` is the folder of a handle. A folder that is gone makes that handle stale. */
   private async requireDir(path: string): Promise<void> {
-    if ((await this.attr(path)).type !== "directory") throw new FsError(NFS3ERR_NOTDIR);
+    const attr = await this.exists(path);
+    if (!attr) throw new FsError(NFS3ERR_STALE);
+    if (attr.type !== "directory") throw new FsError(NFS3ERR_NOTDIR);
   }
 
   async lookup(dir: string, name: string): Promise<{ path: string; attr: Attr }> {
@@ -427,6 +430,7 @@ export class Vfs {
   /**
    * The RAM write buffer for a file. "load" keeps its current bytes, "truncate" starts empty,
    * and both need the file to exist: one that lost the race with a remove must not bring it back.
+   * One exception: a truncate of a file that the Mac read and an agent deleted (see agentDeleted).
    * Only "create" and "exclusive" may make a new file, and only in a folder that still exists.
    */
   private async dirtyFor(path: string, mode: "load" | "truncate" | "create" | "exclusive"): Promise<Dirty> {
@@ -629,6 +633,9 @@ export class Vfs {
       if (exclusive || found.type === "directory") throw new FsError(NFS3ERR_EXIST);
       return { path, attr: found };
     }
+    // No object is at this name, so a handle that still points here is of one that is gone.
+    // It must stay stale, and not come to life as the new file.
+    this.dropId(path);
     const d = await this.dirtyFor(path, exclusive ? "exclusive" : "create");
     this.touched(d);
     return { path, attr: await this.attr(path) };
@@ -645,6 +652,7 @@ export class Vfs {
     if (await this.exists(path)) throw new FsError(NFS3ERR_EXIST);
     // shortcut: object storage has no folders, so an empty one lives only in
     // this process until a file lands in it; upgrade with a server-side marker.
+    this.dropId(path);
     this.virtualDirs.add(path);
     return { path, attr: await this.attr(path) };
   }
@@ -655,7 +663,16 @@ export class Vfs {
 
   private async removeLocked(dir: string, name: string): Promise<void> {
     const path = this.child(dir, name);
-    const attr = await this.attr(path);
+    const attr = await this.exists(path);
+    if (!attr) {
+      // The file is gone already, and the Mac wants it gone: it knows that now. A base that stayed
+      // would send the next file of that name to a conflict copy. A set-aside file is not gone.
+      if (!this.setAside.has(path)) {
+        this.base.delete(path);
+        this.dropId(path);
+      }
+      throw new FsError(NFS3ERR_NOENT);
+    }
     if (attr.type === "directory") throw new FsError(NFS3ERR_ISDIR);
     // The lock waits out a running upload of this path, so its bytes cannot land after the delete.
     await this.withPaths([path], async () => {
@@ -668,8 +685,12 @@ export class Vfs {
       try {
         if (onServer) await this.api.remove(path);
       } catch (err) {
-        this.keep(d);
-        throw err;
+        // NOENT: an agent deleted the file, or an earlier remove landed and its reply was lost.
+        // The Mac wants the file gone, and it is.
+        if (!(err instanceof FsError && err.status === NFS3ERR_NOENT)) {
+          this.keep(d);
+          throw err;
+        }
       }
       this.dirty.delete(path);
       this.base.delete(path);
@@ -696,9 +717,21 @@ export class Vfs {
     return this.serial([dir], (d) => this.rmdirLocked(d, name));
   }
 
+  /** No file is under this folder any more, so no base may stay: it would be taken for an agent delete. */
+  private dropBasesUnder(dir: string): void {
+    for (const p of [...this.base.keys()]) {
+      if (p.startsWith(`${dir}/`)) this.base.delete(p);
+    }
+  }
+
   private async rmdirLocked(dir: string, name: string): Promise<void> {
     const path = this.child(dir, name);
-    const attr = await this.attr(path);
+    const attr = await this.exists(path);
+    if (!attr) {
+      // A stored folder is gone when its last file is gone. The Mac removes it: it knows that.
+      this.dropBasesUnder(path);
+      throw new FsError(NFS3ERR_NOENT);
+    }
     if (attr.type !== "directory") throw new FsError(NFS3ERR_NOTDIR);
     if ((await this.readdir(path)).length > 0 || (await this.listing(path)).hidden > 0) throw new FsError(NFS3ERR_NOTEMPTY);
     // A child made while readdir ran keeps the folder.
@@ -707,6 +740,7 @@ export class Vfs {
       throw new FsError(NFS3ERR_NOTEMPTY);
     }
     this.virtualDirs.delete(path);
+    this.dropBasesUnder(path);
     this.treeEpoch++;
     this.dropId(path);
   }
@@ -752,6 +786,7 @@ export class Vfs {
               this.virtualDirs.add(to + p.slice(from.length));
             }
           }
+          this.dropBasesUnder(from);
           for (const p of inside) {
             const np = to + p.slice(from.length);
             // The folder is memory-only, so each buffer in it is a new file: it uploads create-only.
@@ -867,7 +902,7 @@ export class Vfs {
       this.dropListing(fromDir);
       this.dropListing(toDir);
       // The Mac put a file at `to` (after a conflict it is at `dest`), so a drive file that was
-      // set aside at either name shows again.
+      // set aside at either name shows again. (No effect when `to` is a stand-in name.)
       this.setAside.delete(to);
       this.setAside.delete(dest);
       this.standInMoved(from, dest);
@@ -919,6 +954,7 @@ export class Vfs {
     for (const [p, id] of [...this.ids]) {
       if (p === from || p.startsWith(`${from}/`)) {
         const np = to + p.slice(from.length);
+        this.dropId(np);
         this.ids.delete(p);
         this.ids.set(np, id);
         this.paths.set(id, np);
@@ -970,17 +1006,17 @@ export class Vfs {
     this.base.set(path, version);
     d.flushedGen = gen;
     this.remember(path, snapshot, d.mtimeMs, version);
-    const listing = this.listings.get(parentOf(path));
-    listing?.entries.set(baseName(path), {
-      name: baseName(path),
-      type: "file",
-      size: snapshot.length,
-      mtimeMs: d.mtimeMs,
-    });
-    if (d.gen === gen && this.dirty.get(path) === d) {
-      this.dirty.delete(path);
-      if (!listing) this.dropListing(parentOf(path));
+    // A listing load in flight started before this upload landed: it must not be kept. A listing
+    // that is still fresh gets the new entry, and an old one goes.
+    const dir = parentOf(path);
+    this.listingLoads.delete(dir);
+    const listing = this.listings.get(dir);
+    if (listing && Date.now() - listing.at < this.listTtlMs) {
+      listing.entries.set(baseName(path), { name: baseName(path), type: "file", size: snapshot.length, mtimeMs: d.mtimeMs });
+    } else {
+      this.dropListing(dir);
     }
+    if (d.gen === gen && this.dirty.get(path) === d) this.dirty.delete(path);
   }
 
   /**
@@ -1008,6 +1044,9 @@ export class Vfs {
         if (this.dirty.has(candidate)) continue;
         try {
           const version = await this.api.write(candidate, snapshot, 0);
+          // The upload was create-only, so a handle or cached bytes of this name are of a file that is gone.
+          this.dropId(candidate);
+          this.forget(candidate);
           if (!this.dirty.has(candidate)) this.base.set(candidate, version);
           copyPath = candidate;
           break;

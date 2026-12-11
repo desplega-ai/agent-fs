@@ -10,8 +10,9 @@ import { XdrReader, XdrWriter } from "./xdr.js";
 import { FsError, NFS3ERR_IO, NFS3ERR_NOENT, NFS3ERR_NOTSUPP, NFS3ERR_STALE, type Attr, type Vfs } from "./vfs.js";
 
 // NFS calls that take the handle of the object itself, not "folder + name":
-// GETATTR, SETATTR, ACCESS, READ, WRITE, FSSTAT, FSINFO, PATHCONF, COMMIT.
-const OBJECT_HANDLE_PROCS = new Set([1, 2, 4, 6, 7, 18, 19, 20, 21]);
+// GETATTR, SETATTR, ACCESS, READ, WRITE, READDIR, READDIRPLUS, FSSTAT, FSINFO, PATHCONF.
+// COMMIT is not here: it succeeds when nothing waits, and its only NOENT would be an upload error.
+const OBJECT_HANDLE_PROCS = new Set([1, 2, 4, 6, 7, 16, 17, 18, 19, 20]);
 const RPC_CALL = 0;
 const RPC_REPLY = 1;
 const MSG_ACCEPTED = 0;
