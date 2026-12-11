@@ -247,6 +247,26 @@ export function prepareHtmlTextRefresh(sqlite: Database): void {
   })();
 }
 
+/**
+ * Reads an HTML file for search unless it is over the raw upload cap. upload-finish does not read
+ * such an upload back (ops/upload.ts), so neither the boot pass nor `reindex` does. Returns `null`,
+ * without a read, when the file is over the cap or no longer at `version`. The path lock keeps a
+ * larger upload from landing between the size check and the read.
+ */
+export function readHtmlUnderUploadCap<T>(
+  db: DB,
+  file: { driveId: string; path: string; version: string | null },
+  read: () => Promise<T>
+): Promise<T | null> {
+  const sqlite = (db as any).$client as Database;
+  return withPathLock(file.driveId, [file.path], async () => {
+    const current = sqlite
+      .query("SELECT size FROM files WHERE drive_id = ? AND path = ? AND current_version_id IS ? AND is_deleted = 0")
+      .get(file.driveId, file.path, file.version) as { size: number } | null;
+    return current && current.size <= getMaxUploadBytes() ? read() : null;
+  });
+}
+
 export interface PendingEmbeddingsResult {
   indexed: number;
   failed: number;
@@ -362,9 +382,6 @@ async function runPendingEmbeddingsUnlocked(
     "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
   );
   const clearCurrent = sqlite.prepare("DELETE FROM meta WHERE key = ?");
-  const sizeOf = sqlite.prepare(
-    "SELECT size FROM files WHERE drive_id = ? AND path = ? AND current_version_id IS ? AND is_deleted = 0"
-  );
 
   let cursor: [string, string] = ["", ""];
 
@@ -386,13 +403,8 @@ async function runPendingEmbeddingsUnlocked(
         // Spans the read and extraction only; a marker left at boot names the file that stopped the process.
         setCurrent.run(CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
         const read = () => s3.getObject(getS3Key(row.orgId, row.driveId, row.path));
-        // upload-finish does not read an upload over the raw cap back for search (ops/upload.ts), and
-        // neither does this pass: such a page leaves both indexes below. The path lock keeps a larger
-        // upload from landing between the size check and the read. PDFs keep their backfill.
-        const object = !html ? await read() : await withPathLock(row.driveId, [row.path], async () => {
-          const current = sizeOf.get(row.driveId, row.path, row.version) as { size: number } | null;
-          return current && current.size <= getMaxUploadBytes() ? read() : null;
-        });
+        // A page over the raw cap is not read and leaves both indexes below. PDFs keep their backfill.
+        const object = html ? await readHtmlUnderUploadCap(db, row, read) : await read();
         let contentType = row.contentType ?? detectMimeType(row.path);
         let extracted: Awaited<ReturnType<typeof extractIndexableText>> = null;
         if (object) {

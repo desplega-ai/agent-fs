@@ -206,6 +206,7 @@ An HTML file (`.html`) is indexed as the text a reader sees: no tags, styles, sc
 `search`, `fts`, `vec-search` and `grep` all match that text, so a pattern for markup finds nothing in an HTML file: `cat` it to read the source.
 A page with `<meta name="robots" content="noindex">` stays out of search and `grep`; remove the tag and write the file again to index it.
 HTML written before this version is indexed again at the first start with an embedding provider. Without a provider, run `agent-fs reindex`.
+An HTML file over the server's upload size limit (`AGENT_FS_MAX_UPLOAD_BYTES`) is not indexed, and `reindex` does not read it.
 With EmbeddingGemma 2, semantic search also finds PNG, JPEG, WebP, GIF, and the first 3 PDF pages as images.
 Results carry `kind: "text"` or `kind: "image"` for semantic matches.
 Image matches use `[image]` snippets. PDF page images use `[PDF page N]` snippets and carry `page`.

@@ -65,6 +65,10 @@ function chunks(db: DB, path: string): string[] {
   ).map((row) => row.content);
 }
 
+function ftsDoc(db: DB, path: string): string | undefined {
+  return (raw(db).prepare("SELECT content FROM files_fts_docs WHERE path = ?").get(path) as { content: string } | null)?.content;
+}
+
 function statusOf(db: DB, path: string): string | null {
   return (raw(db).prepare("SELECT embedding_status AS s FROM files WHERE path = ?").get(path) as { s: string | null }).s;
 }
@@ -412,5 +416,45 @@ describe("HTML indexed before its text was extracted", () => {
     expect(chunks(db, "/old-visual.html")).toEqual([]);
     // Still queued, so a provider configured later embeds the text.
     expect(statusOf(db, "/old.html")).toBe("pending");
+  });
+
+  test("reindex does not read a page over the raw upload limit, and refreshes one under it", async () => {
+    const { ctx, db, s3 } = createTestContext();
+    const wide = "<p>The quay ferry leaves at noon</p>";
+    // Indexed while the limit was higher.
+    await legacyPage(ctx, db, "/old-wide.html", wide);
+    await legacyPage(ctx, db, "/old-small.html", "<p>pier</p>");
+    expect(await ftsPaths(ctx, "ferry")).toEqual(["/old-wide.html"]);
+
+    await withEnv("AGENT_FS_MAX_UPLOAD_BYTES", "16", async () => {
+      // Sent in parts: upload-finish leaves it in neither index, with no status, which reindex selects.
+      const upload = (await dispatchOp(ctx, "upload-start", { path: "/wide.html", size: wide.length })) as { uploadId: string };
+      s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/wide.html"), upload.uploadId, 1, wide);
+      await dispatchOp(ctx, "upload-finish", { path: "/wide.html", uploadId: upload.uploadId, size: wide.length });
+
+      prepareHtmlTextRefresh(raw(db));
+      expect(statusOf(db, "/old-wide.html")).toBe("pending");
+      const reads = spyOn(s3, "getObject");
+      try {
+        await dispatchOp(ctx, "reindex", {});
+        expect(reads.mock.calls.map(([key]) => key)).toEqual([getS3Key(ctx.orgId, ctx.driveId, "/old-small.html")]);
+        // A second run selects the pages the first left with no status.
+        reads.mockClear();
+        await dispatchOp(ctx, "reindex", {});
+        expect(reads.mock.calls.map(([key]) => key)).toEqual([getS3Key(ctx.orgId, ctx.driveId, "/old-small.html")]);
+      } finally {
+        reads.mockRestore();
+      }
+    });
+
+    // Both wide pages end as upload-finish leaves a file over the limit: in neither index, no status.
+    for (const path of ["/wide.html", "/old-wide.html"]) {
+      expect(statusOf(db, path)).toBeNull();
+      expect(chunks(db, path)).toEqual([]);
+    }
+    expect(await ftsPaths(ctx, "ferry")).toEqual([]);
+    expect(await grepPaths(ctx, "ferry")).toEqual([]);
+    expect(ftsDoc(db, "/old-small.html")).toBe("pier");
+    expect(statusOf(db, "/old-small.html")).toBe("pending");
   });
 });
