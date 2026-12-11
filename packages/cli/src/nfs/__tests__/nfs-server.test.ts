@@ -955,6 +955,23 @@ describe("conflict-safe writes", () => {
     expect([...drive.files.keys()].sort()).toEqual([`/${COPY}`, "/a.md"]);
   });
 
+  test("a folder at the conflict copy name is skipped, and the handle reads its copy", async () => {
+    const COPY = "a (conflict 2026-12-10 143022).md";
+    const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate });
+    const root = await client.mnt();
+    expect((await client.mkdir(root, COPY)).status).toBe(0); // an empty folder, in memory only
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    expect(await client.readAll(fh)).toBe("v1");
+    drive.agentWrite("/a.md", "agent edit");
+    expect(await client.setattrSize(fh, 0)).toBe(0);
+    await client.write(fh, 0, "mac edit");
+    expect(await client.commit(fh)).toBe(0);
+
+    expect(drive.text("/a (conflict 2026-12-10 143022) 2.md")).toBe("mac edit");
+    expect(drive.files.has(`/${COPY}`)).toBe(false);
+    expect(await client.readAll(fh)).toBe("mac edit");
+  });
+
   test("a handle of a deleted file at the conflict copy name does not write into the new copy", async () => {
     const COPY = "a (conflict 2026-12-10 143022).md";
     const { drive, client } = setup({ "/a.md": "v1", [`/${COPY}`]: "old copy" }, 60_000, { now: fixedDate });

@@ -1090,6 +1090,8 @@ export class Vfs {
         for (const candidate of this.conflictCopyPaths(path)) {
           // An unsaved file of the Mac has this name: its own upload must stay create-only.
           if (this.dirty.has(candidate)) continue;
+          // A folder has this name (an empty one exists only in memory): the handle cannot become it.
+          if ((await this.exists(candidate))?.type === "directory") continue;
           reserve(candidate);
           try {
             copyVersion = await this.api.write(candidate, snapshot, 0);
