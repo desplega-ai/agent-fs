@@ -1770,6 +1770,36 @@ async function runStandardTests(daemonUrl: string) {
     assert(search.results.some((result: any) => result.path === path), true, "Expected PDF text in hybrid search results");
   });
 
+  await test("HTML is searchable by its text, and noindex keeps a page out", () => {
+    const fixDir = mkdtempSync(join(tmpdir(), "agent-fs-e2e-html-"));
+    const page = (head: string) =>
+      `<!doctype html><html><head><title>Tide tables</title>${head}<style>.zzcard{color:red}</style>` +
+      `<script>window.zzgauge = 1;</script></head><body><p>The quillfish &amp; kelp survey</p></body></html>`;
+    const local = join(fixDir, "page.html");
+    writeFileSync(local, page(""));
+    runJson(`write /search/tides.html --file '${local}'`);
+    const hit = runJson("fts quillfish").matches.find((match: any) => match.path === "/search/tides.html");
+    assert(hit?.snippet, "Tide tables\n\nThe <b>quillfish</b> &amp; kelp survey", "Expected the page's text in the snippet");
+    for (const markup of ["zzcard", "zzgauge", "doctype"]) {
+      assert(runJson(`fts ${markup}`).matches.some((match: any) => match.path === "/search/tides.html"), false,
+        `Expected no FTS match on markup "${markup}"`);
+    }
+    assert(runJson("search quillfish").results.some((result: any) => result.path === "/search/tides.html"), true,
+      "Expected the page in hybrid search results");
+
+    writeFileSync(local, page('<meta name="robots" content="noindex">'));
+    runJson(`write /search/tides.html --file '${local}'`);
+    assert(runJson("fts quillfish").matches.some((match: any) => match.path === "/search/tides.html"), false,
+      "Expected a noindex page to leave FTS");
+    assert(run("cat /search/tides.html").includes("quillfish"), true, "Expected the file itself to stay readable");
+
+    writeFileSync(local, page(""));
+    runJson(`write /search/tides.html --file '${local}'`);
+    assert(runJson("fts quillfish").matches.some((match: any) => match.path === "/search/tides.html"), true,
+      "Expected the page back in FTS once the tag is gone");
+    rmSync(fixDir, { recursive: true, force: true });
+  });
+
   // -- comments --
 
   await test("comment add + list + resolve", () => {

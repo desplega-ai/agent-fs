@@ -1,3 +1,4 @@
+import { extractHtmlText } from "../search/html.js";
 import { extractPdfText } from "../search/pdf.js";
 
 const MIME_MAP: Record<string, string> = {
@@ -171,6 +172,21 @@ function looksLikeTextBytes(bytes: Uint8Array): boolean {
   return suspicious / bytes.length < 0.01;
 }
 
+export function isHtmlMimeType(contentType: string): boolean {
+  return contentType.split(";")[0]?.trim().toLowerCase() === "text/html";
+}
+
+/**
+ * What search indexes for a text file with this content: the content itself,
+ * or for an HTML page its text without markup. `null` when the page opts out
+ * with `<meta name="robots" content="noindex">`.
+ */
+export function indexableTextOf(content: string, contentType: string): string | null {
+  if (!isHtmlMimeType(contentType)) return content;
+  const html = extractHtmlText(content);
+  return html.noindex ? null : html.text;
+}
+
 export async function extractIndexableText(
   bytes: Uint8Array,
   contentType: string
@@ -178,6 +194,7 @@ export async function extractIndexableText(
   if (contentType.split(";")[0]?.trim().toLowerCase() === "application/pdf") {
     return extractPdfText(bytes);
   }
-  const text = decodeIndexableText(bytes, contentType);
+  const decoded = decodeIndexableText(bytes, contentType);
+  const text = decoded === null ? null : indexableTextOf(decoded, contentType);
   return text === null ? null : { text };
 }

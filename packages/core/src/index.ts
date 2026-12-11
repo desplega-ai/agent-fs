@@ -219,6 +219,7 @@ export { loadTransformers } from "./search/embeddings/embeddinggemma.js";
 export { createEmbeddingProviderFromEnv, NOMIC_MODEL, EMBEDDINGGEMMA_MODEL } from "./search/embeddings/index.js";
 export {
   runEmbeddingMigration,
+  prepareHtmlTextRefresh,
   migrationCpuShare,
   storedFormat,
   hasChunks,

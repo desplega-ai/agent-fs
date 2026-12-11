@@ -11,6 +11,7 @@ import {
   prepareFtsMigration,
   runFtsMigration,
   runEmbeddingMigration,
+  prepareHtmlTextRefresh,
   prepareImageEmbeddings,
   canRenderPdfPages,
   scheduleImageEmbeddings,
@@ -107,6 +108,8 @@ const embeddingMigration = provider
     },
   })
   : null;
+// That pass needs a provider. Without one, queue existing HTML files once, so `agent-fs reindex` refreshes their text.
+if (!provider) prepareHtmlTextRefresh(sqlite);
 
 // Settle writes a crash or kill cut off between the storage call and the
 // database commit (ops/storage-intent.ts), before serving reads. Bounded so an

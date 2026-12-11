@@ -234,6 +234,15 @@ PDF text is searchable with every embedding provider. At boot, the daemon indexe
 With OpenAI or Gemini, this sends extracted PDF text to the provider.
 Without an embedding provider, run `agent-fs reindex` in each drive to populate full-text search.
 
+## Upgrading past 0.18.48: HTML is indexed as its text
+
+An `.html` file is indexed as the text a reader sees, without tags, styles, scripts or comments. Full-text search, `grep` and embeddings all use that text.
+At boot, the daemon reads existing HTML files again, once, in the paced background migration, and replaces their full-text entries and their embeddings. With OpenAI or Gemini, this sends their text to the provider.
+In a drive listed in `AGENT_FS_EMBEDDING_EXCLUDE_DRIVES`, the same pass reads the HTML files and replaces their full-text entries. It sends nothing from that drive to the provider.
+Without an embedding provider that pass does not run. The daemon queues existing HTML files at boot, and `agent-fs reindex` in each drive replaces their full-text entries. They stay queued until a daemon with a provider starts and embeds them.
+Neither the pass nor `agent-fs reindex` reads an HTML file larger than `AGENT_FS_MAX_UPLOAD_BYTES`, as an upload does not: they remove the file's search entries.
+A page that declares `<meta name="robots" content="noindex">` is left out of search and `grep`.
+
 ## Vector search cost
 
 `vec-search` and the semantic half of `search` compare the query with every stored chunk vector, in one scan per search. The cost grows with the total chunk count across all drives: on a dedicated CPU, 150k chunks take about 400 ms per scan.

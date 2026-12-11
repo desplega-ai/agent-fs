@@ -5,7 +5,8 @@ import { getS3Key } from "./versioning.js";
 import { indexFileEmbeddings, readCurrentVersion } from "../search/pipeline.js";
 import { indexFile } from "../search/fts.js";
 import { clearSearchData } from "./search-index.js";
-import { extractIndexableText, detectMimeType } from "./mime.js";
+import { readHtmlUnderUploadCap } from "../search/embedding-migration.js";
+import { extractIndexableText, detectMimeType, isHtmlMimeType } from "./mime.js";
 import { likePrefix, normalizePrefix } from "./paths.js";
 import { queueImageEmbeddings } from "../search/image-embedding.js";
 
@@ -40,7 +41,7 @@ export async function reindex(
   }
 
   const files = ctx.db
-    .select({ path: schema.files.path, version: schema.files.currentVersionId })
+    .select({ path: schema.files.path, version: schema.files.currentVersionId, contentType: schema.files.contentType })
     .from(schema.files)
     .where(and(...fileConditions, or(
       eq(schema.files.embeddingStatus, "failed"),
@@ -60,10 +61,18 @@ export async function reindex(
     const results = await Promise.allSettled(
       batch.map(async (file) => {
         const s3Key = getS3Key(ctx.orgId, ctx.driveId, file.path);
-        const result = await ctx.s3.getObject(s3Key);
-        // A write landed during the read: its own indexing owns the file.
         const version = file.version ?? null;
+        const read = () => ctx.s3.getObject(s3Key);
+        // An HTML page over the raw upload cap is not read: it leaves search, as after upload-finish.
+        const result = isHtmlMimeType(file.contentType ?? detectMimeType(file.path))
+          ? await readHtmlUnderUploadCap(ctx.db, { driveId: ctx.driveId, path: file.path, version }, read)
+          : await read();
+        // A write landed during the read: its own indexing owns the file.
         if (readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
+          return "skipped" as const;
+        }
+        if (result === null) {
+          clearSearchData(ctx, file.path, "text");
           return "skipped" as const;
         }
         const contentType = result.contentType ?? detectMimeType(file.path);

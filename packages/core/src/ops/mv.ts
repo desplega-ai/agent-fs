@@ -10,8 +10,8 @@ import {
 import { indexFile, indexedContent, removeFromIndex } from "../search/fts.js";
 import { readCurrentVersion } from "../search/pipeline.js";
 import { schema } from "../db/index.js";
-import { extractIndexableText, copiedMimeType } from "./mime.js";
-import { clearSearchData } from "./search-index.js";
+import { extractIndexableText, copiedMimeType, isHtmlMimeType } from "./mime.js";
+import { clearSearchData, indexTextForSearch } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
@@ -116,7 +116,10 @@ export async function mv(
         if (content !== null && content !== undefined) {
           indexFile(ctx.db, { path: to, driveId: ctx.driveId, content });
         }
-        if (preserveText || extracted !== null) {
+        // An HTML page renamed to another type is indexed as its source from now on, so its chunks no longer match.
+        const sameText = preserveText ||
+          (extracted !== null && isHtmlMimeType(head.contentType ?? contentType) === isHtmlMimeType(contentType));
+        if (sameText) {
           // Move chunks in place so their vectors keep the same IDs.
           ctx.db.update(schema.contentChunks).set({ filePath: to })
             .where(and(eq(schema.contentChunks.filePath, from), eq(schema.contentChunks.driveId, ctx.driveId))).run();
@@ -125,8 +128,9 @@ export async function mv(
         }
         ctx.db.update(schema.files).set({
           imageEmbeddingStatus: preserveImages ? sourceFile?.imageStatus ?? null : null,
-          embeddingStatus: preserveText || extracted !== null ? sourceFile?.textStatus ?? null : null,
+          embeddingStatus: sameText ? sourceFile?.textStatus ?? null : null,
         }).where(and(eq(schema.files.path, to), eq(schema.files.driveId, ctx.driveId))).run();
+        if (!sameText && extracted !== null) await indexTextForSearch(ctx, to, extracted.text);
         if (preserveImages && sourceFile?.imageStatus === "pending") queueImageEmbeddings(ctx);
       } else {
         clearSearchData(ctx, from, "all");

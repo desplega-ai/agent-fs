@@ -177,7 +177,7 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `grep` | `agent-fs grep <pattern> <path>` | Regex search in file content |
+| `grep` | `agent-fs grep <pattern> <path>` | Regex search in indexed file content (the extracted text for PDF and HTML) |
 | `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
@@ -202,6 +202,11 @@ Local listings skip unrelated directories and stop when their object limit is sa
 `recent` uses a drive and timestamp index. Existing databases receive that index and the live-file summary index at startup.
 `search` and `vec-search` select semantic candidates within the active drive and count distinct files toward the limit.
 PDF text is searchable. `search` and `vec-search` results carry `page` for PDF text hits.
+An HTML file (`.html`) is indexed as the text a reader sees: no tags, styles, scripts or comments. `alt` and `title` text and the text in inline SVG are kept.
+`search`, `fts`, `vec-search` and `grep` all match that text, so a pattern for markup finds nothing in an HTML file: `cat` it to read the source.
+A page with `<meta name="robots" content="noindex">` stays out of search and `grep`; remove the tag and write the file again to index it.
+HTML written before this version is indexed again at the first start with an embedding provider. Without a provider, run `agent-fs reindex`.
+An HTML file over the server's upload size limit (`AGENT_FS_MAX_UPLOAD_BYTES`) is not indexed, and `reindex` does not read it.
 With EmbeddingGemma 2, semantic search also finds PNG, JPEG, WebP, GIF, and the first 3 PDF pages as images.
 Results carry `kind: "text"` or `kind: "image"` for semantic matches.
 Image matches use `[image]` snippets. PDF page images use `[PDF page N]` snippets and carry `page`.
