@@ -1,12 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
-import { prepareEmbeddingMigration, runPendingEmbeddings } from "../../search/embedding-migration.js";
+import { prepareEmbeddingMigration, prepareHtmlTextRefresh, runPendingEmbeddings } from "../../search/embedding-migration.js";
 import { indexFile } from "../../search/fts.js";
 import { createTestContext } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import type { OpContext } from "../types.js";
+import { getS3Key } from "../versioning.js";
 
 // An HTML page is indexed as the text a reader sees, and a page that declares
 // `noindex` stays out of search.
@@ -223,6 +224,8 @@ describe("HTML indexed before its text was extracted", () => {
     const { ctx, db, s3 } = createTestContext();
     await legacyPage(ctx, db, "/old.html", page("The north pier opens at dawn."));
     await legacyPage(ctx, db, "/old-visual.html", page("The south quay is closed.", NOINDEX));
+    // A row with no stored type is HTML by its extension.
+    raw(db).prepare("UPDATE files SET content_type = NULL WHERE path = '/old-visual.html'").run();
     await dispatchOp(ctx, "write", { path: "/notes.md", content: "pier notes" });
     raw(db).prepare("UPDATE files SET embedding_status = 'indexed' WHERE path = '/notes.md'").run();
     expect(await ftsPaths(ctx, "walrus")).toEqual(["/old-visual.html", "/old.html"]);
@@ -245,5 +248,169 @@ describe("HTML indexed before its text was extracted", () => {
     // A later boot leaves them alone.
     expect(prepareEmbeddingMigration(raw(db), PROVIDER)).toBe(false);
     expect(statusOf(db, "/old.html")).toBe("indexed");
+  });
+
+  async function withEnv(key: string, value: string, run: () => Promise<void>) {
+    const saved = process.env[key];
+    process.env[key] = value;
+    try {
+      await run();
+    } finally {
+      if (saved === undefined) delete process.env[key];
+      else process.env[key] = saved;
+    }
+  }
+
+  test("a page over the raw upload limit is not read, as on upload", async () => {
+    const { ctx, db, s3 } = createTestContext();
+    // Indexed while the limit was higher.
+    await legacyPage(ctx, db, "/old-wide.html", page("The north pier opens at dawn."));
+    raw(db).prepare("INSERT INTO meta(key, value) VALUES ('embedding_format', 'fake:v2')").run();
+
+    await withEnv("AGENT_FS_MAX_UPLOAD_BYTES", "16", async () => {
+      // Sent in parts: upload-finish does not read it back for search.
+      const body = "<p>The quay ferry leaves at noon</p>";
+      const upload = (await dispatchOp(ctx, "upload-start", { path: "/wide.html", size: body.length })) as { uploadId: string };
+      s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/wide.html"), upload.uploadId, 1, body);
+      await dispatchOp(ctx, "upload-finish", { path: "/wide.html", uploadId: upload.uploadId, size: body.length });
+      expect(await ftsPaths(ctx, "ferry")).toEqual([]);
+      expect(statusOf(db, "/wide.html")).toBeNull();
+
+      const reads = spyOn(s3, "getObject");
+      try {
+        prepareEmbeddingMigration(raw(db), PROVIDER);
+        const result = await runPendingEmbeddings(db, s3, PROVIDER, { cpuShare: 1 });
+        expect(reads).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ indexed: 0, failed: 0 });
+      } finally {
+        reads.mockRestore();
+      }
+      // Both end as upload-finish leaves a file over the limit: in neither index, no status.
+      for (const path of ["/wide.html", "/old-wide.html"]) {
+        expect(statusOf(db, path)).toBeNull();
+        expect(chunks(db, path)).toEqual([]);
+      }
+      expect(await ftsPaths(ctx, "ferry")).toEqual([]);
+      expect(await ftsPaths(ctx, "pier")).toEqual([]);
+      expect(await ftsPaths(ctx, "walrus")).toEqual([]);
+    });
+  });
+
+  test("a larger upload that lands during the pass is not read either", async () => {
+    await withEnv("AGENT_FS_MAX_UPLOAD_BYTES", "16", async () => {
+      const { ctx, db, s3 } = createTestContext();
+      await dispatchOp(ctx, "write", { path: "/a.html", content: "<p>pier</p>" });
+      await dispatchOp(ctx, "write", { path: "/b.html", content: "<p>quay</p>" });
+      raw(db).prepare("INSERT INTO meta(key, value) VALUES ('embedding_format', 'fake:v2')").run();
+      prepareEmbeddingMigration(raw(db), PROVIDER);
+
+      const body = "<p>The quay ferry leaves at noon</p>";
+      let uploaded = false;
+      const reads = spyOn(s3, "getObject");
+      try {
+        // Both rows are already selected when the pause after /a.html lets the upload in.
+        await runPendingEmbeddings(db, s3, PROVIDER, {
+          cpuShare: 0.5,
+          cpuMs: (() => { let ms = 0; return () => (ms += 10); })(),
+          sleep: async () => {
+            if (uploaded) return;
+            uploaded = true;
+            const upload = (await dispatchOp(ctx, "upload-start", { path: "/b.html", size: body.length })) as { uploadId: string };
+            s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/b.html"), upload.uploadId, 1, body);
+            await dispatchOp(ctx, "upload-finish", { path: "/b.html", uploadId: upload.uploadId, size: body.length });
+            reads.mockClear();
+          },
+        });
+        expect(uploaded).toBe(true);
+        expect(reads).not.toHaveBeenCalled();
+      } finally {
+        reads.mockRestore();
+      }
+      expect(await ftsPaths(ctx, "pier")).toEqual(["/a.html"]);
+      expect(await ftsPaths(ctx, "quay")).toEqual([]);
+      expect(statusOf(db, "/b.html")).toBeNull();
+    });
+  });
+
+  test("in a drive excluded from embeddings, the boot pass still refreshes full-text search", async () => {
+    const { ctx, db, s3 } = createTestContext();
+    await legacyPage(ctx, db, "/old.html", page("The north pier opens at dawn."));
+    await legacyPage(ctx, db, "/old-visual.html", page("The south quay is closed.", NOINDEX));
+    // As exclusion leaves them: raw markup in FTS, no chunks, status `skipped`.
+    raw(db).prepare("DELETE FROM content_chunks").run();
+    raw(db).prepare("UPDATE files SET embedding_status = 'skipped'").run();
+    raw(db).prepare("INSERT INTO meta(key, value) VALUES ('embedding_format', 'fake:v2')").run();
+    raw(db).prepare("INSERT INTO meta(key, value) VALUES ('embedding_exclude_drives', ?)").run(JSON.stringify([ctx.driveId]));
+    expect(await ftsPaths(ctx, "quay")).toEqual(["/old-visual.html"]);
+
+    await withEnv("AGENT_FS_EMBEDDING_EXCLUDE_DRIVES", ctx.driveId, async () => {
+      const sent = spyOn(PROVIDER, "embedDocuments");
+      try {
+        expect(prepareEmbeddingMigration(raw(db), PROVIDER)).toBe(true);
+        const result = await runPendingEmbeddings(db, s3, PROVIDER, { cpuShare: 1 });
+        expect(result).toMatchObject({ indexed: 0, skipped: 2, failed: 0 });
+        // Nothing from an excluded drive goes to the provider.
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        sent.mockRestore();
+      }
+      const search = (await dispatchOp({ ...ctx, embeddingProvider: PROVIDER }, "search", { query: "quay" })) as {
+        results: { path: string }[];
+      };
+      expect(search.results).toEqual([]);
+    });
+
+    expect(await ftsPaths(ctx, "quay")).toEqual([]);
+    expect(await grepPaths(ctx, "quay")).toEqual([]);
+    expect(await ftsPaths(ctx, "walrus")).toEqual([]);
+    expect(await ftsPaths(ctx, "pier")).toEqual(["/old.html"]);
+    expect(statusOf(db, "/old.html")).toBe("skipped");
+    expect(statusOf(db, "/old-visual.html")).toBeNull();
+    expect(chunks(db, "/old.html")).toEqual([]);
+  });
+
+  test("a page that stopped the pass in an excluded drive is not read again at the next boot", async () => {
+    const { ctx, db } = createTestContext();
+    await legacyPage(ctx, db, "/old.html", page("The north pier opens at dawn."));
+    await dispatchOp(ctx, "write", { path: "/notes.md", content: "pier notes" });
+    raw(db).prepare("UPDATE files SET embedding_status = 'pending'").run();
+    const setMeta = raw(db).prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    setMeta.run("embedding_format", "fake:v2");
+    setMeta.run("embedding_exclude_drives", JSON.stringify([ctx.driveId]));
+    const interrupted = (path: string) => {
+      const row = raw(db).prepare("SELECT current_version_id AS version FROM files WHERE path = ?").get(path) as { version: string };
+      setMeta.run("embedding_job_current", JSON.stringify({ driveId: ctx.driveId, path, version: row.version }));
+      prepareEmbeddingMigration(raw(db), PROVIDER);
+      return statusOf(db, path);
+    };
+
+    // A row with no stored type is HTML by its extension, as when the pass reads it.
+    await dispatchOp(ctx, "write", { path: "/untyped.html", content: "<p>quay</p>" });
+    raw(db).prepare("UPDATE files SET content_type = NULL, embedding_status = 'pending' WHERE path = '/untyped.html'").run();
+
+    await withEnv("AGENT_FS_EMBEDDING_EXCLUDE_DRIVES", ctx.driveId, async () => {
+      expect(interrupted("/old.html")).toBe("failed");
+      expect(interrupted("/untyped.html")).toBe("failed");
+      // The pass reads no other file there, so a marker for one is stale.
+      expect(interrupted("/notes.md")).toBe("pending");
+    });
+  });
+
+  test("without an embedding provider, boot queues the pages and reindex refreshes them", async () => {
+    const { ctx, db } = createTestContext();
+    // Embedded by a provider that is no longer configured.
+    await legacyPage(ctx, db, "/old.html", page("The north pier opens at dawn."));
+    await legacyPage(ctx, db, "/old-visual.html", page("The south quay is closed.", NOINDEX));
+
+    prepareHtmlTextRefresh(raw(db));
+    expect(statusOf(db, "/old.html")).toBe("pending");
+    await dispatchOp(ctx, "reindex", {});
+
+    expect(await ftsPaths(ctx, "quay")).toEqual([]);
+    expect(await ftsPaths(ctx, "walrus")).toEqual([]);
+    expect(await ftsPaths(ctx, "pier")).toEqual(["/old.html"]);
+    expect(chunks(db, "/old-visual.html")).toEqual([]);
+    // Still queued, so a provider configured later embeds the text.
+    expect(statusOf(db, "/old.html")).toBe("pending");
   });
 });

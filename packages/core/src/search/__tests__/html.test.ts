@@ -22,7 +22,7 @@ const PAGE = `<!doctype html>
   <svg viewBox="0 0 10 10"><title>Depth chart</title><style/><text x="1" y="1">51.7%</text></svg>
   <template><p>heron</p></template>
   <noscript><p>cormorant</p></noscript>
-  <ul><li>Ropes</li><li><a href="/buoys" title="Marker buoys">Buoys</a></li></ul>
+  <ul><li>Ropes</li><li><a href="/buoys" title="Marker&#32;buoys">Buoys</a></li></ul>
   <p>first<br>second</p>
 </body>
 </html>`;
@@ -93,6 +93,13 @@ describe("extractHtmlText", () => {
       ['<meta name="robots" content="noindex">', true],
       ['<meta name="ROBOTS" content="nofollow, NoIndex">', true],
       ["<META NAME=robots CONTENT=' noindex '>", true],
+      // Character references in either attribute are decoded, as a browser does.
+      ['<meta name="robots" content="no&#105;ndex">', true],
+      ['<meta name="ro&#98;ots" content="noindex">', true],
+      ['<meta name="&#x52;OBOTS" content="nofollow&#44; NO&#x49;NDEX">', true],
+      ['<meta name="ro&#98ots" content="no&#00000105ndex">', true],
+      // Decoded once: `&amp;#105;` is the text `&#105;`.
+      ['<meta name="robots" content="no&amp;#105;ndex">', false],
       ['<meta name="robots" content="index, follow">', false],
       ['<meta name="robots" content="noindexing">', false],
       ['<meta name="description" content="noindex">', false],
@@ -121,11 +128,15 @@ describe("decodeHtmlEntities", () => {
     expect(extractHtmlText(`<p>before</p>${script}<p>after</p>`).text).toBe("before\n\nafter");
   });
 
+  test("a numeric reference needs no semicolon", () => {
+    expect(decodeHtmlEntities("caf&#233 &#x41BC &#0065;")).toBe("café \u41BC A");
+  });
+
   test("leaves what it does not know", () => {
     expect(decodeHtmlEntities("AT&T &bogus; &amp &#;")).toBe("AT&T &bogus; &amp &#;");
   });
 
   test("a reference to no character becomes U+FFFD", () => {
-    expect(decodeHtmlEntities("&#0; &#xD800; &#9999999;")).toBe("� � �");
+    expect(decodeHtmlEntities("&#0; &#xD800; &#9999999; &#x99999999999999999999;")).toBe("� � � �");
   });
 });

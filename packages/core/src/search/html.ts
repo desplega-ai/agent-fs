@@ -58,10 +58,13 @@ const WINDOWS_1252 = [
   0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0, 0x17e, 0x178,
 ];
 
-/** Decodes `&amp;`, `&#233;` and `&#xE9;`. A reference it does not know stays as written. */
+/**
+ * Decodes `&amp;`, `&#233;` and `&#xE9;`. A reference it does not know stays as written.
+ * As in a browser, a numeric reference needs no closing semicolon.
+ */
 export function decodeHtmlEntities(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g, (match, hex, dec, name) => {
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]{1,31});)/g, (match, hex, dec, name) => {
     if (name !== undefined) return NAMED.get(name) ?? match;
     let code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
     // Browsers read 128 to 159 as Windows-1252: `&#146;` is a right single quote.
@@ -128,8 +131,10 @@ export function extractHtmlText(html: string): HtmlText {
         }
         if (skipDepth > 0) return;
 
-        if (tag === "meta" && el.getAttribute("name")?.trim().toLowerCase() === "robots") {
-          const directives = (el.getAttribute("content") ?? "").toLowerCase().split(",").map((d) => d.trim());
+        // `getAttribute` returns the value as written: `no&#105;ndex` is `noindex` to a browser.
+        const decoded = (name: string) => decodeHtmlEntities(el.getAttribute(name) ?? "");
+        if (tag === "meta" && decoded("name").trim().toLowerCase() === "robots") {
+          const directives = decoded("content").toLowerCase().split(",").map((d) => d.trim());
           if (directives.includes("noindex")) noindex = true;
         }
 
