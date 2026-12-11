@@ -73,6 +73,8 @@ describe("agentFsDriveApi", () => {
     expect(toFsError(new Error("Drive not found: d1")).status).toBe(NFS3ERR_IO);
     expect(toFsError(new Error("Unexpected response from daemon (404): 404 Not Found")).status).toBe(NFS3ERR_IO);
     expect(toFsError(new Error("File not found: /a.md")).status).toBe(NFS3ERR_NOENT);
+    expect(toFsError(new Error("File or folder not found: /dir")).status).toBe(NFS3ERR_NOENT);
+    expect(toFsError(new Error("Route not found")).status).toBe(NFS3ERR_IO);
   });
 
   test("read returns bytes, version, and contentHash from getRaw", async () => {

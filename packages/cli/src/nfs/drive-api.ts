@@ -17,10 +17,9 @@ export function toFsError(err: unknown): FsError {
   const msg = e?.message ?? String(err);
   // Before the regexes: the message of a version conflict can match one of them.
   if (e?.code === "EDIT_CONFLICT") return new ConflictError(msg);
-  // Not "this file is gone": the drive, the org or the user is gone, or a proxy answered. A missing
-  // file reads as version 0 and makes a handle stale, so these must not look like one.
-  if (/^(drive|org|user|api key) not found|^no default drive|^unexpected response/i.test(msg)) return new FsError(NFS3ERR_IO, msg);
-  if (/not found|does not exist/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
+  // Only "this file is gone" is NOENT: it reads as version 0 and makes a handle stale. A drive,
+  // an org or a route that is not found, or a proxy page, must not look like a missing file.
+  if (/^file (or folder )?not found/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
   if (/permission|forbidden|not allowed|unauthori[sz]ed|read-only|viewer/i.test(msg)) {
     return new FsError(NFS3ERR_ACCES, msg);
   }

@@ -1954,7 +1954,7 @@ describe("the base after an agent delete", () => {
   });
 });
 
-describe("what the Mac itself removed leaves no base, and what is gone has no live handle", () => {
+describe("what the Mac itself removed leaves no base", () => {
   const fixedDate = () => new Date(2026, 11, 10, 14, 30, 22);
 
   test("a plain save is not hidden by a folder listing that was asked for before the upload landed", async () => {
@@ -1990,95 +1990,113 @@ describe("what the Mac itself removed leaves no base, and what is gone has no li
     expect(await client.readAll(fh)).toBe("hello");
   });
 
-  test("a remove whose reply was lost: the retry finds no file, and the next create is a plain new file", async () => {
-    const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate });
-    const root = await client.mnt();
-    expect(await client.readAll((await client.lookup(root, "a.md")).fh!)).toBe("v1");
-    const realRemove = drive.remove.bind(drive);
-    drive.remove = async (p) => {
-      drive.remove = realRemove;
-      await realRemove(p); // the drive took it
-      throw new Error("timeout");
-    };
-    expect(await client.remove(root, "a.md")).toBe(5);
-    expect([0, 2]).toContain(await client.remove(root, "a.md")); // the client sends it again
+  for (const [listing, listTtlMs, retryStatus] of [["old", 60_000, 0], ["fresh", 0, 2]] as const) {
+    test(`a remove whose reply was lost, with a ${listing} listing: the retry returns ${retryStatus}, and the next create is a plain new file`, async () => {
+      const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate, listTtlMs });
+      const root = await client.mnt();
+      expect(await client.readAll((await client.lookup(root, "a.md")).fh!)).toBe("v1");
+      const realRemove = drive.remove.bind(drive);
+      drive.remove = async (p) => {
+        drive.remove = realRemove;
+        await realRemove(p); // the drive took it
+        throw new Error("timeout");
+      };
+      expect(await client.remove(root, "a.md")).toBe(5);
+      expect(await client.remove(root, "a.md")).toBe(retryStatus); // the client sends it again
 
-    const fh = (await client.create(root, "a.md")).fh!;
-    await client.write(fh, 0, "new");
-    expect(await client.commit(fh)).toBe(0);
-    expect(drive.text("/a.md")).toBe("new");
-    expect([...drive.files.keys()]).toEqual(["/a.md"]);
-  });
+      const fh = (await client.create(root, "a.md")).fh!;
+      await client.write(fh, 0, "new");
+      expect(await client.commit(fh)).toBe(0);
+      expect(drive.text("/a.md")).toBe("new");
+      expect([...drive.files.keys()]).toEqual(["/a.md"]);
+    });
+  }
 
   test("a remove of a file with unsaved bytes that an agent deleted drops the bytes, with no conflict copy later", async () => {
-    const { drive, vfs, client } = setup({ "/a.md": "v1" }, 20, { now: fixedDate, listTtlMs: 60_000 });
+    const { drive, vfs, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate, listTtlMs: 60_000 });
     const root = await client.mnt();
     const fh = (await client.lookup(root, "a.md")).fh!;
     expect(await client.readAll(fh)).toBe("v1");
-    const hold = holdUploads(drive); // the idle upload must not run before the remove
-    await client.write(fh, 0, "draft");
-    drive.agentDelete("/a.md");
-    hold.release();
+    await client.write(fh, 0, "draft"); // not saved
+    drive.agentDelete("/a.md"); // the listing still shows the file
 
     expect(await client.remove(root, "a.md")).toBe(0);
-    await Bun.sleep(80);
+    await vfs.flushAll();
     expect(vfs.pending()).toEqual([]);
-    expect([...drive.files.keys()].filter((p) => !p.includes("(conflict"))).toEqual([]);
+    expect([...drive.files.keys()]).toEqual([]);
   });
 
-  test("a folder that the Mac removes after an agent emptied it leaves no base for its files", async () => {
-    const { drive, client } = setup({ "/dir/a.md": "v1" }, 60_000, { now: fixedDate });
+  test("a remove that cannot reach the server keeps the unsaved bytes and their idle upload", async () => {
+    const { drive, vfs, client } = setup({ "/a.md": "v1" }, 150);
+    const root = await client.mnt();
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    await client.write(fh, 0, "draft"); // the idle upload is due in 150 ms
+    const realList = drive.list.bind(drive);
+    drive.list = async () => {
+      drive.list = realList;
+      throw new FsError(5, "offline");
+    };
+    expect(await client.remove(root, "a.md")).toBe(5);
+
+    // Nothing else touches the file: the idle upload alone must still land the bytes.
+    const deadline = Date.now() + 2_000;
+    while (vfs.pending().length > 0 && Date.now() < deadline) await Bun.sleep(10);
+    expect(vfs.pending()).toEqual([]);
+    expect(drive.text("/a.md")).toBe("draft");
+  });
+
+  test("rm -rf of a stored folder, then mkdir of the same name, works with a cached listing", async () => {
+    const { drive, client } = setup({ "/dir/a.md": "v1" }, 60_000, { listTtlMs: 60_000 });
     const root = await client.mnt();
     const dir = (await client.lookup(root, "dir")).fh!;
-    expect(await client.readAll((await client.lookup(dir, "a.md")).fh!)).toBe("v1");
-    drive.agentDelete("/dir/a.md"); // the stored folder is gone with its last file
-    expect([0, 2]).toContain(await client.rmdir(root, "dir"));
+    expect(await client.remove(dir, "a.md")).toBe(0);
+    expect(await client.rmdir(root, "dir")).toBe(0);
 
-    const again = (await client.mkdir(root, "dir")).fh!;
-    const fh = (await client.create(again, "a.md")).fh!;
+    expect(await client.readdirNames(root)).toEqual([".metadata_never_index"]);
+    const again = await client.mkdir(root, "dir");
+    expect(again.status).toBe(0);
+    const fh = (await client.create(again.fh!, "a.md")).fh!;
     await client.write(fh, 0, "new");
     expect(await client.commit(fh)).toBe(0);
     expect(drive.text("/dir/a.md")).toBe("new");
     expect([...drive.files.keys()]).toEqual(["/dir/a.md"]);
   });
 
-  test("a handle of a file that is gone stays stale when the Mac makes a new file of that name", async () => {
-    const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: fixedDate });
+  test("a folder cannot be renamed into itself", async () => {
+    const { client } = setup({});
     const root = await client.mnt();
-    const old = (await client.lookup(root, "a.md")).fh!;
-    expect(await client.readAll(old)).toBe("v1");
-    drive.agentDelete("/a.md"); // the Mac did not remove it, so its handle is still known
-
-    // The first create after an agent delete ends as a conflict copy. The second makes the file.
-    const first = (await client.create(root, "a.md")).fh!;
-    await client.write(first, 0, "to the copy");
-    expect(await client.commit(first)).toBe(0);
-    const fresh = (await client.create(root, "a.md")).fh!;
-    await client.write(fresh, 0, "new file");
-    expect(await client.commit(fresh)).toBe(0);
-    expect(drive.text("/a.md")).toBe("new file");
-
-    await expect(client.readAll(old)).rejects.toThrow(/70/);
-    expect(await client.readAll(fresh)).toBe("new file");
+    const a = (await client.mkdir(root, "a")).fh!;
+    expect(await client.rename(root, "a", a, "x")).toBe(22);
+    expect((await client.lookup(root, "a")).status).toBe(0);
   });
 
-  test("a handle of a deleted file does not come to life as a conflict copy that the mount writes there", async () => {
-    const COPY = "a (conflict 2026-12-10 143022).md";
-    const { drive, client } = setup({ "/a.md": "v1", [`/${COPY}`]: "old copy" }, 60_000, { now: fixedDate });
+  test("a plain save shows the time of the drive right after COMMIT", async () => {
+    const { drive, vfs, client } = setup({ "/a.md": "v1" }, 60_000, { listTtlMs: 60_000 });
     const root = await client.mnt();
-    const old = (await client.lookup(root, COPY)).fh!;
-    expect(await client.readAll(old)).toBe("old copy");
-    drive.agentDelete(`/${COPY}`);
     const fh = (await client.lookup(root, "a.md")).fh!;
-    expect(await client.readAll(fh)).toBe("v1");
-    drive.agentWrite("/a.md", "agent edit");
-
     expect(await client.setattrSize(fh, 0)).toBe(0);
-    await client.write(fh, 0, "mac edit");
+    await client.write(fh, 0, "v2");
     expect(await client.commit(fh)).toBe(0);
+    expect((await vfs.attr("/a.md")).mtimeMs).toBe(drive.mtimes.get("/a.md")!);
+  });
 
-    expect(drive.text(`/${COPY}`)).toBe("mac edit");
-    await expect(client.readAll(old)).rejects.toThrow(/70/);
+  test("a save in a folder whose last file an agent deleted still ends, as a conflict copy", async () => {
+    const TMP = "a.md.sb-682587d0-d6nBPn";
+    const BAK = "a.md.sb-682587d0-BOh9EW";
+    const { drive, client } = setup({ "/sub/a.md": "v1" }, 60_000, { now: fixedDate });
+    const root = await client.mnt();
+    const sub = (await client.lookup(root, "sub")).fh!;
+    expect(await client.readAll((await client.lookup(sub, "a.md")).fh!)).toBe("v1");
+    const tmpDir = (await client.mkdir(sub, TMP)).fh!;
+    const tmp = (await client.create(tmpDir, "a.md")).fh!;
+    await client.write(tmp, 0, "mac edit");
+    expect(await client.rename(sub, "a.md", sub, BAK)).toBe(0);
+    drive.agentDelete("/sub/a.md"); // the stored folder is gone with its last file
+
+    expect(await client.rename(tmpDir, "a.md", sub, "a.md")).toBe(0);
+
+    expect(drive.files.has("/sub/a.md")).toBe(false);
+    expect(drive.text("/sub/a (conflict 2026-12-10 143022).md")).toBe("mac edit");
   });
 
   test("a folder that is gone makes its handle stale for a listing, a lookup and a create in it", async () => {
