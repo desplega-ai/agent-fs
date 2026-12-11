@@ -904,6 +904,8 @@ export class Vfs {
           if (head !== targetBase) {
             for (const copyPath of this.conflictCopyPaths(to)) {
               if (copyPath === from || copyPath === to || this.dirty.has(copyPath)) continue;
+              // A folder has this name: the moved file cannot become it (as in resolveConflictLocked).
+              if ((await this.exists(copyPath))?.type === "directory") continue;
               if ((await this.api.version(copyPath)) !== 0) continue;
               dest = copyPath;
               break;
