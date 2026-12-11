@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { Database } from "bun:sqlite";
 import { Webhook } from "standardwebhooks";
+import { NfsRpcClient } from "../packages/cli/src/nfs/rpc-test-client.js";
 
 // ---------------------------------------------------------------------------
 // CLI args
@@ -996,6 +997,9 @@ async function runTests() {
 
     // Outbound webhooks: real daemon + worker, local signed-request receiver.
     await webhookSuite();
+
+    // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
+    await nfsServeOnlySuite();
   }
   await runFuseTests();
 }
@@ -5432,6 +5436,164 @@ async function webhookSuite() {
     });
   } finally {
     receiver.stop(true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// NFS --serve-only test suite (TCP RPC against the real daemon)
+// ---------------------------------------------------------------------------
+
+async function nfsServeOnlySuite() {
+  console.log(`\n-- NFS mount --serve-only (TCP RPC) --`);
+
+  const nfsDrive = runJson("drive create nfs-serve-only");
+  const nfsDriveId = nfsDrive.id as string;
+  const nfsPort = await findFreePort();
+  const nfsHome = join(testDir, "nfs-home");
+  mkdirSync(nfsHome, { recursive: true });
+  const statePath = join(nfsHome, "nfs-mount.json");
+
+  const nfsEnv: NodeJS.ProcessEnv = {
+    ...testEnv(),
+    AGENT_FS_HOME: nfsHome,
+    AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`,
+    AGENT_FS_API_KEY: apiKey,
+  };
+  const proc = Bun.spawn(
+    ["sh", "-c", `exec ${cmd} --org ${personalOrgId} --drive ${nfsDriveId} mount --serve-only --port ${nfsPort}`],
+    { env: nfsEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" }
+  );
+
+  let exited = false;
+  let exitCode: number | null = null;
+  let stdoutText = "";
+  let stderrText = "";
+  const stdoutDone = new Response(proc.stdout).text().then((t) => { stdoutText = t; });
+  const stderrDone = new Response(proc.stderr).text().then((t) => { stderrText = t; });
+  const exitedPromise = proc.exited.then((code) => {
+    exited = true;
+    exitCode = code;
+    return code;
+  });
+
+  let rpc: NfsRpcClient | null = null;
+  try {
+    let root: Uint8Array;
+    try {
+      // The state file is not written atomically: a parse error means "not ready yet", and waitFor tries again.
+      const port = await waitFor(
+        () => (exited ? -1 : (JSON.parse(readFileSync(statePath, "utf-8")) as { port: number }).port),
+        "nfs-mount.json from mount --serve-only",
+        15_000
+      );
+      if (port < 0) {
+        await Promise.all([stdoutDone, stderrDone]);
+        throw new Error(`mount --serve-only exited early (${exitCode}): ${stderrText || stdoutText}`);
+      }
+      rpc = await NfsRpcClient.connect(port);
+      root = await rpc.mnt("/");
+    } catch (e: any) {
+      await test("[nfs] mount --serve-only starts", () => { throw e; });
+      return;
+    }
+
+    await test("[nfs] mount --serve-only writes and reads a file through RPC", async () => {
+      const created = await rpc!.create(root, "note.md");
+      assert(created.status, 0, `CREATE note.md failed with status ${created.status}`);
+      await rpc!.write(created.fh!, 0, "v1 from nfs");
+      assert(await rpc!.commit(created.fh!), 0, "COMMIT note.md failed");
+
+      assert(run(`--drive ${nfsDriveId} cat --raw /note.md`), "v1 from nfs");
+      assert(await rpc!.readAll(created.fh!), "v1 from nfs");
+    });
+
+    await test("[nfs] concurrent agent edit creates a conflict copy and keeps agent bytes", async () => {
+      const looked = await rpc!.lookup(root, "note.md");
+      assert(looked.status, 0, `LOOKUP note.md failed with status ${looked.status}`);
+      const fh = looked.fh!;
+      assert(await rpc!.readAll(fh), "v1 from nfs");
+
+      runJson(`--drive ${nfsDriveId} write /note.md --content "agent edit"`);
+
+      assert(await rpc!.setattrSize(fh, 0), 0, "SETATTR size=0 failed");
+      await rpc!.write(fh, 0, "mac edit");
+      assert(await rpc!.commit(fh), 0, "COMMIT on conflict must succeed once copy is stored");
+
+      assert(run(`--drive ${nfsDriveId} cat --raw /note.md`), "agent edit");
+      const entries = (runJson(`--drive ${nfsDriveId} ls /`).entries ?? []) as Array<{ name: string }>;
+      const copy = entries.find((e) => /^note \(conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/.test(e.name));
+      assert(
+        Boolean(copy),
+        true,
+        `Expected a conflict copy in ${JSON.stringify(entries.map((e) => e.name))}`
+      );
+      assert(run(`--drive ${nfsDriveId} cat --raw "/${copy!.name}"`), "mac edit");
+      assert(await rpc!.readAll(fh), "agent edit");
+    });
+
+    await test("[nfs] a read through RPC sets the base, so a save of an agent file is no conflict", async () => {
+      runJson(`--drive ${nfsDriveId} write /agent.md --content "agent v1"`);
+      // The folder listing of the mount can be 2 s old.
+      const fh = await waitFor(async () => (await rpc!.lookup(root, "agent.md")).fh, "agent.md on the mount");
+      assert(await rpc!.readAll(fh), "agent v1");
+
+      assert(await rpc!.setattrSize(fh, 0), 0, "SETATTR size=0 failed");
+      await rpc!.write(fh, 0, "mac v2");
+      assert(await rpc!.commit(fh), 0, "COMMIT agent.md failed");
+
+      assert(run(`--drive ${nfsDriveId} cat --raw /agent.md`), "mac v2");
+      const entries = (runJson(`--drive ${nfsDriveId} ls /`).entries ?? []) as Array<{ name: string }>;
+      assert(entries.filter((e) => e.name.startsWith("agent")).length, 1, "no conflict copy of agent.md");
+    });
+
+    await test("[nfs] a rename of a file that an agent edited is refused, until the mount reads it", async () => {
+      const fh = (await rpc!.lookup(root, "agent.md")).fh!;
+      runJson(`--drive ${nfsDriveId} write /agent.md --content "agent v3"`);
+      assert(await rpc!.rename(root, "agent.md", root, "moved.md"), 5, "RENAME of an unseen version must fail with NFS3ERR_IO");
+      assert(run(`--drive ${nfsDriveId} cat --raw /agent.md`), "agent v3");
+
+      // The folder listing of the mount can be 2 s old: the read must see the new size.
+      await waitFor(async () => (await rpc!.readAll(fh)) === "agent v3", "agent v3 through the mount");
+      assert(await rpc!.rename(root, "agent.md", root, "moved.md"), 0, "RENAME after a read failed");
+      assert(run(`--drive ${nfsDriveId} cat --raw /moved.md`), "agent v3");
+    });
+
+    await test("[nfs] a macOS safe-save after an agent edit gives a conflict copy, and no temp name reaches the drive", async () => {
+      const fh = (await rpc!.lookup(root, "moved.md")).fh!;
+      assert(await rpc!.readAll(fh), "agent v3");
+      runJson(`--drive ${nfsDriveId} write /moved.md --content "agent v4"`);
+
+      // The calls of the first TextEdit save of an open document.
+      const tmpDir = (await rpc!.mkdir(root, "moved.md.sb-682587d0-d6nBPn")).fh!;
+      const tmp = (await rpc!.create(tmpDir, "moved.md")).fh!;
+      await rpc!.write(tmp, 0, "mac save");
+      assert(await rpc!.commit(tmp), 0, "COMMIT of the temp file failed");
+      assert(await rpc!.rename(root, "moved.md", root, "moved.md.sb-682587d0-BOh9EW"), 0, "RENAME of the original failed");
+      assert(await rpc!.rename(tmpDir, "moved.md", root, "moved.md"), 0, "RENAME of the new file failed");
+      // The temp folder and the stand-in still exist on the mount here: the drive must not have them.
+      const midSave = ((runJson(`--drive ${nfsDriveId} ls /`).entries ?? []) as Array<{ name: string }>).map((e) => e.name);
+      assert(midSave.filter((n) => n.includes(".sb-")).length, 0, `no safe-save name on the drive during the save: ${JSON.stringify(midSave)}`);
+      assert(await rpc!.rmdir(root, "moved.md.sb-682587d0-d6nBPn"), 0, "RMDIR of the temp folder failed");
+      assert(await rpc!.remove(root, "moved.md.sb-682587d0-BOh9EW"), 0, "REMOVE of the stand-in failed");
+
+      assert(run(`--drive ${nfsDriveId} cat --raw /moved.md`), "agent v4");
+      const names = ((runJson(`--drive ${nfsDriveId} ls /`).entries ?? []) as Array<{ name: string }>).map((e) => e.name);
+      const copy = names.find((n) => /^moved \(conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/.test(n));
+      assert(Boolean(copy), true, `Expected a conflict copy of moved.md in ${JSON.stringify(names)}`);
+      assert(run(`--drive ${nfsDriveId} cat --raw "/${copy}"`), "mac save");
+      assert(names.filter((n) => n.includes(".sb-")).length, 0, "no safe-save name on the drive");
+    });
+  } finally {
+    rpc?.close();
+    if (!exited) {
+      proc.kill("SIGTERM");
+      await Promise.race([exitedPromise, Bun.sleep(5_000)]);
+      if (!exited) {
+        proc.kill("SIGKILL");
+        await exitedPromise;
+      }
+    }
+    await Promise.all([stdoutDone.catch(() => {}), stderrDone.catch(() => {})]);
   }
 }
 

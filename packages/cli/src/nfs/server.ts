@@ -306,12 +306,14 @@ export class NfsServer {
         r.u32(); // count (the opaque carries its own length)
         const stable = r.u32();
         const data = r.opaque(IO_SIZE);
-        let a = await vfs.write(path, offset, data);
+        let a: Attr | null = await vfs.write(path, offset, data);
         // DATA_SYNC / FILE_SYNC (RFC 1813 3.3.7): reply only once the drive holds the
         // bytes. The upload sends the whole file, so FILE_SYNC covers both.
         if (stable !== UNSTABLE) {
           await vfs.flush(path);
-          a = await vfs.attr(path);
+          // After a conflict the path shows the drive version, and an agent can have deleted it:
+          // then the reply carries no attributes.
+          a = await this.maybeAttr(path);
         }
         w.u32(0).u32(0);
         this.postOp(w, a);
@@ -327,7 +329,8 @@ export class NfsServer {
         if (mode === 2) r.fixed(8);
         else size = this.sattr(r);
         let { path, attr } = await vfs.create(dir, name, mode !== 0);
-        if (size !== undefined && size !== attr.size) attr = await vfs.setSize(path, size);
+        // Size 0 always goes to setSize: the listed size can be stale, and the client asked for a truncate.
+        if (size !== undefined && (size === 0 || size !== attr.size)) attr = await vfs.setSize(path, size);
         w.u32(0).bool(true).opaque(vfs.handle(path));
         this.postOp(w, attr);
         this.noWcc(w);

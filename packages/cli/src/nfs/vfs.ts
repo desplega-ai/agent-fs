@@ -3,9 +3,11 @@
 // Nothing touches local disk. Reads fetch the whole file into a bounded RAM
 // cache (the newest downloaded or uploaded file stays even when it is larger); writes collect in a RAM buffer per file and upload on NFS COMMIT
 // (the client sends it on close) or after FLUSH_IDLE_MS of quiet.
+// Each upload names the drive version that the Mac last saw (If-Match). If the drive
+// moved on, the Mac bytes go to a "(conflict <time>)" copy next to the file.
 // macOS metadata files (.DS_Store, ._*) stay in memory and never upload.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 export const NFS3_OK = 0;
 export const NFS3ERR_NOENT = 2;
@@ -27,6 +29,18 @@ export class FsError extends Error {
   }
 }
 
+export class ConflictError extends FsError {
+  constructor(message = "conflict") {
+    super(NFS3ERR_IO, message);
+  }
+}
+
+export interface DriveReadResult {
+  bytes: Uint8Array;
+  version: number;
+  contentHash: string | null;
+}
+
 export interface DriveEntry {
   name: string;
   type: "file" | "directory";
@@ -38,10 +52,13 @@ export interface DriveEntry {
 export interface DriveApi {
   /** Immediate children; [] when the folder does not exist. */
   list(path: string): Promise<DriveEntry[]>;
-  read(path: string): Promise<Uint8Array>;
-  write(path: string, bytes: Uint8Array): Promise<void>;
+  read(path: string): Promise<DriveReadResult>;
+  write(path: string, bytes: Uint8Array, baseVersion: number): Promise<number>;
   remove(path: string): Promise<void>;
-  move(from: string, to: string): Promise<void>;
+  /** Returns the new version of `to`. With `expectedVersion`, a conflict when the head of `from` differs. */
+  move(from: string, to: string, expectedVersion?: number): Promise<number>;
+  /** Current head version of path, or 0 when the file does not exist. */
+  version(path: string): Promise<number>;
 }
 
 export interface Attr {
@@ -57,6 +74,7 @@ export interface VfsOptions {
   retryMs?: number;
   cacheBytes?: number;
   log?: (msg: string) => void;
+  now?: () => Date;
 }
 
 interface Dirty {
@@ -82,9 +100,18 @@ interface Cached {
   bytes: Uint8Array;
   size: number;
   mtimeMs: number;
+  /** The drive version these bytes are. */
+  version: number;
 }
 
 const ROOT_ID = 1;
+const MAX_NAME_BYTES = 255;
+const utf8 = new TextEncoder();
+// The first save of an open document (NSDocument safe-save) does not rename a temp file over
+// the target. It writes the new bytes to `<name>.sb-<id>-<rand>/<name>`, renames the original to
+// `<name>.sb-<id>-<rand>`, renames the new file to `<name>`, then usually deletes the original.
+// These names stay off the drive, so that such a save is one upload of the file, checked against its base.
+const SAFE_SAVE = /^.+\.sb-[0-9a-f]+-[0-9A-Za-z]{6}$/;
 // Finder and Spotlight litter every volume with these; keep them off the drive.
 const LOCAL_ONLY = /^(\._.*|\.DS_Store|\.Spotlight-V100|\.fseventsd|\.TemporaryItems|\.metadata_never_index)$/;
 // Refusing .Trashes makes Finder offer "delete immediately" instead of
@@ -92,13 +119,13 @@ const LOCAL_ONLY = /^(\._.*|\.DS_Store|\.Spotlight-V100|\.fseventsd|\.TemporaryI
 const REFUSED = /^\.Trashes$/;
 
 export function isLocalOnly(path: string): boolean {
-  return path.split("/").some((seg) => LOCAL_ONLY.test(seg));
+  return path.split("/").some((seg) => LOCAL_ONLY.test(seg) || SAFE_SAVE.test(seg));
 }
 
 /** NFS3_OK, or the status for a name that cannot be one path segment. */
 function nameStatus(name: string): number {
   if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\0")) return NFS3ERR_INVAL;
-  if (new TextEncoder().encode(name).length > 255) return NFS3ERR_NAMETOOLONG;
+  if (utf8.encode(name).length > MAX_NAME_BYTES) return NFS3ERR_NAMETOOLONG;
   return NFS3_OK;
 }
 
@@ -109,6 +136,51 @@ function parentOf(path: string): string {
 
 function baseName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
+}
+
+const MAX_CONFLICT_ATTEMPTS = 100;
+
+function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function formatConflictStamp(date: Date): string {
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return (
+    `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  );
+}
+
+function truncateUtf8(s: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  let out = "";
+  let used = 0;
+  for (const ch of s) {
+    const len = utf8.encode(ch).length;
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
+
+/** Build `<stem> (conflict <stamp>)<ext>` (with ` 2`, ` 3` on collision), staying within MAX_NAME_BYTES of UTF-8. */
+export function conflictCopyName(name: string, stamp: string, attempt: number): string {
+  const dot = name.lastIndexOf(".");
+  const hasExt = dot > 0 && dot < name.length - 1;
+  let stem = hasExt ? name.slice(0, dot) : name;
+  let ext = hasExt ? name.slice(dot) : "";
+  const tag = attempt === 1 ? ` (conflict ${stamp})` : ` (conflict ${stamp}) ${attempt}`;
+  const tagBytes = utf8.encode(tag).length;
+  const extBytes = utf8.encode(ext).length;
+  if (tagBytes + extBytes >= MAX_NAME_BYTES) {
+    stem = name;
+    ext = "";
+  }
+  const maxStemBytes = MAX_NAME_BYTES - tagBytes - utf8.encode(ext).length;
+  const shortStem = utf8.encode(stem).length > maxStemBytes ? truncateUtf8(stem, maxStemBytes) : stem;
+  return `${shortStem}${tag}${ext}`;
 }
 
 export class Vfs {
@@ -124,6 +196,13 @@ export class Vfs {
   private fetches = new Map<string, Promise<Uint8Array>>();
   private contentBytes = 0;
   private dirty = new Map<string, Dirty>();
+  // The drive version that the Mac last saw, per path: each upload sends it as If-Match.
+  // 0 means "must not exist". A path with no entry uploads create-only as well.
+  private base = new Map<string, number>();
+  // Stored files that a safe-save set aside: drive path -> the memory-only name of its stand-in.
+  // The drive file does not move. The Mac does not see it under its own name, and its base stays,
+  // so the file that the save puts there uploads against that base.
+  private setAside = new Map<string, string>();
   // Per-path queue: uploads, buffer loads, remove and rename of a path run one at a time.
   private locks = new Map<string, Promise<void>>();
   private virtualDirs = new Set<string>();
@@ -136,6 +215,7 @@ export class Vfs {
   private retryMs: number;
   private cacheBytes: number;
   private log: (msg: string) => void;
+  private now: () => Date;
 
   constructor(private api: DriveApi, opts: VfsOptions = {}) {
     this.listTtlMs = opts.listTtlMs ?? 2_000;
@@ -143,6 +223,7 @@ export class Vfs {
     this.retryMs = opts.retryMs ?? 10_000;
     this.cacheBytes = opts.cacheBytes ?? 256 * 1024 * 1024;
     this.log = opts.log ?? ((m) => console.error(m));
+    this.now = opts.now ?? (() => new Date());
     // Spotlight skips a volume with this file at its root; indexing would download the whole drive.
     this.dirty.set("/.metadata_never_index", {
       path: "/.metadata_never_index",
@@ -202,16 +283,21 @@ export class Vfs {
         const all = isLocalOnly(dir) ? [] : await this.api.list(dir);
         const entries = all.filter((e) => nameStatus(e.name) === NFS3_OK);
         const listing = { at: Date.now(), entries: new Map(entries.map((e) => [e.name, e])), hidden: all.length - entries.length };
-        this.listings.set(dir, listing);
+        // A load that dropListing unregistered is older than a change of the folder: do not keep it.
+        if (this.listingLoads.get(dir) === load) this.listings.set(dir, listing);
         return listing;
-      })().finally(() => this.listingLoads.delete(dir));
+      })().finally(() => {
+        if (this.listingLoads.get(dir) === load) this.listingLoads.delete(dir);
+      });
       this.listingLoads.set(dir, load);
     }
     return load;
   }
 
+  /** The folder changed: forget its listing, and let no load in flight bring the old one back. */
   private dropListing(dir: string): void {
     this.listings.delete(dir);
+    this.listingLoads.delete(dir);
   }
 
   async attr(path: string): Promise<Attr> {
@@ -220,6 +306,7 @@ export class Vfs {
     const d = this.dirty.get(path);
     if (d) return { id: this.idFor(path), type: "file", size: d.len, mtimeMs: d.mtimeMs };
     if (this.virtualDirs.has(path)) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.startedMs };
+    if (this.setAside.has(path)) throw new FsError(NFS3ERR_NOENT);
     const e = (await this.listing(parentOf(path))).entries.get(baseName(path));
     if (!e) throw new FsError(NFS3ERR_NOENT);
     const mtimeMs = e.type === "directory" && !e.mtimeMs ? this.startedMs : e.mtimeMs;
@@ -276,19 +363,31 @@ export class Vfs {
     if (!load) {
       load = this.api
         .read(path)
-        .then((bytes) => {
-          this.remember(path, bytes, attr.mtimeMs);
-          return bytes;
+        .then((res) => {
+          // A download sets the base and the cache only if nothing happened to the path meanwhile:
+          // a remove, a rename or a conflict unregisters it (forget), a buffer is from an older view,
+          // and a download of a version older than the base (a save landed meanwhile) must not move it back.
+          const current = this.fetches.get(key) === load;
+          // The server reads the bytes and the version in two steps: a write between them gives
+          // old bytes under the new version. The hash is of that version, so it shows the mismatch.
+          const intact = res.contentHash === null || res.contentHash === sha256(res.bytes);
+          if (current && intact && !this.dirty.has(path) && res.version >= (this.base.get(path) ?? 0)) {
+            this.base.set(path, res.version);
+            this.remember(path, res.bytes, attr.mtimeMs, res.version);
+          }
+          return res.bytes;
         })
-        .finally(() => this.fetches.delete(key));
+        .finally(() => {
+          if (this.fetches.get(key) === load) this.fetches.delete(key);
+        });
       this.fetches.set(key, load);
     }
     return load;
   }
 
-  private remember(path: string, bytes: Uint8Array, mtimeMs: number): void {
-    this.forget(path);
-    this.content.set(path, { bytes, size: bytes.length, mtimeMs });
+  private remember(path: string, bytes: Uint8Array, mtimeMs: number, version: number): void {
+    this.uncache(path);
+    this.content.set(path, { bytes, size: bytes.length, mtimeMs, version });
     this.contentBytes += bytes.length;
     // Oldest first, but the newest stays even above the cap: without it every
     // READ of a file larger than the cache would download the whole file again.
@@ -299,11 +398,19 @@ export class Vfs {
     }
   }
 
-  private forget(path: string): void {
+  private uncache(path: string): void {
     const c = this.content.get(path);
     if (c) {
       this.content.delete(path);
       this.contentBytes -= c.bytes.length;
+    }
+  }
+
+  /** The file at this path changed or went away: drop its cached bytes, and unregister its downloads in flight. */
+  private forget(path: string): void {
+    this.uncache(path);
+    for (const key of [...this.fetches.keys()]) {
+      if (key.startsWith(`${path}\0`)) this.fetches.delete(key);
     }
   }
 
@@ -329,6 +436,8 @@ export class Vfs {
     return this.withPaths([path], async () => {
       let attr: Attr | null;
       let bytes: Uint8Array;
+      let base: number;
+      const localOnly = isLocalOnly(path);
       for (;;) {
         const raced = this.dirty.get(path);
         if (raced && mode === "exclusive") throw new FsError(NFS3ERR_EXIST);
@@ -339,12 +448,42 @@ export class Vfs {
         attr = await this.exists(path);
         if (attr?.type === "directory") throw new FsError(creating ? NFS3ERR_EXIST : NFS3ERR_ISDIR);
         if (attr && mode === "exclusive") throw new FsError(NFS3ERR_EXIST);
-        if (!attr && !creating) throw new FsError(NFS3ERR_STALE);
-        // A create that finds the file keeps its bytes; only an explicit truncate empties it.
-        bytes = attr && mode !== "truncate" ? await this.fetch(path, attr) : new Uint8Array(0);
+        const known = this.base.get(path);
+        // A file that is gone stays gone, with one exception: the Mac read it, did not remove it
+        // (a remove drops the base), and now saves it again from empty. An agent deleted it, so the
+        // old base makes that upload a conflict, and the bytes go to a conflict copy.
+        // Base 0 is not such a case: the Mac knows that the file is gone.
+        const agentDeleted = !attr && mode === "truncate" && (known ?? 0) > 0 && !localOnly;
+        if (!attr && !creating && !agentDeleted) throw new FsError(NFS3ERR_STALE);
+
+        if (!attr) {
+          // A file that the Mac creates uploads create-only (base 0). A base above 0 with no file
+          // means that an agent deleted or moved it, or that a safe-save set it aside: a remove or
+          // a rename by the Mac drops the base. The new file then uploads against that base, so
+          // after an agent delete its bytes go to a conflict copy.
+          bytes = new Uint8Array(0);
+          base = known ?? 0;
+        } else if (mode === "truncate") {
+          bytes = new Uint8Array(0);
+          base = known ?? (localOnly ? 0 : await this.api.version(path));
+        } else if (known === undefined) {
+          // A create that finds the file keeps its bytes; only an explicit truncate empties it.
+          // The download sets the base. With none, the upload is create-only and ends as a conflict copy.
+          bytes = await this.fetch(path, attr);
+          base = this.base.get(path) ?? 0;
+        } else {
+          // A write into a file that the Mac saw at `known`: start from those bytes and keep that base.
+          // This load is not a read by the Mac, so it does not move the base. If the bytes left the
+          // cache and the drive moved on, the buffer starts from the head bytes, and the old base
+          // then sends the result to a conflict copy, not over the head.
+          const hit = this.content.get(path);
+          bytes = hit?.version === known ? hit.bytes : (await this.api.read(path)).bytes;
+          base = known;
+        }
         // No await from here on: a folder that moved while we looked means look again.
         if (epoch === this.treeEpoch) break;
       }
+      if (!localOnly) this.base.set(path, base);
       const d: Dirty = {
         path,
         buf: bytes.slice(),
@@ -352,9 +491,10 @@ export class Vfs {
         gen: 0,
         flushedGen: 0,
         mtimeMs: Date.now(),
-        localOnly: isLocalOnly(path),
+        localOnly,
       };
       this.dirty.set(path, d);
+      this.setAside.delete(path);
       return d;
     });
   }
@@ -464,9 +604,12 @@ export class Vfs {
   }
 
   async setSize(path: string, size: number): Promise<Attr> {
-    const attr = await this.attr(path);
-    if (attr.type === "directory") throw new FsError(NFS3ERR_ISDIR);
-    if (attr.size === size && !this.dirty.has(path)) return attr;
+    // No file is not an error yet: dirtyFor decides (see its agentDeleted case).
+    const attr = await this.exists(path);
+    if (attr?.type === "directory") throw new FsError(NFS3ERR_ISDIR);
+    // A truncate to 0 always makes a buffer: the listing can be up to listTtlMs old, and a write
+    // after a skipped truncate would patch bytes that the Mac meant to drop.
+    if (attr && size > 0 && attr.size === size && !this.dirty.has(path)) return attr;
     const d = await this.dirtyFor(path, size > 0 ? "load" : "truncate");
     this.resize(d, size);
     this.touched(d);
@@ -518,18 +661,35 @@ export class Vfs {
     await this.withPaths([path], async () => {
       const d = this.dirty.get(path);
       this.stopTimer(d);
-      const onServer = (await this.listing(dir)).entries.has(name);
+      // A memory-only buffer is never on the drive: its remove must work with the server away.
+      // Finder metadata that some other client stored stays there. A safe-save file on the
+      // drive is a leftover of a mount before these names were memory-only: it can go.
+      const onServer = !d?.localOnly && (!isLocalOnly(path) || SAFE_SAVE.test(name)) && (await this.listing(dir)).entries.has(name);
       try {
-        if (onServer && !isLocalOnly(path)) await this.api.remove(path);
+        if (onServer) await this.api.remove(path);
       } catch (err) {
         this.keep(d);
         throw err;
       }
       this.dirty.delete(path);
+      this.base.delete(path);
       this.forget(path);
       this.dropListing(dir);
       this.dropId(path);
+      this.standInMoved(path);
     });
+  }
+
+  /**
+   * The stand-in at `path` moved to `to` or went away. Unless it is still a memory-only stand-in,
+   * the drive file that it stood for shows again: a save that stopped halfway loses nothing.
+   */
+  private standInMoved(path: string, to?: string): void {
+    for (const [origin, standIn] of this.setAside) {
+      if (standIn !== path) continue;
+      if (to !== undefined && isLocalOnly(to)) this.setAside.set(origin, to);
+      else this.setAside.delete(origin);
+    }
   }
 
   rmdir(dir: string, name: string): Promise<void> {
@@ -592,7 +752,16 @@ export class Vfs {
               this.virtualDirs.add(to + p.slice(from.length));
             }
           }
-          for (const p of inside) this.rekey(this.dirty.get(p)!, to + p.slice(from.length));
+          for (const p of inside) {
+            const np = to + p.slice(from.length);
+            // The folder is memory-only, so each buffer in it is a new file: it uploads create-only.
+            this.base.delete(p);
+            this.forget(p);
+            this.forget(np);
+            this.standInMoved(p, np);
+            if (!isLocalOnly(np)) this.base.set(np, 0);
+            this.rekey(this.dirty.get(p)!, np);
+          }
           this.moveId(from, to);
           return true;
         });
@@ -607,38 +776,143 @@ export class Vfs {
       if (this.treeEpoch !== epoch) return true;
       const d = this.dirty.get(from);
       const td = this.dirty.get(to);
-      if (d?.localOnly || (d && isLocalOnly(to))) {
-        // Memory-only on at least one side: move the buffer, upload if it became a real file.
+      // The version of `to` that this rename may replace. Versions are per path, so the base does
+      // not travel with the file. A target that the Mac never read and sees as absent must still
+      // be absent (0). One that it sees but never read has no base: the rename replaces it unchecked.
+      const targetBase = this.base.get(to) ?? (target ? undefined : 0);
+      let dest = to;
+      let uploadNow = false;
+      if (d && d.gen === 0 && this.setAside.get(to) === from) {
+        // A save that failed puts the original back. The drive file never moved: show it again.
+        // This comes before the memory-only branch: a stand-in is a memory-only buffer too.
+        this.dirty.delete(from);
+      } else if (d?.localOnly) {
+        // A memory-only buffer: move it, and upload it if it became a real file.
+        // That upload does the conflict check, with the base of the target.
+        // shortcut: unsaved bytes of the target go now, also when that upload later ends as a
+        // conflict copy. Keeping them needs the conflict check here, before the rename replies.
+        const nextBase = isLocalOnly(to) ? undefined : (targetBase ?? (await this.api.version(to)));
+        // Nothing can fail from here on. A buffer that lands on a stand-in replaces it: the drive
+        // file that it stood for shows again.
+        this.standInMoved(to);
         this.stopTimer(td);
         this.dirty.delete(to);
+        this.base.delete(from);
+        if (nextBase !== undefined) this.base.set(to, nextBase);
         this.rekey(d, to);
+        uploadNow = !d.localOnly;
       } else if (isLocalOnly(to)) {
-        throw new FsError(NFS3ERR_ACCES);
-      } else {
-        if (d) await this.flushLocked(from);
+        // Only a safe-save moves a real file to a memory-only name. Unsaved bytes of that file
+        // upload first, so that the drive holds what the Mac sets aside.
+        if (!SAFE_SAVE.test(toName)) throw new FsError(NFS3ERR_ACCES);
+        if (d && (await this.flushLocked(from))) {
+          throw new FsError(NFS3ERR_IO, `${from} changed on the drive; its bytes are in a conflict copy`);
+        }
+        // A write that landed during that upload is not on the drive, and a stand-in never uploads.
+        if (this.dirty.has(from)) throw new FsError(NFS3ERR_IO, `${from} was written during its save`);
         this.stopTimer(td);
+        await this.setAsideLocked(from, to, attr.mtimeMs);
+      } else {
+        // If the upload of `from` ended as a conflict copy, the drive file at `from` is not the
+        // Mac's file: do not move it.
+        if (d && (await this.flushLocked(from))) {
+          throw new FsError(NFS3ERR_IO, `${from} changed on the drive; its bytes are in a conflict copy`);
+        }
+        this.stopTimer(td);
+        let movedVersion: number;
+        let head: number | undefined;
         try {
-          await this.api.move(from, to);
+          // `mv` cannot check the target version, so an agent write to `to` between this check
+          // and the move is still replaced: a window of a few ms.
+          if (targetBase !== undefined) head = await this.api.version(to);
+          if (head !== targetBase) {
+            for (const copyPath of this.conflictCopyPaths(to)) {
+              if (copyPath === from || copyPath === to || this.dirty.has(copyPath)) continue;
+              if ((await this.api.version(copyPath)) !== 0) continue;
+              dest = copyPath;
+              break;
+            }
+            if (dest === to) throw new FsError(NFS3ERR_IO, `no free conflict copy name for ${to}`);
+          }
+          // The source must be the version that the Mac saw: `mv` checks that itself. An editor
+          // that moves the original away and then writes a new file would else take an agent
+          // edit with it. A file that the Mac never read has no base and moves unchecked.
+          movedVersion = await this.api.move(from, dest, this.base.get(from));
+          if (dest !== to) this.log(`agent-fs nfs: conflict on ${to} (base v${targetBase}), moved ${from} to ${dest}`);
         } catch (err) {
           this.keep(td);
+          if (err instanceof ConflictError) {
+            this.log(`agent-fs nfs: rename of ${from} refused: it changed on the drive (base v${this.base.get(from)}). Read the file, then rename again`);
+            // The next read by the Mac must show the drive version, not cached bytes.
+            this.forget(from);
+            this.dropListing(fromDir);
+          }
           throw err;
         }
-        if (this.dirty.get(to) === td) this.dirty.delete(to);
+        this.base.delete(from);
+        this.base.set(dest, movedVersion);
+        // A target that is gone: the Mac knows that from now on (base 0), so its next save makes
+        // the file again. Not while unsaved bytes wait there: their upload is still a conflict.
+        if (dest !== to && head === 0 && !this.dirty.has(to)) this.base.set(to, 0);
+        // The target was replaced, so its unsaved bytes go with it. After a conflict it was not: keep them.
+        if (dest !== to) this.keep(td);
+        else if (this.dirty.get(to) === td) this.dirty.delete(to);
         // A write that landed during the upload follows the file to its new name.
         const raced = this.dirty.get(from);
-        if (raced) this.rekey(raced, to);
+        if (raced) this.rekey(raced, dest);
       }
-      const moved = this.content.get(from);
+      // Cached bytes do not follow the file: the version at the new path can hold other bytes.
       this.forget(from);
       this.forget(to);
-      if (moved) this.remember(to, moved.bytes, moved.mtimeMs);
       this.dropListing(fromDir);
       this.dropListing(toDir);
-      this.dropId(to);
-      this.moveId(from, to);
+      // The Mac put a file at `to` (after a conflict it is at `dest`), so a drive file that was
+      // set aside at either name shows again.
+      this.setAside.delete(to);
+      this.setAside.delete(dest);
+      this.standInMoved(from, dest);
+      // An old handle of the name that the file takes must not point at the new file.
+      this.dropId(dest);
+      this.moveId(from, dest);
+      // A memory-only buffer that became a real file uploads before the rename replies: the save
+      // of the app is then on the drive, and the file shows the time of the drive from the start.
+      // A time that changes after the save makes NSDocument report "changed by another
+      // application". The handles moved first, so a lookup during the upload gets the final one.
+      // A failed upload does not fail the rename: retryLater logged it, and its timer has the bytes.
+      if (uploadNow) {
+        await this.flushLocked(to).catch(() => {});
+        // A listing that was loaded during the upload holds the time of the Mac for this file.
+        this.dropListing(toDir);
+      }
       return false;
     });
     if (again) return this.renameLocked(fromDir, fromName, toDir, toName);
+  }
+
+  /**
+   * A safe-save moves the stored file `from` to the memory-only name `to`. The drive file stays:
+   * the Mac sees a stand-in at `to` and nothing at `from`, until the save puts the new file there.
+   */
+  private async setAsideLocked(from: string, to: string, mtimeMs: number): Promise<void> {
+    // The save that follows replaces a file that the Mac sees. If the Mac never read it, the
+    // version of now is the base, as for a truncate.
+    const base = this.base.get(from) ?? (await this.api.version(from));
+    let bytes = this.content.get(from)?.bytes;
+    if (!bytes) {
+      try {
+        bytes = (await this.api.read(from)).bytes;
+      } catch (err) {
+        // An agent deleted the file. If the Mac had read it, its base stays above 0, so the
+        // save ends as a conflict copy.
+        if (!(err instanceof FsError && err.status === NFS3ERR_NOENT)) throw err;
+        bytes = new Uint8Array(0);
+      }
+    }
+    // Nothing can fail from here on. A stand-in that this one replaces releases its drive file.
+    this.base.set(from, base);
+    this.standInMoved(to);
+    this.dirty.set(to, { path: to, buf: bytes.slice(), len: bytes.length, gen: 0, flushedGen: 0, mtimeMs, localOnly: true });
+    this.setAside.set(from, to);
   }
 
   private moveId(from: string, to: string): void {
@@ -667,22 +941,35 @@ export class Vfs {
     await this.withPaths([path], () => this.flushLocked(path));
   }
 
-  private async flushLocked(path: string): Promise<void> {
+  /** True when the drive had moved on and the bytes went to a conflict copy, not to `path`. */
+  private async flushLocked(path: string): Promise<boolean> {
     const d = this.dirty.get(path);
-    if (!d || d.localOnly || d.gen === d.flushedGen) return;
+    if (!d || d.localOnly || d.gen === d.flushedGen) return false;
     this.stopTimer(d);
     const gen = d.gen;
     const snapshot = d.buf.slice(0, d.len);
+    let version: number;
     try {
-      await this.api.write(path, snapshot);
-    } catch (err: any) {
-      // Keep the bytes and retry; COMMIT still reports the failure to the client.
-      this.log(`agent-fs nfs: upload of ${path} failed, retrying in ${this.retryMs / 1000}s: ${err.message}`);
-      if (this.dirty.get(path) === d) this.schedule(d, this.retryMs);
-      throw err;
+      version = await this.api.write(path, snapshot, this.base.get(path) ?? 0);
+    } catch (err) {
+      if (err instanceof ConflictError) return this.resolveConflictLocked(path, d, gen, snapshot);
+      return this.retryLater(d, `upload of ${path}`, err);
     }
+    this.finishUploadLocked(path, d, gen, snapshot, version);
+    return false;
+  }
+
+  /** Keep the bytes and retry; COMMIT still reports the failure to the client. */
+  private retryLater(d: Dirty, what: string, err: unknown): never {
+    this.log(`agent-fs nfs: ${what} failed, retrying in ${this.retryMs / 1000}s: ${(err as Error)?.message ?? err}`);
+    if (this.dirty.get(d.path) === d) this.schedule(d, this.retryMs);
+    throw err;
+  }
+
+  private finishUploadLocked(path: string, d: Dirty, gen: number, snapshot: Uint8Array, version: number): void {
+    this.base.set(path, version);
     d.flushedGen = gen;
-    this.remember(path, snapshot, d.mtimeMs);
+    this.remember(path, snapshot, d.mtimeMs, version);
     const listing = this.listings.get(parentOf(path));
     listing?.entries.set(baseName(path), {
       name: baseName(path),
@@ -693,6 +980,65 @@ export class Vfs {
     if (d.gen === gen && this.dirty.get(path) === d) {
       this.dirty.delete(path);
       if (!listing) this.dropListing(parentOf(path));
+    }
+  }
+
+  /**
+   * The upload of `path` got a 409. False when the head already holds these bytes (a retry of an
+   * upload that timed out but landed). Else the bytes go to a conflict copy, the path shows the
+   * drive version again, and the base stays: only a read by the Mac moves it. A path with no
+   * head (an agent deleted it) gets base 0, so that the next save makes the file again.
+   */
+  private async resolveConflictLocked(path: string, d: Dirty, gen: number, snapshot: Uint8Array): Promise<boolean> {
+    let head: DriveReadResult | null = null;
+    try {
+      head = await this.api.read(path);
+    } catch (err) {
+      // No head: an agent deleted or moved the file. That is a conflict too.
+      if (!(err instanceof FsError && err.status === NFS3ERR_NOENT)) return this.retryLater(d, `conflict check for ${path}`, err);
+    }
+    if (head && (head.contentHash ?? sha256(head.bytes)) === sha256(snapshot)) {
+      this.finishUploadLocked(path, d, gen, snapshot, head.version);
+      return false;
+    }
+    let copyPath: string | undefined;
+    try {
+      for (const candidate of this.conflictCopyPaths(path)) {
+        // An unsaved file of the Mac has this name: its own upload must stay create-only.
+        if (this.dirty.has(candidate)) continue;
+        try {
+          const version = await this.api.write(candidate, snapshot, 0);
+          if (!this.dirty.has(candidate)) this.base.set(candidate, version);
+          copyPath = candidate;
+          break;
+        } catch (err) {
+          // The name is taken: try the next one.
+          if (!(err instanceof ConflictError)) throw err;
+        }
+      }
+      if (!copyPath) throw new FsError(NFS3ERR_IO, `no free conflict copy name for ${path}`);
+    } catch (err) {
+      return this.retryLater(d, `conflict copy for ${path}`, err);
+    }
+    this.log(`agent-fs nfs: conflict on ${path} (base v${this.base.get(path) ?? 0}), saved Mac version to ${copyPath}`);
+    this.forget(path);
+    this.dropListing(parentOf(path));
+    if (d.gen === gen && this.dirty.get(path) === d) {
+      this.dirty.delete(path);
+      // No head: the Mac knows from now on that the file is gone (base 0).
+      if (!head) this.base.set(path, 0);
+    } else if (this.dirty.get(path) === d) {
+      this.schedule(d, this.flushIdleMs);
+    }
+    return true;
+  }
+
+  /** Candidate paths for a conflict copy of `path`: the plain name, then ` 2`, ` 3`. */
+  private *conflictCopyPaths(path: string): Generator<string> {
+    const dir = parentOf(path);
+    const stamp = formatConflictStamp(this.now());
+    for (let n = 1; n <= MAX_CONFLICT_ATTEMPTS; n++) {
+      yield this.child(dir, conflictCopyName(baseName(path), stamp, n));
     }
   }
 
