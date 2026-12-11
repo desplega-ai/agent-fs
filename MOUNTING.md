@@ -1,8 +1,27 @@
-# Mounting agent-fs as a Linux filesystem
+# Mounting agent-fs as a local filesystem
 
-`agent-fs mount /mnt/agent-fs` exposes your agent-fs drives as a Linux FUSE filesystem so agents can use plain shell verbs (`cat`, `grep`, `sed`, `rg`, `mv`, `rm`) against agent-fs content. v1 ships in 0.6.0 — Linux-only, read-write, open-to-close consistency, content-hash dedup on close.
+`agent-fs mount` exposes agent-fs as a local folder on Linux and macOS. Agents and apps use plain file tools (`cat`, `grep`, `sed`, `rg`, `mv`, `rm`) and any editor against agent-fs content. On macOS, Finder works too.
 
-## Quick start
+- **Linux (FUSE)**: mounts all drives at `<path>` through a Rust FUSE helper, with open-to-close consistency and content-hash deduplication.
+- **macOS (NFS, Preview)**: mounts one drive at `~/agent-fs` (or `<path>`) through a local NFSv3 server and built-in `mount_nfs`. See [macOS mount (Preview)](#macos-mount-preview).
+
+## macOS mount (Preview)
+
+On macOS, `agent-fs mount` runs a local NFSv3 server on `127.0.0.1` and mounts one drive with the built-in `mount_nfs`. It needs no macFUSE, kernel extension, or `sudo`. Connect the CLI to a server first: `agent-fs auth whoami` must print your user.
+
+```bash
+agent-fs mount              # mounts the active drive at ~/agent-fs
+agent-fs mount status
+agent-fs unmount            # uploads unsaved writes, then unmounts
+```
+
+`unmount` and `umount` are the same command. Run `agent-fs mount --install` to mount at each login and to add the Finder **Open in agent-fs** Quick Action. Run `agent-fs mount --uninstall` to remove both and unmount.
+
+If an agent changed a file after the Mac last read it, a save from the Mac does not replace the agent version. The mount saves your edit as a conflict copy in the same folder. The mount log is `~/.agent-fs/mount.log`. See [TEST-ON-MAC.md](./TEST-ON-MAC.md) for the setup steps, the full conflict rule and the known limits.
+
+The sections below, from "Quick start (Linux)" to "Architecture", describe the Linux FUSE mount only.
+
+## Quick start (Linux)
 
 ```bash
 # Linux: prereqs
@@ -51,10 +70,9 @@ agent-fs umount /mnt/agent-fs
 
 | Scope | Status | Track |
 |---|---|---|
-| macOS host mount | ⚠️ Preview: `agent-fs mount` uses a local NFS server + built-in `mount_nfs` (one drive, no FUSE). See [TEST-ON-MAC.md](./TEST-ON-MAC.md) | — |
 | `xattr` metadata (`user.agent-fs.*`) | ❌ Not exposed | v1.1 |
 | Real POSIX file locking | ❌ Returns `ENOSYS` | v1.1+ |
-| Conflict auto-merge / side-versioning | ❌ Detect-and-error only | v1.x feature flag |
+| Conflict auto-merge / side-versioning | ❌ Detect-and-error only. The macOS mount writes conflict copies | v1.x feature flag |
 | Drive creation via `mkdir` at mount root | ❌ Returns `EROFS` (intentional) | — |
 | Sandbox runtimes without `/dev/fuse` (gVisor, Codespaces, Modal, Fly Machines) | ❌ Fall back to CLI / MCP | v1.x CSI sidecar adapter |
 | Parallel-writer conflict surfacing (e2e test 4) | ⚠️ Race window inconsistent; the loser may not always get EIO + sidecar record. At-least-one-persisted invariant holds. | TBD |
@@ -85,6 +103,7 @@ Each FUSE op the kernel sends to the helper turns into one msgpack frame on the 
 
 ## Detailed docs
 
+- [`TEST-ON-MAC.md`](./TEST-ON-MAC.md): macOS setup steps, the conflict rule and the known limits
 - [`docs/fuse-mount.md`](./docs/fuse-mount.md) — full quickstart, architecture, feedback surfaces
 - [`docs/fuse-compat.md`](./docs/fuse-compat.md) — sandbox compatibility matrix
 - [`docs/fuse-troubleshooting.md`](./docs/fuse-troubleshooting.md) — EIO / `Operation not permitted` / `Transport endpoint not connected` playbooks

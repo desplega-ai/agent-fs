@@ -4,6 +4,8 @@
 
 > **Universal fallback**: the CLI / MCP / HTTP API paths are always available. If FUSE is blocked in your sandbox, fall back to `agent-fs write`, `agent-fs cat`, `agent-fs grep`, etc.
 
+> **macOS**: on a Mac host, `agent-fs mount` uses a local NFS server instead of FUSE. See [`MOUNTING.md`](https://github.com/desplega-ai/agent-fs/blob/main/MOUNTING.md).
+
 ## TL;DR matrix
 
 | Runtime | FUSE works? | Minimal incantation | Fallback |
