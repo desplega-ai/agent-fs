@@ -186,6 +186,7 @@ Implemented by Gemini 4 Neon. Two review rounds (Neon, Opus) found data-loss pat
 - A rename that lands a new file drops the folder listing again after its upload, and a listing load that started before a drop is not kept.
 - A write that lands while the unsaved bytes of the original upload fails the first rename of a safe-save with `NFS3ERR_IO`: a stand-in never uploads.
 - A safe-save file that an older mount left on the drive can be removed through the mount.
+- Older defect of `main` (v0.18.48), fixed here at the wish of Taras (2026-12-11): after an agent deleted a file that the Mac opened, `echo x > file` failed with "No such file or directory" for good. GETATTR on the old handle returned `NFS3ERR_NOENT`, so the macOS client kept the name in its cache. The calls that take the handle of the object itself (GETATTR, SETATTR, ACCESS, READ, WRITE, FSSTAT, FSINFO, PATHCONF, COMMIT) now return `NFS3ERR_STALE` for an object that is gone. Control on `main`: three creates in 30 s all failed. With the fix: the first access fails once with "Stale NFS file handle", the second create goes to a conflict copy (the rule above), the third makes the file.
 - The base lives only in `Vfs.base`. `Dirty` has no `base` field (item 3 of "Changes Required" asked for one): two copies of one value went out of step.
 - A download whose content hash does not match its bytes sets no base and no cache. The raw route reads the bytes and the version in two steps.
 - A rename of a file whose unsaved edit ends as a conflict copy fails with `NFS3ERR_IO`. The drive file at the source is the agent version and does not move.
@@ -207,7 +208,6 @@ Known and not fixed:
 - A stand-in that the app never removes (seen after "Save Anyway") stays in RAM and visible on the mount until the unmount.
 - The rename that ends a save waits for the upload. The mount is `soft` with `timeo=600,retrans=2`: an upload above about 60 s makes the client send the RENAME again, and the second one returns NOENT though the save landed.
 - A rename of a file with unsaved bytes to a memory-only name that is not a safe-save name returns `NFS3ERR_ACCES` (before this change it moved the buffer to memory and left the drive file visible).
-- Older defect, also on `main` (v0.18.48, checked with a control mount on 2026-12-11): after an agent deletes a file that the Mac opened, `echo x > file` from the Mac fails with "No such file or directory", still after 30 s. Guess, not checked: a call on the old handle returns `NFS3ERR_NOENT` where NFS expects `NFS3ERR_STALE`, so the client does not look the name up again. The unit test of the create path passes, because it sends LOOKUP and CREATE itself. Follow-up, outside this plan.
 - `renameLocked` has five branches in one closure. An extraction of the stored-to-stored branch is a follow-up.
 - If an app stops after the first rename of a safe-save and never removes or renames the stand-in, the file stays hidden on the Mac until the unmount. The drive holds it.
 

@@ -140,7 +140,7 @@ bun remove -g @desplega.ai/agent-fs # optional: remove the CLI
 - A second gap: the mount knows only the reads of the mount process that runs now. After a remount, or for a file that the Mac never opened, a save replaces the current drive version.
 - After "Save Anyway" in a document app, a `<name>.sb-...` file can stay visible in the folder until the unmount. It is in memory only, not on the drive.
 - If a document app stops in the middle of a save, the file can stay hidden on the Mac until the unmount. The drive still holds it.
-- After an agent deletes a file that the Mac opened, the Mac cannot create a file with that name again ("No such file or directory"). A remount clears it.
+- After an agent deletes a file that the Mac opened, the next access to that name from the Mac fails once with "Stale NFS file handle". Run the command again.
 - Deleting a file (`rm`, Finder) makes no version check: it also deletes a file that an agent changed. The version history on the drive keeps it.
 - Renaming or moving a file that an agent changed since the Mac last read it fails with an I/O error. Open the file (or `cat` it), then rename again. The reason is in `~/.agent-fs/mount.log`.
 - Renaming a folder that already exists on the drive fails. Renaming files works, and so does renaming a new empty folder.

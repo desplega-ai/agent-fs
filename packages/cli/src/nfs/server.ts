@@ -7,8 +7,11 @@
 
 import { createServer, type Server, type Socket } from "node:net";
 import { XdrReader, XdrWriter } from "./xdr.js";
-import { FsError, NFS3ERR_IO, NFS3ERR_NOTSUPP, type Attr, type Vfs } from "./vfs.js";
+import { FsError, NFS3ERR_IO, NFS3ERR_NOENT, NFS3ERR_NOTSUPP, NFS3ERR_STALE, type Attr, type Vfs } from "./vfs.js";
 
+// NFS calls that take the handle of the object itself, not "folder + name":
+// GETATTR, SETATTR, ACCESS, READ, WRITE, FSSTAT, FSINFO, PATHCONF, COMMIT.
+const OBJECT_HANDLE_PROCS = new Set([1, 2, 4, 6, 7, 18, 19, 20, 21]);
 const RPC_CALL = 0;
 const RPC_REPLY = 1;
 const MSG_ACCEPTED = 0;
@@ -154,7 +157,11 @@ export class NfsServer {
       if (!known) return w.u32(PROC_UNAVAIL).bytes();
     } catch (err) {
       if (err instanceof RangeError) return w.u32(GARBAGE_ARGS).bytes();
-      const status = err instanceof FsError ? err.status : NFS3ERR_IO;
+      let status = err instanceof FsError ? err.status : NFS3ERR_IO;
+      // An object that is gone makes its own handle stale (RFC 1813 has no NOENT for these calls).
+      // With NOENT the macOS client keeps the name in its cache, and each later create of that
+      // name fails with "No such file or directory". With STALE it looks the name up again.
+      if (prog === PROG_NFS && status === NFS3ERR_NOENT && OBJECT_HANDLE_PROCS.has(proc)) status = NFS3ERR_STALE;
       if (!(err instanceof FsError)) this.log(`agent-fs nfs: proc ${proc} failed: ${(err as Error)?.message ?? err}`);
       const fail = new XdrWriter().u32(status);
       for (let i = 0; i < (FAIL_WORDS[proc] ?? 0); i++) fail.u32(0);

@@ -1878,6 +1878,23 @@ describe("the base after an agent delete", () => {
     expect(vfs.pending()).toEqual([]);
   });
 
+  test("the handle of a file that an agent deleted is stale, so that the client looks the name up again", async () => {
+    const { drive, client } = setup({ "/a.md": "v1" });
+    const root = await client.mnt();
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    expect(await client.readAll(fh)).toBe("v1");
+    drive.agentDelete("/a.md");
+
+    // With NOENT here the macOS client kept the name, and "echo x > a.md" failed for good.
+    const getattr = await client.rpc(PROG_NFS, 1, (w) => w.opaque(fh));
+    expect(getattr.u32()).toBe(70);
+    const access = await client.rpc(PROG_NFS, 4, (w) => w.opaque(fh).u32(0x3f));
+    expect(access.u32()).toBe(70);
+    await expect(client.readAll(fh)).rejects.toThrow(/70/);
+    // The name itself is plainly not there.
+    expect((await client.lookup(root, "a.md")).status).toBe(2);
+  });
+
   test("a create after an agent delete goes to a conflict copy once, and the next create makes the file", async () => {
     let sec = 22;
     const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: () => new Date(2026, 11, 10, 14, 30, sec) });
