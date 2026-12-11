@@ -789,8 +789,9 @@ describe("conflict-safe writes", () => {
     expect(drive.text("/a.md")).toBe("agent edit");
     expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac edit");
     expect(logs.some((l) => l.includes("/a.md") && l.includes("a (conflict 2026-12-10 143022).md"))).toBe(true);
-    // Buffer, cache and listing were dropped so the path now shows the drive version.
-    expect(await client.readAll(fh)).toBe("agent edit");
+    // The name shows the drive version. The open handle followed its bytes to the copy.
+    expect(await client.readAll((await client.lookup(root, "a.md")).fh!)).toBe("agent edit");
+    expect(await client.readAll(fh)).toBe("mac edit");
     expect((await client.readdirNames(root)).sort()).toEqual([
       ".metadata_never_index",
       "a (conflict 2026-12-10 143022).md",
@@ -815,31 +816,29 @@ describe("conflict-safe writes", () => {
     expect(vfs.pending()).toEqual([]);
   });
 
-  test("second save after a conflict with no read between creates a second conflict copy", async () => {
+  test("second save by name after a conflict, with no read between, creates a second conflict copy", async () => {
     let sec = 22;
     const clock = () => new Date(2026, 11, 10, 14, 30, sec);
     const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: clock });
     const root = await client.mnt();
-    const fh = (await client.lookup(root, "a.md")).fh!;
-    expect(await client.readAll(fh)).toBe("v1");
-
+    expect(await client.readAll((await client.lookup(root, "a.md")).fh!)).toBe("v1");
     drive.agentWrite("/a.md", "agent edit");
+    // A shell opens the file by name for each save: "echo ... > a.md".
+    const saveByName = async (text: string) => {
+      const fh = (await client.lookup(root, "a.md")).fh!;
+      expect(await client.setattrSize(fh, 0)).toBe(0);
+      await client.write(fh, 0, text);
+      expect(await client.commit(fh)).toBe(0);
+    };
 
-    // First save (truncate + write + COMMIT) -> conflict copy 1.
-    expect(await client.setattrSize(fh, 0)).toBe(0);
-    await client.write(fh, 0, "mac 1");
-    expect(await client.commit(fh)).toBe(0);
-
-    // Second save with no read in between -> base stays 1 -> conflict copy 2.
+    await saveByName("mac 1");
     sec = 25;
-    expect(await client.setattrSize(fh, 0)).toBe(0);
-    await client.write(fh, 0, "mac 2");
-    expect(await client.commit(fh)).toBe(0);
+    await saveByName("mac 2"); // base stays 1 -> conflict copy 2
 
-    // Third save without truncate (direct write) and still no read -> base stays 1 -> conflict copy 3.
-    // The v1 bytes left the cache at the first conflict, so this buffer starts from the head bytes:
-    // a write shorter than the head would leave the tail of the head in the copy.
+    // A write with no truncate and still no read: the v1 bytes left the cache at the first
+    // conflict, so the buffer starts from the head bytes (decided: a hybrid copy, not an error).
     sec = 28;
+    const fh = (await client.lookup(root, "a.md")).fh!;
     await client.write(fh, 0, "mac 3 longer");
     expect(await client.commit(fh)).toBe(0);
 
@@ -847,6 +846,43 @@ describe("conflict-safe writes", () => {
     expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac 1");
     expect(drive.text("/a (conflict 2026-12-10 143025).md")).toBe("mac 2");
     expect(drive.text("/a (conflict 2026-12-10 143028).md")).toBe("mac 3 longer");
+  });
+
+  test("the open handle follows its conflict copy: FILE_SYNC chunks after a conflict land in one copy", async () => {
+    const { drive, client } = setup({ "/a.md": "aaaa" }, 60_000, { now: fixedDate });
+    const root = await client.mnt();
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    expect(await client.readAll(fh)).toBe("aaaa");
+    drive.agentWrite("/a.md", "bbbb");
+
+    expect(await client.setattrSize(fh, 0)).toBe(0);
+    const first = await client.rpc(PROG_NFS, 7, (w) => w.opaque(fh).u64(0).u32(2).u32(2).opaque(enc("12")));
+    expect(first.u32()).toBe(0);
+    const second = await client.rpc(PROG_NFS, 7, (w) => w.opaque(fh).u64(2).u32(2).u32(2).opaque(enc("34")));
+    expect(second.u32()).toBe(0);
+
+    expect(drive.text("/a.md")).toBe("bbbb");
+    expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("1234");
+    expect([...drive.files.keys()].sort()).toEqual(["/a (conflict 2026-12-10 143022).md", "/a.md"]);
+  });
+
+  test("a handle of a deleted file at the conflict copy name does not write into the new copy", async () => {
+    const COPY = "a (conflict 2026-12-10 143022).md";
+    const { drive, client } = setup({ "/a.md": "v1", [`/${COPY}`]: "old copy" }, 60_000, { now: fixedDate });
+    const root = await client.mnt();
+    const old = (await client.lookup(root, COPY)).fh!;
+    expect(await client.readAll(old)).toBe("old copy");
+    drive.agentDelete(`/${COPY}`);
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    expect(await client.readAll(fh)).toBe("v1");
+    drive.agentWrite("/a.md", "agent edit");
+    expect(await client.setattrSize(fh, 0)).toBe(0);
+    await client.write(fh, 0, "mac edit");
+    expect(await client.commit(fh)).toBe(0);
+    expect(drive.text(`/${COPY}`)).toBe("mac edit");
+
+    expect((await client.stableWrite(old, "stale", 2)).status).toBe(70);
+    expect(drive.text(`/${COPY}`)).toBe("mac edit");
   });
 
   test("new file uploads create-only and conflicts if a file appeared on the drive meanwhile", async () => {
@@ -1205,6 +1241,18 @@ describe("conflict-safe writes", () => {
     expect(drive.text("/to.md")).toBe("agent v2");
   });
 
+  test("a rename onto a name that the Mac looked up as absent gives a conflict copy when an agent made it later", async () => {
+    const { drive, client, vfs } = setup({ "/tmp.md": "mac" }, 60_000, { now: fixedDate, listTtlMs: 60_000 });
+    const root = await client.mnt();
+    expect((await client.lookup(root, "report.md")).status).toBe(2);
+    drive.agentWrite("/report.md", "agent report");
+    (vfs as any).listings.get("/").at = 0; // the listing got old: the next one shows report.md
+
+    expect(await client.rename(root, "tmp.md", root, "report.md")).toBe(0);
+    expect(drive.text("/report.md")).toBe("agent report");
+    expect(drive.text("/report (conflict 2026-12-10 143022).md")).toBe("mac");
+  });
+
   test("a rename of a stored file that the Mac never read moves it with no check", async () => {
     const { drive, client } = setup({ "/from.md": "v1" });
     const root = await client.mnt();
@@ -1225,30 +1273,33 @@ describe("conflict-safe writes", () => {
     };
   }
 
-  test("a download whose bytes do not match its version sets no base", async () => {
+  test("a download whose bytes do not match its version is read again", async () => {
     const { drive, client } = setup({ "/a.md": "v1" }, 60_000, { now: () => new Date(2026, 11, 10, 14, 30, 22) });
     const root = await client.mnt();
     const fh = (await client.lookup(root, "a.md")).fh!;
-    expect(await client.readAll(fh)).toBe("v1"); // base 1
-    drive.agentWrite("/a.md", "v2 bytes"); // the cached v1 is out of date now
-    tearNextRead(drive, "v3 bytes");
-    expect(await client.readAll(fh)).toBe("v2 bytes"); // torn: these bytes came as version 3
+    tearNextRead(drive, "v2 bytes");
+    const reads = () => drive.calls.filter((c) => c === "read /a.md").length;
 
-    // The base is still 1: a save with no further read is a conflict, and v3 stays.
+    // The Mac sees the bytes of the version that the mount records: v2.
+    expect(await client.readAll(fh)).toBe("v2 bytes");
+    expect(reads()).toBe(2);
+    // So base 2 is right: a save with no agent action is a plain save.
     expect(await client.setattrSize(fh, 0)).toBe(0);
     await client.write(fh, 0, "mac");
     expect(await client.commit(fh)).toBe(0);
-    expect(drive.text("/a.md")).toBe("v3 bytes");
-    expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac");
+    expect(drive.text("/a.md")).toBe("mac");
+    expect(drive.writes.at(-1)).toEqual({ path: "/a.md", base: 2, version: 3 });
   });
 
-  test("a download whose bytes do not match its version sets no cache", async () => {
-    const { drive, client } = setup({ "/a.md": "old bytes" }, 60_000, { listTtlMs: 60_000 });
+  test("a download that stays torn fails the READ and records nothing", async () => {
+    const { drive, client } = setup({ "/a.md": "v1" });
     const root = await client.mnt();
     const fh = (await client.lookup(root, "a.md")).fh!;
-    tearNextRead(drive, "new bytes"); // same size, and the listing is old: only the hash shows it
-    expect(await client.readAll(fh)).toBe("old bytes");
-    expect(await client.readAll(fh)).toBe("new bytes");
+    const realRead = drive.read.bind(drive);
+    drive.read = async (p) => ({ ...(await realRead(p)), contentHash: "0".repeat(64) });
+    await expect(client.readAll(fh)).rejects.toThrow(/5/);
+    drive.read = realRead;
+    expect(await client.readAll(fh)).toBe("v1");
   });
 
   test("a download that ends after a save does not move the base back", async () => {
@@ -1873,9 +1924,10 @@ describe("the base after an agent delete", () => {
     await second;
     expect(await client.commit(fh)).toBe(0);
 
+    // The handle and the write that landed during the copy upload follow the copy.
     expect(drive.files.has("/a.md")).toBe(false);
-    expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("chunk1");
-    expect(drive.text("/a (conflict 2026-12-10 143022) 2.md")).toBe("chunk1+chunk2");
+    expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("chunk1+chunk2");
+    expect([...drive.files.keys()]).toEqual(["/a (conflict 2026-12-10 143022).md"]);
     expect(vfs.pending()).toEqual([]);
   });
 
@@ -2110,7 +2162,7 @@ describe("what the Mac itself removed leaves no base", () => {
     expect((await client.create(sub, "b.md")).status).toBe(70);
   });
 
-  test("a write or a truncate through the handle of a file that an agent deleted is stale once no conflict copy is due", async () => {
+  test("after an agent delete, the handle writes into its conflict copy, and a write with no truncate to an unread file is stale", async () => {
     const { drive, client } = setup({ "/a.md": "v1", "/b.md": "v1" }, 60_000, { now: fixedDate });
     const root = await client.mnt();
     // a.md: the Mac read it, so the first truncate ends as a conflict copy. The second one is stale.
@@ -2121,7 +2173,12 @@ describe("what the Mac itself removed leaves no base", () => {
     await client.write(a, 0, "mac");
     expect(await client.commit(a)).toBe(0);
     expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac");
-    expect(await client.setattrSize(a, 0)).toBe(70);
+    // The handle now is the copy: a second save through it updates the copy, and a.md stays gone.
+    expect(await client.setattrSize(a, 0)).toBe(0);
+    await client.write(a, 0, "mac 2");
+    expect(await client.commit(a)).toBe(0);
+    expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac 2");
+    expect(drive.files.has("/a.md")).toBe(false);
     // b.md: the Mac never read it. A write with no truncate finds no file.
     const b = (await client.lookup(root, "b.md")).fh!;
     drive.agentDelete("/b.md");

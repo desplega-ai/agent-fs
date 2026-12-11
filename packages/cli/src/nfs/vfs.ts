@@ -203,6 +203,11 @@ export class Vfs {
   // The drive file does not move. The Mac does not see it under its own name, and its base stays,
   // so the file that the save puts there uploads against that base.
   private setAside = new Map<string, string>();
+  // Names that the Mac looked up and found absent, and has not seen since. A rename onto such a
+  // name must find it still absent, also when the listing got old and now shows an agent file.
+  private seenAbsent = new Set<string>();
+  // Folder -> last time this mount changed it (see dropListing).
+  private dirTimes = new Map<string, number>();
   // Per-path queue: uploads, buffer loads, remove and rename of a path run one at a time.
   private locks = new Map<string, Promise<void>>();
   private virtualDirs = new Set<string>();
@@ -298,14 +303,22 @@ export class Vfs {
   private dropListing(dir: string): void {
     this.listings.delete(dir);
     this.listingLoads.delete(dir);
+    // The folder time moves too: the macOS client keeps name -> handle while the folder time stays.
+    // A name that now has a new handle (after a conflict, a rename, a remove) needs a new lookup.
+    this.dirTimes.set(dir, Date.now());
+  }
+
+  /** The time of a folder: the drive stores none, so the mount time, or the last change seen here. */
+  private dirTime(path: string, stored = 0): number {
+    return Math.max(stored || this.startedMs, this.dirTimes.get(path) ?? 0);
   }
 
   async attr(path: string): Promise<Attr> {
     // The drive stores no time for a folder. Use the mount time: 0 shows in Finder as 1 Jan 1970.
-    if (path === "/") return { id: ROOT_ID, type: "directory", size: 0, mtimeMs: this.startedMs };
+    if (path === "/") return { id: ROOT_ID, type: "directory", size: 0, mtimeMs: this.dirTime(path) };
     const d = this.dirty.get(path);
     if (d) return { id: this.idFor(path), type: "file", size: d.len, mtimeMs: d.mtimeMs };
-    if (this.virtualDirs.has(path)) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.startedMs };
+    if (this.virtualDirs.has(path)) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.dirTime(path) };
     if (this.setAside.has(path)) throw new FsError(NFS3ERR_NOENT);
     const e = (await this.listing(parentOf(path))).entries.get(baseName(path));
     if (!e) {
@@ -313,10 +326,10 @@ export class Vfs {
       // in memory (unsaved bytes, the temp names of a save), it is a folder: that save must end.
       const inside = `${path}/`;
       const held = [...this.dirty.keys(), ...this.virtualDirs].some((p) => p.startsWith(inside));
-      if (held) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.startedMs };
+      if (held) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.dirTime(path) };
       throw new FsError(NFS3ERR_NOENT);
     }
-    const mtimeMs = e.type === "directory" && !e.mtimeMs ? this.startedMs : e.mtimeMs;
+    const mtimeMs = e.type === "directory" ? this.dirTime(path, e.mtimeMs) : e.mtimeMs;
     return { id: this.idFor(path), type: e.type, size: e.size, mtimeMs };
   }
 
@@ -339,7 +352,14 @@ export class Vfs {
   async lookup(dir: string, name: string): Promise<{ path: string; attr: Attr }> {
     await this.requireDir(dir);
     const path = this.child(dir, name);
-    return { path, attr: await this.attr(path) };
+    try {
+      const attr = await this.attr(path);
+      this.seenAbsent.delete(path);
+      return { path, attr };
+    } catch (err) {
+      if (err instanceof FsError && err.status === NFS3ERR_NOENT && !isLocalOnly(path)) this.seenAbsent.add(path);
+      throw err;
+    }
   }
 
   async readdir(dir: string): Promise<Array<{ name: string; attr: Attr }>> {
@@ -371,17 +391,13 @@ export class Vfs {
     const key = `${path}\0${attr.size}\0${attr.mtimeMs}`;
     let load = this.fetches.get(key);
     if (!load) {
-      load = this.api
-        .read(path)
+      load = this.readIntact(path)
         .then((res) => {
           // A download sets the base and the cache only if nothing happened to the path meanwhile:
           // a remove, a rename or a conflict unregisters it (forget), a buffer is from an older view,
           // and a download of a version older than the base (a save landed meanwhile) must not move it back.
           const current = this.fetches.get(key) === load;
-          // The server reads the bytes and the version in two steps: a write between them gives
-          // old bytes under the new version. The hash is of that version, so it shows the mismatch.
-          const intact = res.contentHash === null || res.contentHash === sha256(res.bytes);
-          if (current && intact && !this.dirty.has(path) && res.version >= (this.base.get(path) ?? 0)) {
+          if (current && !this.dirty.has(path) && res.version >= (this.base.get(path) ?? 0)) {
             this.base.set(path, res.version);
             this.remember(path, res.bytes, attr.mtimeMs, res.version);
           }
@@ -393,6 +409,19 @@ export class Vfs {
       this.fetches.set(key, load);
     }
     return load;
+  }
+
+  /**
+   * The server reads the bytes and the version in two steps: a write between them gives old bytes
+   * under the new version. The hash is of that version, so it shows the mismatch. Such a reply is
+   * read again: the Mac must not see bytes of one version while the mount records another.
+   */
+  private async readIntact(path: string): Promise<DriveReadResult> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await this.api.read(path);
+      if (res.contentHash === null || res.contentHash === sha256(res.bytes)) return res;
+    }
+    throw new FsError(NFS3ERR_IO, `${path} changed during each read`);
   }
 
   private remember(path: string, bytes: Uint8Array, mtimeMs: number, version: number): void {
@@ -816,7 +845,7 @@ export class Vfs {
       // The version of `to` that this rename may replace. Versions are per path, so the base does
       // not travel with the file. A target that the Mac never read and sees as absent must still
       // be absent (0). One that it sees but never read has no base: the rename replaces it unchecked.
-      const targetBase = this.base.get(to) ?? (target ? undefined : 0);
+      const targetBase = this.base.get(to) ?? (target && !this.seenAbsent.has(to) ? undefined : 0);
       let dest = to;
       let uploadNow = false;
       if (d && d.gen === 0 && this.setAside.get(to) === from) {
@@ -1042,7 +1071,7 @@ export class Vfs {
           const version = await this.api.write(candidate, snapshot, 0);
           // The upload was create-only, so cached bytes of this name are of a file that is gone.
           this.forget(candidate);
-          if (!this.dirty.has(candidate)) this.base.set(candidate, version);
+          this.base.set(candidate, version);
           copyPath = candidate;
           break;
         } catch (err) {
@@ -1057,13 +1086,19 @@ export class Vfs {
     this.log(`agent-fs nfs: conflict on ${path} (base v${this.base.get(path) ?? 0}), saved Mac version to ${copyPath}`);
     this.forget(path);
     this.dropListing(parentOf(path));
-    if (d.gen === gen && this.dirty.get(path) === d) {
-      this.dirty.delete(path);
-      // No head: the Mac knows from now on that the file is gone (base 0).
-      if (!head) this.base.set(path, 0);
-    } else if (this.dirty.get(path) === d) {
-      this.schedule(d, this.flushIdleMs);
+    // The open handle of the Mac follows its bytes to the copy: an app that writes on (more chunks,
+    // a later save through the same handle) writes into its copy, not into the agent file. The
+    // name shows the drive version, with a new handle. An old handle of the copy name is of a file
+    // that is gone, so it goes.
+    d.flushedGen = gen;
+    if (this.dirty.get(path) === d) {
+      if (d.gen === gen) this.dirty.delete(path);
+      else this.rekey(d, copyPath);
     }
+    this.dropId(copyPath);
+    this.moveId(path, copyPath);
+    // No head: the Mac knows from now on that the file is gone (base 0).
+    if (!head && !this.dirty.has(path)) this.base.set(path, 0);
     return true;
   }
 

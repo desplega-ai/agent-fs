@@ -5528,7 +5528,10 @@ async function nfsServeOnlySuite() {
         `Expected a conflict copy in ${JSON.stringify(entries.map((e) => e.name))}`
       );
       assert(run(`--drive ${nfsDriveId} cat --raw "/${copy!.name}"`), "mac edit");
-      assert(await rpc!.readAll(fh), "agent edit");
+      // The name shows the drive version, and the open handle followed its bytes to the copy.
+      const byName = (await rpc!.lookup(root, "note.md")).fh!;
+      assert(await rpc!.readAll(byName), "agent edit");
+      assert(await rpc!.readAll(fh), "mac edit");
     });
 
     await test("[nfs] a read through RPC sets the base, so a save of an agent file is no conflict", async () => {
