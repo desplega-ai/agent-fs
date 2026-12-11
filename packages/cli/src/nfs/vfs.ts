@@ -1063,15 +1063,15 @@ export class Vfs {
       return false;
     }
     let copyPath: string | undefined;
+    let copyVersion = 0;
     try {
       for (const candidate of this.conflictCopyPaths(path)) {
         // An unsaved file of the Mac has this name: its own upload must stay create-only.
         if (this.dirty.has(candidate)) continue;
         try {
-          const version = await this.api.write(candidate, snapshot, 0);
+          copyVersion = await this.api.write(candidate, snapshot, 0);
           // The upload was create-only, so cached bytes of this name are of a file that is gone.
           this.forget(candidate);
-          this.base.set(candidate, version);
           copyPath = candidate;
           break;
         } catch (err) {
@@ -1091,6 +1091,14 @@ export class Vfs {
     // name shows the drive version, with a new handle. An old handle of the copy name is of a file
     // that is gone, so it goes.
     d.flushedGen = gen;
+    if (this.dirty.has(copyPath)) {
+      // The Mac made a file of that name while the copy uploaded. That file keeps the name and its
+      // handle: its create-only upload then ends as a conflict copy of its own. This handle stays.
+      if (this.dirty.get(path) === d && d.gen === gen) this.dirty.delete(path);
+      else if (this.dirty.get(path) === d) this.schedule(d, this.flushIdleMs);
+      return true;
+    }
+    this.base.set(copyPath, copyVersion);
     if (this.dirty.get(path) === d) {
       if (d.gen === gen) this.dirty.delete(path);
       else this.rekey(d, copyPath);

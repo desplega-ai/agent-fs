@@ -235,6 +235,19 @@ export class NfsServer {
     w.u32(0).u32(0);
   }
 
+  /**
+   * Upload the bytes of this handle. A conflict can move the handle to its conflict copy while a
+   * flush waits, and its bytes with it: flush where the handle is now, until it stays.
+   */
+  private async flushHandle(fh: Uint8Array): Promise<void> {
+    for (let path = this.vfs.pathOf(fh); ; ) {
+      await this.vfs.flush(path);
+      const now = this.vfs.pathOf(fh);
+      if (now === path) return;
+      path = now;
+    }
+  }
+
   private async maybeAttr(path: string): Promise<Attr | null> {
     return this.vfs.attr(path).catch(() => null);
   }
@@ -309,7 +322,8 @@ export class NfsServer {
       }
 
       case 7: { // WRITE: buffered in RAM and durable after COMMIT, unless the client asks for a synchronous write.
-        const path = vfs.pathOf(r.opaque(64));
+        const fh = r.opaque(64);
+        const path = vfs.pathOf(fh);
         const offset = Number(r.u64());
         r.u32(); // count (the opaque carries its own length)
         const stable = r.u32();
@@ -318,10 +332,9 @@ export class NfsServer {
         // DATA_SYNC / FILE_SYNC (RFC 1813 3.3.7): reply only once the drive holds the
         // bytes. The upload sends the whole file, so FILE_SYNC covers both.
         if (stable !== UNSTABLE) {
-          await vfs.flush(path);
-          // After a conflict the path shows the drive version, and an agent can have deleted it:
-          // then the reply carries no attributes.
-          a = await this.maybeAttr(path);
+          await this.flushHandle(fh);
+          // After a conflict the handle is the conflict copy: the reply carries its attributes.
+          a = await this.maybeAttr(vfs.pathOf(fh));
         }
         w.u32(0).u32(0);
         this.postOp(w, a);
@@ -437,8 +450,7 @@ export class NfsServer {
       }
 
       case 21: { // COMMIT: upload the RAM buffer now.
-        const path = vfs.pathOf(r.opaque(64));
-        await vfs.flush(path);
+        await this.flushHandle(r.opaque(64));
         w.u32(0);
         this.noWcc(w);
         w.fixed(this.writeVerf);
