@@ -12,7 +12,7 @@ import { detectMimeType } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
-import { indexBytesForSearch, indexTextForSearch } from "./search-index.js";
+import { indexBytesForSearch, indexContentForSearch } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
 import { withPathLock } from "./path-lock.js";
@@ -130,7 +130,7 @@ async function writeInternal(
       });
 
       if (params.indexableText !== undefined) {
-        await indexTextForSearch(ctx, path, params.indexableText);
+        await indexContentForSearch(ctx, path, params.indexableText, contentType);
       } else {
         await indexBytesForSearch(ctx, path, bytes, contentType);
       }

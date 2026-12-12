@@ -8,7 +8,7 @@ import {
 } from "./versioning.js";
 import { NotFoundError, EditConflictError } from "../errors.js";
 import { detectMimeType } from "./mime.js";
-import { indexTextForSearch } from "./search-index.js";
+import { indexContentForSearch } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -93,7 +93,7 @@ export async function edit(
         contentHash,
       });
 
-      await indexTextForSearch(ctx, path, newContent);
+      await indexContentForSearch(ctx, path, newContent, contentType);
 
       return { version, path, changes: 1 };
     });
