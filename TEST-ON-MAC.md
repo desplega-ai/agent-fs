@@ -1,6 +1,6 @@
 # Testing the macOS mount
 
-The branch `feat/macos-nfs-mount` mounts one agent-fs drive as a normal folder (`~/agent-fs`) on a Mac.
+`agent-fs mount` mounts one agent-fs drive as a normal folder (`~/agent-fs`) on a Mac.
 The CLI runs a small NFS server on `127.0.0.1` and mounts it with the `mount_nfs` that ships with macOS.
 There is no kext, no macFUSE, and no app signing.
 File contents never touch local disk: reads and unsaved writes live in the CLI's memory.
@@ -9,25 +9,21 @@ Copy-paste each block into Terminal, top to bottom. About 10 minutes.
 
 ## 0. Prerequisites
 
-- A Mac with git (`xcode-select --install` if `git` is missing).
+- A Mac with [Bun](https://bun.sh) 1.4.0 or newer. To install it, run `curl -fsSL https://bun.sh/install | bash`, then open a new terminal tab.
 - An agent-fs server and an API key for it (the one you use with the web app).
 
-## 1. Install the branch build
+## 1. Install the CLI
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/desplega-ai/agent-fs/feat/macos-nfs-mount/scripts/install.sh \
-  | AGENT_FS_BRANCH=feat/macos-nfs-mount AGENT_FS_NO_MOUNT=1 sh
+bun install -g @desplega.ai/agent-fs
 ```
 
-This installs bun if missing, clones the branch to `~/.agent-fs-src`, builds it, and puts an `agent-fs` wrapper in `~/.bun/bin`.
-Open a new terminal tab, then check:
+Check that the binary is on your `PATH`:
 
 ```bash
-which agent-fs        # ~/.bun/bin/agent-fs
+which agent-fs
 agent-fs --version
 ```
-
-Already have `@desplega.ai/agent-fs` installed globally? The wrapper replaces it. Go back after testing with `bun add -g @desplega.ai/agent-fs@latest`.
 
 ## 2. Connect the CLI to your server
 
@@ -124,8 +120,8 @@ sleep 3; agent-fs mount status
 ## 9. Clean up
 
 ```bash
-agent-fs mount --uninstall     # removes the LaunchAgent and Quick Action, unmounts
-rm -rf ~/.agent-fs-src ~/.bun/bin/agent-fs
+agent-fs mount --uninstall          # removes the LaunchAgent and Quick Action, unmounts
+bun remove -g @desplega.ai/agent-fs # optional: remove the CLI
 ```
 
 ## When something breaks
@@ -138,9 +134,19 @@ rm -rf ~/.agent-fs-src ~/.bun/bin/agent-fs
 
 - A file is downloaded whole, once, and held in memory, because the server has no range reads yet. The read cache is 256 MB; a larger file stays in memory until another file is downloaded or saved. Large files (multi-GB video) are slow and use that much RAM.
 - Unsaved writes are held in RAM. If the CLI is killed with `kill -9` before an upload, those bytes are lost. A clean `agent-fs unmount` uploads first.
-- Last writer wins: a save from the Mac overwrites a concurrent agent edit (the server keeps both versions in history).
+- The mount remembers, for each file, the version that the Mac last read or wrote. If an agent changed the file after that, a save from the Mac does not replace the agent version. The mount saves your edit as a conflict copy in the same folder: `<name> (conflict YYYY-MM-DD HHMMSS)<ext>`, where `<name>` is the file name without its extension and the time is local. If that name exists, the mount adds ` 2`, then ` 3`, before the extension. The mount writes one line per conflict copy to `~/.agent-fs/mount.log`.
+- An app that keeps the file open goes on writing into its conflict copy: more chunks and later saves through the same open file update the copy, not the agent file.
+- A file that an agent deleted follows the same rule. The next save or create of that name from the Mac goes to a conflict copy, and the file stays deleted. The one after that makes a new file.
+- A rename onto a file that an agent changed or deleted since the Mac last read it does not replace that file. The renamed file gets a conflict copy name. The same holds for a file that an agent created at a name that the Mac saw as free.
+- One gap of the conflict rule: NFSv3 does not tell the server which app reads a file. When any app, such as Quick Look, reads a file after an agent edit, the mount treats that version as seen. A later save from an editor that still shows the older text then replaces the agent edit, with no conflict copy.
+- A second gap: the mount knows only the reads of the mount process that runs now. After a remount, or for a file that the Mac never opened, a save replaces the current drive version.
+- After "Save Anyway" in a document app, a `<name>.sb-...` file can stay visible in the folder until the unmount. It is in memory only, not on the drive.
+- If a document app stops in the middle of a save, the file can stay hidden on the Mac until the unmount. The drive still holds it.
+- After an agent deletes a file that the Mac opened, the next access from the Mac fails once with "Stale NFS file handle". After that the name works again, under the rule for a deleted file above.
+- Deleting a file (`rm`, Finder) makes no version check: it also deletes a file that an agent changed. The version history on the drive keeps it.
+- Renaming or moving a file that an agent changed since the Mac last read it fails with an I/O error. Open the file (or `cat` it), then rename again. The reason is in `~/.agent-fs/mount.log`.
 - Renaming a folder that already exists on the drive fails. Renaming files works, and so does renaming a new empty folder.
-- An empty folder created in Finder exists only until the mount stops. It becomes real once a file is saved in it.
+- An empty folder created in Finder exists only until the mount stops. It becomes real once a file is saved in it. A folder on the drive goes away about 2 s after its last file is removed.
 - Finder's `.DS_Store` and `._*` files stay in memory and are never uploaded.
 - Trash is disabled on the mount, so Finder offers "Delete Immediately", and the delete goes straight to the drive.
 - One drive per mount. Symlinks and hard links are not supported.

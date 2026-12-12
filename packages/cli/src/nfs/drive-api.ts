@@ -2,6 +2,7 @@
 
 import type { ApiClient } from "../api-client.js";
 import {
+  ConflictError,
   FsError,
   NFS3ERR_ACCES,
   NFS3ERR_IO,
@@ -11,8 +12,14 @@ import {
 } from "./vfs.js";
 
 export function toFsError(err: unknown): FsError {
-  const msg = (err as Error)?.message ?? String(err);
-  if (/not found|does not exist/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
+  if (err instanceof FsError) return err;
+  const e = err as { code?: string; message?: string } | null | undefined;
+  const msg = e?.message ?? String(err);
+  // Before the regexes: the message of a version conflict can match one of them.
+  if (e?.code === "EDIT_CONFLICT") return new ConflictError(msg);
+  // Only "this file is gone" is NOENT: it reads as version 0 and makes a handle stale. A drive,
+  // an org or a route that is not found, or a proxy page, must not look like a missing file.
+  if (/^file (or folder )?not found/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
   if (/permission|forbidden|not allowed|unauthori[sz]ed|read-only|viewer/i.test(msg)) {
     return new FsError(NFS3ERR_ACCES, msg);
   }
@@ -46,12 +53,35 @@ export function agentFsDriveApi(client: ApiClient, orgId: string, driveId: strin
         throw fsErr;
       }
     },
-    read: (path) => wrap(async () => (await client.getRaw(orgId, driveId, path)).bytes),
-    write: (path, bytes) =>
+    read: (path) =>
       wrap(async () => {
-        await client.putRaw(orgId, driveId, path, bytes, { message: "Saved from agent-fs mount" });
+        const res = await client.getRaw(orgId, driveId, path);
+        return {
+          bytes: res.bytes,
+          version: res.version ?? 0,
+          contentHash: res.contentHash,
+        };
+      }),
+    write: (path, bytes, baseVersion) =>
+      wrap(async () => {
+        const res = await client.putRaw(orgId, driveId, path, bytes, {
+          ifMatch: baseVersion,
+          message: "Saved from agent-fs mount",
+        });
+        return res.version;
       }),
     remove: (path) => wrap(() => client.callOp(orgId, "rm", { driveId, path })),
-    move: (from, to) => wrap(() => client.callOp(orgId, "mv", { driveId, from, to })),
+    move: (from, to, expectedVersion) =>
+      wrap(async () => (await client.callOp(orgId, "mv", { driveId, from, to, expectedVersion })).version),
+    async version(path) {
+      try {
+        const res = await client.callOp(orgId, "stat", { driveId, path });
+        return typeof res.currentVersion === "number" ? res.currentVersion : 0;
+      } catch (err) {
+        const fsErr = toFsError(err);
+        if (fsErr.status === NFS3ERR_NOENT) return 0;
+        throw fsErr;
+      }
+    },
   };
 }

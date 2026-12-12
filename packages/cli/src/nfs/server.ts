@@ -7,8 +7,12 @@
 
 import { createServer, type Server, type Socket } from "node:net";
 import { XdrReader, XdrWriter } from "./xdr.js";
-import { FsError, NFS3ERR_IO, NFS3ERR_NOTSUPP, type Attr, type Vfs } from "./vfs.js";
+import { FsError, NFS3ERR_IO, NFS3ERR_NOENT, NFS3ERR_NOTSUPP, NFS3ERR_STALE, type Attr, type Vfs } from "./vfs.js";
 
+// NFS calls that take the handle of the object itself, not "folder + name":
+// GETATTR, SETATTR, ACCESS, READ, WRITE, READDIR, READDIRPLUS, FSSTAT, FSINFO, PATHCONF.
+// COMMIT is not here: it succeeds when nothing waits, and its only NOENT would be an upload error.
+const OBJECT_HANDLE_PROCS = new Set([1, 2, 4, 6, 7, 16, 17, 18, 19, 20]);
 const RPC_CALL = 0;
 const RPC_REPLY = 1;
 const MSG_ACCEPTED = 0;
@@ -154,7 +158,11 @@ export class NfsServer {
       if (!known) return w.u32(PROC_UNAVAIL).bytes();
     } catch (err) {
       if (err instanceof RangeError) return w.u32(GARBAGE_ARGS).bytes();
-      const status = err instanceof FsError ? err.status : NFS3ERR_IO;
+      let status = err instanceof FsError ? err.status : NFS3ERR_IO;
+      // An object that is gone makes its own handle stale (RFC 1813 has no NOENT for these calls).
+      // With NOENT the macOS client keeps the name in its cache, and each later create of that
+      // name fails with "No such file or directory". With STALE it looks the name up again.
+      if (prog === PROG_NFS && status === NFS3ERR_NOENT && OBJECT_HANDLE_PROCS.has(proc)) status = NFS3ERR_STALE;
       if (!(err instanceof FsError)) this.log(`agent-fs nfs: proc ${proc} failed: ${(err as Error)?.message ?? err}`);
       const fail = new XdrWriter().u32(status);
       for (let i = 0; i < (FAIL_WORDS[proc] ?? 0); i++) fail.u32(0);
@@ -225,6 +233,19 @@ export class NfsServer {
 
   private noWcc(w: XdrWriter): void {
     w.u32(0).u32(0);
+  }
+
+  /**
+   * Upload the bytes of this handle. A conflict can move the handle to its conflict copy while a
+   * flush waits, and its bytes with it: flush where the handle is now, until it stays.
+   */
+  private async flushHandle(fh: Uint8Array): Promise<void> {
+    for (let path = this.vfs.pathOf(fh); ; ) {
+      await this.vfs.flush(path);
+      const now = this.vfs.pathOf(fh);
+      if (now === path) return;
+      path = now;
+    }
   }
 
   private async maybeAttr(path: string): Promise<Attr | null> {
@@ -301,17 +322,19 @@ export class NfsServer {
       }
 
       case 7: { // WRITE: buffered in RAM and durable after COMMIT, unless the client asks for a synchronous write.
-        const path = vfs.pathOf(r.opaque(64));
+        const fh = r.opaque(64);
+        const path = vfs.pathOf(fh);
         const offset = Number(r.u64());
         r.u32(); // count (the opaque carries its own length)
         const stable = r.u32();
         const data = r.opaque(IO_SIZE);
-        let a = await vfs.write(path, offset, data);
+        let a: Attr | null = await vfs.write(path, offset, data);
         // DATA_SYNC / FILE_SYNC (RFC 1813 3.3.7): reply only once the drive holds the
         // bytes. The upload sends the whole file, so FILE_SYNC covers both.
         if (stable !== UNSTABLE) {
-          await vfs.flush(path);
-          a = await vfs.attr(path);
+          await this.flushHandle(fh);
+          // After a conflict the handle is the conflict copy: the reply carries its attributes.
+          a = await this.maybeAttr(vfs.pathOf(fh));
         }
         w.u32(0).u32(0);
         this.postOp(w, a);
@@ -327,7 +350,8 @@ export class NfsServer {
         if (mode === 2) r.fixed(8);
         else size = this.sattr(r);
         let { path, attr } = await vfs.create(dir, name, mode !== 0);
-        if (size !== undefined && size !== attr.size) attr = await vfs.setSize(path, size);
+        // Size 0 always goes to setSize: the listed size can be stale, and the client asked for a truncate.
+        if (size !== undefined && (size === 0 || size !== attr.size)) attr = await vfs.setSize(path, size);
         w.u32(0).bool(true).opaque(vfs.handle(path));
         this.postOp(w, attr);
         this.noWcc(w);
@@ -426,8 +450,7 @@ export class NfsServer {
       }
 
       case 21: { // COMMIT: upload the RAM buffer now.
-        const path = vfs.pathOf(r.opaque(64));
-        await vfs.flush(path);
+        await this.flushHandle(r.opaque(64));
         w.u32(0);
         this.noWcc(w);
         w.fixed(this.writeVerf);

@@ -2,7 +2,7 @@
 
 `agent-fs mount` exposes your drives as a Linux FUSE filesystem so agents and humans can use plain shell verbs (`cat`, `grep`, `mv`, `rm`) against agent-fs content. It's a *shell adapter for agents*, not a replacement for the CLI / MCP / HTTP surfaces — they remain the universal path for sandboxes that block FUSE.
 
-> **Platform**: Linux only in v1. macOS host mount is on the v2 roadmap. See [`fuse-compat.md`](./fuse-compat.md) for which container runtimes support FUSE.
+> **Platform**: this page covers the Linux FUSE mount. On macOS, `agent-fs mount` uses a local NFS server instead: see [`MOUNTING.md`](https://github.com/desplega-ai/agent-fs/blob/main/MOUNTING.md). For container runtime support, see [`fuse-compat.md`](./fuse-compat.md).
 
 ## Quickstart
 

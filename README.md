@@ -64,7 +64,11 @@ Agent FS is a Bun monorepo with four packages:
 | `@desplega.ai/agent-fs-mcp` | MCP stdio proxy + tool registration for the HTTP server |
 | `@desplega.ai/agent-fs-server` | HTTP server — RESTful API powered by Hono |
 
-## FUSE mount (Linux)
+## Mount as a folder
+
+Mount agent-fs as a local folder on Linux (FUSE, all drives) or macOS (NFS, one drive). See [MOUNTING.md](./MOUNTING.md) for an overview.
+
+### Linux (FUSE)
 
 agent-fs can expose your drives as a Linux FUSE filesystem so agents can use plain shell verbs (`cat`, `grep`, `mv`, `rm`) against agent-fs content.
 
@@ -79,13 +83,13 @@ agent-fs mount /mnt/agent-fs
 
 **Requirements**
 
-- Linux x86_64 or aarch64. macOS and Windows are not supported (FUSE is a Linux kernel feature here).
+- Linux x86_64 or aarch64. Windows is not supported. macOS uses the NFS mount below.
 - `/dev/fuse` must be accessible. In Docker, run with `--cap-add SYS_ADMIN --device /dev/fuse`.
 - Sandboxes that use gVisor (GKE Sandbox, Cloud Run gen1), GitHub Codespaces, Modal sandboxes, or Fly.io Machines cannot mount FUSE — fall back to the CLI/MCP path.
 
 **Local-dev escape hatch (`AGENT_FS_FUSE_BIN`)**
 
-If you're building the helper from source (e.g. macOS dev host or a custom Linux build), point the CLI at your local binary:
+If you're building the helper from source on Linux, point the CLI at your local binary:
 
 ```bash
 cd packages/fuse-helper && cargo build --release
@@ -114,9 +118,9 @@ The helper talks to the remote API directly — no local daemon, no S3 credentia
 bun run scripts/e2e-remote-mount.ts
 ```
 
-**macOS testing harness**
+**Test the FUSE helper from a Mac**
 
-macOS can build the helper but not mount it. Use the Docker harness to test mount behaviour from a Mac host:
+This note is about the Linux FUSE helper only. macOS can build the helper, but it cannot mount FUSE. To test the helper from a Mac, run the Docker harness:
 
 ```bash
 bash packages/fuse-helper/docker/run-mount-test.sh
@@ -125,6 +129,29 @@ bash packages/fuse-helper/docker/run-mount-test.sh
 **Per-environment guides**
 
 See [`docs/mounting/`](./docs/mounting/README.md) for the general overview plus step-by-step guides for [Sprite](./docs/mounting/sprite.md), [E2B](./docs/mounting/e2b.md), and [Hetzner Cloud](./docs/mounting/hetzner.md). Existing FUSE references — [`fuse-mount.md`](./docs/fuse-mount.md), [`fuse-compat.md`](./docs/fuse-compat.md), [`fuse-troubleshooting.md`](./docs/fuse-troubleshooting.md) — cover mount semantics, sandbox compatibility, and the full error catalogue.
+
+### macOS (NFS, Preview)
+
+On macOS, `agent-fs mount` exposes one drive as a local folder (`~/agent-fs` by default). The CLI runs a local NFSv3 server on `127.0.0.1` and mounts it with macOS `mount_nfs`. It needs no macFUSE, kernel extension, or `sudo`.
+
+```bash
+# Mount the active drive at ~/agent-fs
+agent-fs mount
+
+# Check mount status
+agent-fs mount status
+
+# Mount at every login (LaunchAgent) and add the Finder "Open in agent-fs" Quick Action
+agent-fs mount --install
+
+# Flush pending writes and unmount
+agent-fs unmount
+
+# Remove the LaunchAgent and Quick Action, and unmount
+agent-fs mount --uninstall
+```
+
+Pass a custom path (`agent-fs mount /path/to/dir`) or pick a drive (`agent-fs --drive <id-or-name> mount`). If an agent changed a file after the Mac last read it, a save from the Mac does not replace the agent version. The mount saves your edit as a conflict copy in the same folder. See [TEST-ON-MAC.md](./TEST-ON-MAC.md) for the setup steps, the conflict rule and the known limits.
 
 ## Documentation
 
