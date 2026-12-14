@@ -1,5 +1,5 @@
 // Loaded as text in the SQLite worker so the single-file CLI needs no sidecar.
-function createHnsw(db, native, dimensions, minChunks, notify) {
+function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
   const { Index, MetricKind, ScalarKind } = native;
   // SQLite can map clean pages directly instead of copying vector blobs on
   // every random candidate lookup. The connection is read-only.
@@ -38,7 +38,7 @@ function createHnsw(db, native, dimensions, minChunks, notify) {
 
   // Yield between batches. Native indexing must never occupy every CPU or
   // hold a read transaction open while the server writes new embeddings.
-  function build(graph) {
+  async function build(graph) {
     if (graphs.get(graph.drive) !== graph) return;
     try {
       const high = latest.get().id;
@@ -67,6 +67,17 @@ function createHnsw(db, native, dimensions, minChunks, notify) {
         setTimeout(() => build(graph), 0);
       } else {
         graph.cursor = Math.max(graph.cursor, high);
+        // Avoid rewriting hundreds of MiB per edit. Replay the unsaved tail
+        // from SQLite after a restart, even after an interrupted checkpoint.
+        if (graph.size && (!graph.lastAttempt || graph.size - graph.lastAttempt >= 4096)) {
+          graph.lastAttempt = graph.size;
+          try {
+            await runIO(() => cache.save(graph));
+            notify("saved", graph.size);
+          } catch (error) {
+            notify("save failed", String(error));
+          }
+        }
         graph.building = false;
         if (!graph.ready) notify("ready", graph.size);
         graph.ready = true;
@@ -76,13 +87,26 @@ function createHnsw(db, native, dimensions, minChunks, notify) {
     }
   }
 
-  function start(drive, n) {
+  async function start(drive, n) {
     if (n < minChunks || n + allocated > budget || graphs.has(drive)) return;
     const graph = { drive, capacity: n, cursor: 0, building: true, size: 0 };
     allocated += n;
     graphs.set(drive, graph);
     try {
-      graph.index = new Index(dimensions, MetricKind.L2sq, ScalarKind.F32, 24, 160, 800);
+      const fresh = () => new Index(dimensions, MetricKind.L2sq, ScalarKind.F32, 24, 160, 800);
+      graph.index = fresh();
+      try {
+        const loaded = await runIO(() => cache.load(graph, graph.index, budget - allocated + n));
+        if (loaded) {
+          allocated += Math.max(0, graph.size - n);
+          graph.capacity = Math.max(n, graph.size);
+          graph.lastAttempt = graph.size;
+          notify("loaded", graph.size);
+        }
+      } catch (error) {
+        notify("rebuilding", String(error));
+        graph.index = fresh();
+      }
       setTimeout(() => build(graph), 0);
     } catch (error) {
       disable(graph, error);

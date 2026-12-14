@@ -1,3 +1,5 @@
+import corePackage from "../../package.json";
+import checkpointSource from "./hnsw-checkpoint.mjs" with { type: "text" };
 import hnswSource from "./hnsw.mjs" with { type: "text" };
 import { workerSearch } from "./cancellation.js";
 import type { Database } from "bun:sqlite";
@@ -11,8 +13,8 @@ import * as sqliteVec from "sqlite-vec";
  * blocked every request, health checks included.
  *
  * For small first passes the worker can reuse recent hits until the next
- * commit. It also runs one scan right after it opens, so the first real
- * search finds the vectors in the OS page cache.
+ * commit. During synchronous native index I/O, a second read-only worker
+ * answers exact queries without waiting for the graph.
  *
  * Without a started worker (tests, in-memory databases), `runKnn` runs the
  * query inline on the caller's connection.
@@ -49,7 +51,25 @@ LIMIT ?`;
 // single-file CLI. The caller resolves the optional native module.
 const WORKER_SOURCE = `
 import { Database } from "bun:sqlite";
+${checkpointSource}
 ${hnswSource}
+
+// The parent switches routing before acknowledging. Earlier requests are
+// already ahead of the acknowledgement in this worker's queue.
+const io = new Map();
+let nextIO = 0;
+function runIO(fn) {
+  return new Promise((resolve, reject) => {
+    const id = ++nextIO;
+    io.set(id, () => {
+      try { resolve(fn()); }
+      catch (error) { reject(error); }
+      finally { postMessage({ type: "io-done" }); }
+    });
+    postMessage({ type: "io-start", id });
+  });
+}
+
 let knn, version, lastVersion, approximate;
 // Cover the default Hybrid pool (30 files x 8 chunks), but bound memory
 // even for large limits or follow-up scans with many excluded paths.
@@ -83,6 +103,12 @@ function nearest(msg) {
 
 self.onmessage = (event) => {
   const msg = event.data;
+  if (msg.type === "io-ack") {
+    const run = io.get(msg.id);
+    io.delete(msg.id);
+    run();
+    return;
+  }
   if (msg.type === "open") {
     try {
       const db = new Database(msg.dbPath, { readonly: true });
@@ -90,14 +116,12 @@ self.onmessage = (event) => {
       db.exec("PRAGMA busy_timeout = 5000");
       knn = db.prepare(msg.sql);
       version = db.prepare("PRAGMA data_version");
-      // Warm the page cache: one full scan with a throwaway query.
-      db.prepare("SELECT count(*) FROM (SELECT chunk_id FROM chunk_vectors WHERE embedding MATCH ? AND k = 1)")
-        .get(new Float32Array(msg.dimensions));
       postMessage({ type: "ready" });
       if (msg.modulePath) {
         const notify = (status, detail) => postMessage({ type: "hnsw", status, detail });
         try {
-          approximate = createHnsw(db, require(msg.modulePath), msg.dimensions, msg.minChunks, notify);
+          const cache = checkpoints(db, msg.dbPath, msg.dimensions, msg.nativeVersion);
+          approximate = createHnsw(db, require(msg.modulePath), msg.dimensions, msg.minChunks, notify, cache, runIO);
         } catch (error) {
           notify("disabled", String(error));
         }
@@ -121,6 +145,10 @@ type Pending = { resolve: (rows: ChunkHit[]) => void; reject: (err: Error) => vo
 
 interface VectorWorker {
   worker: Worker;
+  url: string;
+  backup?: Worker;
+  io: number;
+  target: () => Worker;
   pending: Map<number, Pending>;
   nextId: number;
   broken: boolean;
@@ -136,7 +164,21 @@ export function startVectorSearchWorker(
 ): void {
   const log = opts.log ?? ((msg: string) => console.log(msg));
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
-  const state: VectorWorker = { worker: new Worker(url), pending: new Map(), nextId: 1, broken: false };
+  const state: VectorWorker = {
+    url, worker: new Worker(url), pending: new Map(), nextId: 1, broken: false, io: 0,
+    target() {
+      if (!state.io) return state.worker;
+      if (!state.backup) {
+        const backup = new Worker(url);
+        backup.onmessage = state.worker.onmessage;
+        backup.onerror = state.worker.onerror;
+        (backup as Worker & { unref(): void }).unref();
+        backup.postMessage({ ...open, modulePath: undefined });
+        state.backup = backup;
+      }
+      return state.backup;
+    },
+  };
   const fail = (reason: string) => {
     if (state.broken) return;
     state.broken = true;
@@ -144,11 +186,23 @@ export function startVectorSearchWorker(
     for (const p of state.pending.values()) p.reject(new Error(`vector search worker stopped: ${reason}`));
     state.pending.clear();
     state.worker.terminate();
+    state.backup?.terminate();
+    URL.revokeObjectURL(url);
   };
 
   state.worker.onmessage = (event: MessageEvent) => {
+    if (state.broken) return;
     const msg = event.data;
     if (msg.type === "ready") return;
+    if (msg.type === "io-start") {
+      state.io++;
+      state.worker.postMessage({ type: "io-ack", id: msg.id });
+      return;
+    }
+    if (msg.type === "io-done") {
+      state.io--;
+      return;
+    }
     if (msg.type === "hnsw") {
       log(`HNSW ${msg.status} (${msg.detail})`);
       return;
@@ -172,15 +226,17 @@ export function startVectorSearchWorker(
       log("USearch unavailable, using exact vector search");
     }
   }
-  state.worker.postMessage({
+  const open = {
     type: "open",
     modulePath,
+    nativeVersion: corePackage.optionalDependencies.usearch,
     minChunks: opts.minChunks ?? 10_000,
     dbPath,
     extensionPath: sqliteVec.getLoadablePath(),
     sql: KNN_SQL,
     dimensions: opts.dimensions ?? 768,
-  });
+  };
+  state.worker.postMessage(open);
   workers.set(sqlite, state);
 }
 
@@ -197,7 +253,7 @@ export async function runKnn(sqlite: Database, params: KnnParams, signal?: Abort
   const id = state.nextId++;
   return workerSearch(signal, (cancelled) => new Promise<ChunkHit[]>((resolve, reject) => {
     state.pending.set(id, { resolve, reject });
-    state.worker.postMessage({ id, cancelled, query: params.query, driveId: params.driveId, excluded, k: params.k });
+    state.target().postMessage({ id, cancelled, query: params.query, driveId: params.driveId, excluded, k: params.k });
   }), () => state.pending.delete(id));
 }
 
@@ -209,5 +265,7 @@ export function stopVectorSearchWorker(sqlite: Database): void {
   for (const p of state.pending.values()) p.reject(new Error("Vector worker stopped"));
   state.pending.clear();
   state.worker.terminate();
+  state.backup?.terminate();
+  URL.revokeObjectURL(state.url);
   workers.delete(sqlite);
 }

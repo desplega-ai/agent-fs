@@ -195,6 +195,7 @@ Local models reuse recent query embeddings for the same user and drive across `s
 The server checks for database changes before it reuses vector matches. It reads current file metadata on each request.
 On large drives, the server can use HNSW to select likely matches for `search` and `vec-search`.
 It scores those candidates with the original vectors. Approximate selection can miss a nearby file.
+The server saves the graph across restarts. Searches can run more slowly during a rebuild.
 Set `AGENT_FS_VECTOR_INDEX=exact` on the server to require exhaustive vector search.
 
 Search uses the active organization and drive. Check `org current` and `drive current`, or pass explicit `--org` and `--drive` flags.

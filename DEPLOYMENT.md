@@ -245,14 +245,29 @@ A page that declares `<meta name="robots" content="noindex">` is left out of sea
 
 ## Vector search cost
 
-The daemon uses a worker with a read-only SQLite connection for `vec-search` and the semantic part of `search`.
-At startup the worker scans the vectors once to warm the OS page cache. Searches wait for this scan.
+The daemon uses HNSW for `vec-search` and the semantic part of `search` on eligible drives.
+The largest eligible drive starts first. Other drives start on demand. A drive needs at least 10,000 chunks.
 
-By default, the worker builds an in-memory HNSW index for the largest eligible drive.
-Other drives start indexing on demand. A drive needs at least 10,000 chunks.
-The worker reserves space for up to 250,000 chunks across all drives. Deleted entries count until restart.
-At that limit, float32 vectors alone use about 732 MiB. Allow additional memory for the graph, SQLite pages and the embedding model.
-Each restart rebuilds the graph in batches on one thread. This can take several minutes and compete with inference on single-CPU machines.
+On the first deployment, the daemon builds a graph from existing vectors in SQLite. It does not rerun the embedding model for this step.
+Search stays available through exact SQLite scans. A cold scan can take seconds.
+A build can take several minutes and compete with inference on single-CPU machines.
+During graph file reads and writes, a separate worker can serve exact searches.
+
+### Restarts and disk use
+
+Keep `agent-fs.db.hnsw/` beside `agent-fs.db` on the persistent volume.
+The worker saves each graph after its first build and after batches of at least 4,096 additional vectors.
+On restart it verifies the checksum and model format against SQLite, loads the graph and adds newer chunks.
+If a checkpoint is missing, corrupt, incompatible or has too many deleted entries, the worker rebuilds that graph.
+If a save fails, the worker keeps serving the graph from memory.
+
+The worker reserves space for up to 250,000 chunks across all drives. At that limit, float32 vectors alone use about 732 MiB.
+Allow additional memory for graph edges, SQLite pages and the embedding model.
+Allow enough disk space for both the previous and replacement graph during a save.
+The files contain embeddings and can retain deleted entries. Protect them like the database.
+You can omit them from backups or remove the cache directory while the daemon is stopped. SQLite remains the source of truth.
+
+### Ranking and fallback
 
 HNSW can miss a nearby file. The worker checks candidate membership and scores live candidates with their original vectors in SQLite.
 It also scores up to 32 new chunks while the graph catches up.

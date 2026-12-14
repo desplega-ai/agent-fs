@@ -6,6 +6,7 @@ dist/
 *.db
 *.db-wal
 *.db-shm
+*.db.hnsw/
 .env
 .env.*
 !.env.example
