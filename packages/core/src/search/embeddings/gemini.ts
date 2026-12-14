@@ -10,11 +10,11 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
     this.client = new GoogleGenAI({ apiKey });
   }
 
-  async embedQuery(text: string): Promise<number[]> {
+  async embedQuery(text: string, signal?: AbortSignal): Promise<number[]> {
     const result = await this.client.models.embedContent({
       model: "gemini-embedding-001",
       contents: text,
-      config: { outputDimensionality: 768 },
+      config: { outputDimensionality: 768, abortSignal: signal },
     });
     return result.embeddings![0].values!;
   }

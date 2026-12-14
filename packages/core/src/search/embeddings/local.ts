@@ -51,8 +51,9 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
     });
   }
 
-  async embedQuery(text: string): Promise<number[]> {
+  async embedQuery(text: string, signal?: AbortSignal): Promise<number[]> {
     await this.init();
+    signal?.throwIfAborted();
     const result = await this.embeddingContext.getEmbeddingFor(text);
     return Array.from(result.vector);
   }

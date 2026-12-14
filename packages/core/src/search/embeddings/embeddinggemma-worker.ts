@@ -1,3 +1,4 @@
+import { workerSearch } from "../cancellation.js";
 import { join } from "node:path";
 import { getHome } from "../../config.js";
 import { EmbeddingProviderError } from "../../errors.js";
@@ -9,7 +10,7 @@ import type { RuntimeOptions } from "./embeddinggemma-runtime.mjs";
 
 export interface WorkerJobs {
   probe: { params: {}; result: TransformersResult };
-  query: { params: { text: string }; result: number[] };
+  query: { params: { text: string; cancelled?: Int32Array }; result: number[] };
   document: { params: { text: string; title: string }; result: number[] };
   image: { params: { part: EmbeddingPart }; result: number[] };
   pdf: { params: { bytes: Uint8Array; n: number }; result: { page: number; data: Uint8Array }[] };
@@ -99,17 +100,20 @@ export class EmbeddingGemmaWorker {
     worker.terminate();
   }
 
-  async call<K extends keyof WorkerJobs>(type: K, params: WorkerJobs[K]["params"]): Promise<WorkerJobs[K]["result"]> {
+  async call<K extends keyof WorkerJobs>(type: K, params: WorkerJobs[K]["params"], signal?: AbortSignal): Promise<WorkerJobs[K]["result"]> {
+    signal?.throwIfAborted();
     const worker = this.start();
     const id = this.nextId++;
-    return new Promise<WorkerJobs[K]["result"]>((resolve, reject) => {
+    return workerSearch(signal, (cancelled) => new Promise<WorkerJobs[K]["result"]>((resolve, reject) => {
       this.pending.set(id, { resolve: (value) => resolve(value as WorkerJobs[K]["result"]), reject });
       try {
         (worker as Worker & { ref(): void }).ref();
-        worker.postMessage({ id, type, ...params });
+        worker.postMessage({ id, type, ...params, ...(cancelled && { cancelled }) });
       } catch (err) {
         this.fail(worker, String(err));
       }
+    }), () => {
+      if (this.pending.delete(id) && !this.pending.size) (worker as Worker & { unref(): void }).unref();
     });
   }
 

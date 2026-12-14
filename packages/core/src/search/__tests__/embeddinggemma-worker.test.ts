@@ -134,6 +134,24 @@ describe("EmbeddingGemma worker proxy", () => {
     expect(await retry).toEqual([1]);
   });
 
+  test("marks a cancelled job before its turn and ignores the late reply", async () => {
+    const { provider, workers } = setup();
+    const controller = new AbortController();
+    const query = provider.embedQuery("abandoned", controller.signal);
+    const worker = workers[0];
+    const job = worker.postMessage.mock.calls[1][0];
+    if (job.type !== "query") throw new Error("Expected a query");
+    expect(Atomics.load(job.cancelled!, 0)).toBe(0);
+    controller.abort();
+    await expect(query).rejects.toMatchObject({ name: "AbortError" });
+    expect(Atomics.load(job.cancelled!, 0)).toBe(1);
+    expect(worker.unref).toHaveBeenCalledTimes(2);
+    const next = provider.embedQuery("next");
+    worker.reply(job.id, [1]);
+    worker.reply(job.id + 1, [2]);
+    expect(await next).toEqual([2]);
+  });
+
   test("disposes the runtime before terminating the worker", async () => {
     const { provider, workers } = setup();
     const query = provider.embedQuery("warmup");
@@ -175,6 +193,9 @@ describe("EmbeddingGemma worker protocol", () => {
     await running;
     send({ id: 2, type: "document", text: "second", title: "notes" });
     send({ id: 3, type: "image", part: { mime: "image/png", data: new Uint8Array([1]) } });
+    const cancelled = new Int32Array(new SharedArrayBuffer(4));
+    send({ id: 6, type: "query", text: "abandoned", cancelled });
+    Atomics.store(cancelled, 0, 1);
     send({ id: 4, type: "query", text: "query one" });
     send({ id: 5, type: "query", text: "query two" });
     await Bun.sleep(5);

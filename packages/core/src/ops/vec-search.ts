@@ -44,7 +44,7 @@ export async function vecSearch(
   // 1. Embed the query
   const queryVec = await queryVector(ctx, provider, params.query);
 
-  const results = (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit)).map(
+  const results = (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit, ctx.signal)).map(
     (candidate) => ({
       path: candidate.path,
       score: similarityFromDistance(candidate.distance),

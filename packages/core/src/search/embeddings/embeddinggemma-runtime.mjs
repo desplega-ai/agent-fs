@@ -157,20 +157,22 @@ export class EmbeddingGemmaRuntime {
     console.error("[agent-fs] Model ready: embeddinggemma-2");
   }
 
-  async embedText(text) {
+  async embedText(text, cancelled) {
     await this.init();
+    if (cancelled && Atomics.load(cancelled, 0)) return;
     const inputs = await this.processor([text], null, null, null, { truncation: false });
     const tokens = inputs.input_ids.dims[1];
     if (tokens > MAX_TOKENS) {
       throw new EmbeddingProviderError(`EmbeddingGemma 2 input exceeds ${MAX_TOKENS} tokens (${tokens} tokens).`);
     }
 
+    if (cancelled && Atomics.load(cancelled, 0)) return;
     const { sentence_embedding } = await this.model(inputs);
     return Array.from(sentence_embedding.data);
   }
 
-  embedQuery(text) {
-    return this.embedText(`task: search result | query: ${text}`);
+  embedQuery(text, cancelled) {
+    return this.embedText(`task: search result | query: ${text}`, cancelled);
   }
 
   async embedDocuments(texts, { title }) {
@@ -338,10 +340,11 @@ export function startWorker(scope, runtime) {
     running = true;
     const job = queue.shift();
     try {
+      if (job.cancelled && Atomics.load(job.cancelled, 0)) return;
       let result;
       switch (job.type) {
         case "probe": result = await runtime.probe(); break;
-        case "query": result = await runtime.embedQuery(job.text); break;
+        case "query": result = await runtime.embedQuery(job.text, job.cancelled); break;
         case "document": result = (await runtime.embedDocuments([job.text], { title: job.title }))[0]; break;
         case "image": result = (await runtime.embedParts([job.part]))[0]; break;
         case "pdf": result = await runtime.renderPdfPages(job.bytes, job.n); break;

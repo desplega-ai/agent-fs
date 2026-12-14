@@ -394,13 +394,14 @@ describe("provider request inputs", () => {
 
   test("OpenAI sends raw query and document text", async () => {
     const provider = new OpenAIEmbeddingProvider("sk-test-key");
-    const create = mock(async (_request: unknown) => ({ data: [{ index: 0, embedding: [3, 4] }] }));
+    const create = mock(async (_request: unknown, _options?: { signal: AbortSignal }) => ({ data: [{ index: 0, embedding: [3, 4] }] }));
     Object.assign(provider, { client: { embeddings: { create } } });
 
-    expect(await provider.embedQuery(query)).toEqual([3, 4]);
+    const { signal } = new AbortController();
+    expect(await provider.embedQuery(query, signal)).toEqual([3, 4]);
     expect(await provider.embedDocuments(texts, { title: "file.md" })).toEqual([[3, 4]]);
     expect(create.mock.calls).toEqual([
-      [{ model: "text-embedding-3-small", input: query, dimensions: 768 }],
+      [{ model: "text-embedding-3-small", input: query, dimensions: 768 }, { signal }],
       [{ model: "text-embedding-3-small", input: texts, dimensions: 768 }],
     ]);
   });
@@ -410,12 +411,13 @@ describe("provider request inputs", () => {
     const embedContent = mock(async (_request: unknown) => ({ embeddings: [{ values: [3, 4] }] }));
     Object.assign(provider, { client: { models: { embedContent } } });
 
-    expect(await provider.embedQuery(query)).toEqual([3, 4]);
+    const { signal } = new AbortController();
+    expect(await provider.embedQuery(query, signal)).toEqual([3, 4]);
     expect(await provider.embedDocuments(texts, { title: "file.md" })).toEqual([[3, 4], [3, 4]]);
     expect(embedContent.mock.calls).toEqual([query, ...texts].map((contents) => [{
       model: "gemini-embedding-001",
       contents,
-      config: { outputDimensionality: 768 },
+      config: { outputDimensionality: 768, abortSignal: contents === query ? signal : undefined },
     }]));
   });
 

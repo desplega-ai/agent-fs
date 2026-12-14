@@ -245,9 +245,23 @@ A page that declares `<meta name="robots" content="noindex">` is left out of sea
 
 ## Vector search cost
 
-`vec-search` and the semantic half of `search` compare the query with every stored chunk vector, in one scan per search. The cost grows with the total chunk count across all drives: on a dedicated CPU, 150k chunks take about 400 ms per scan.
+The daemon uses a worker with a read-only SQLite connection for `vec-search` and the semantic part of `search`.
+At startup the worker scans the vectors once to warm the OS page cache. Searches wait for this scan.
 
-The scan runs on a worker thread with its own read-only connection, so a slow search never stalls other requests or `/health`. Right after start, the worker scans once to load the vectors into the OS page cache. On a large index that takes a while (about 25 s for 470 MB of vectors on a Fly volume), and searches sent meanwhile wait for it.
+By default, the worker builds an in-memory HNSW index for the largest eligible drive.
+Other drives start indexing on demand. A drive needs at least 10,000 chunks.
+The worker reserves space for up to 250,000 chunks across all drives. Deleted entries count until restart.
+At that limit, float32 vectors alone use about 732 MiB. Allow additional memory for the graph, SQLite pages and the embedding model.
+Each restart rebuilds the graph in batches on one thread. This can take several minutes and compete with inference on single-CPU machines.
+
+HNSW can miss a nearby file. The worker checks candidate membership and scores live candidates with their original vectors in SQLite.
+It also scores up to 32 new chunks while the graph catches up.
+Search uses an exact scan during the initial build or a larger backlog, and when too few live candidates remain.
+Large requests, follow-up scans with exclusions, unavailable native modules and drives beyond the memory budget also use exact scans.
+Set `AGENT_FS_VECTOR_INDEX=exact` and restart the daemon to disable HNSW.
+
+When a dashboard request disconnects, the server skips queued search work. Shared inference continues until the last reader cancels.
+A native call already in progress can finish.
 
 0.16.7 had an opt-in `AGENT_FS_VECTOR_INDEX=int8` index. It was slower than the exact scan on a real disk, so 0.16.8 removes it and drops its table on start.
 

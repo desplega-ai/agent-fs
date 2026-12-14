@@ -229,3 +229,104 @@ describe("0.16.7 int8 index leftovers", () => {
   });
 });
 
+
+describe("HNSW on the vector worker", () => {
+  test("ranks live vectors and catches up after writes without crossing drives", async () => {
+    const { db, driveId, query, path } = setup(100);
+    const sqlite = raw(db);
+    const logs: string[] = [];
+    const params = { driveId, query, k: 3, excludedPaths: [] };
+    const exact = await runKnn(sqlite, params);
+    const ready = async (count: number) => {
+      const limit = Date.now() + 3000;
+      while (!logs.includes(`HNSW ready (${count})`) && Date.now() < limit) {
+        if (logs.some(line => /disabled|unavailable|stopped/.test(line))) throw new Error(logs.join(", "));
+        await Bun.sleep(5);
+      }
+      expect(logs).toContain(`HNSW ready (${count})`);
+    };
+    startVectorSearchWorker(sqlite, path, { minChunks: 1, log: m => logs.push(m) });
+    try {
+      // While building, answer from SQLite.
+      expect(await runKnn(sqlite, params)).toEqual(exact);
+      await ready(300);
+      forbidInlineKnn(db);
+      expect(await runKnn(sqlite, { ...params, k: 4 })).toHaveLength(4);
+      expect(await runKnn(sqlite, { ...params, driveId: "other" })).toEqual([]);
+      expect((await runKnn(sqlite, { ...params, excludedPaths: ["/f0.md"] }))[0].distance).toBe(1);
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE path='/f0.md'");
+      expect((await runKnn(sqlite, params))[0].distance).toBe(1);
+      sqlite.run("DELETE FROM chunk_vectors WHERE chunk_id=4");
+      expect((await runKnn(sqlite, params))[0].distance).toBeCloseTo(1.1);
+      const inserted = sqlite.transaction(() => {
+        const { lastInsertRowid: id } = sqlite.run(
+          "INSERT INTO content_chunks(file_path, drive_id, chunk_index, content, char_offset, token_count) VALUES ('/f99.md', ?, 3, 'new', 0, 1)",
+          [driveId],
+        );
+        sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
+        return Number(id);
+      })();
+      expect((await runKnn(sqlite, params))[0]).toEqual({ chunk_id: inserted, distance: 0 });
+      // A fresh cache key must see the insert before or after background catch-up.
+      expect((await runKnn(sqlite, { ...params, k: 2 }))[0].chunk_id).toBe(inserted);
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE path!='/f99.md'");
+      // Fewer live rows than requested. The exact fallback still finds the distant chunks.
+      expect(await runKnn(sqlite, { ...params, k: 5 })).toHaveLength(4);
+      expect(logs.some(m => m.includes("disabled"))).toBe(false);
+    } finally {
+      stopVectorSearchWorker(sqlite);
+    }
+  });
+});
+
+test("cancel only the last reader of shared inference and never reuse abandoned work", async () => {
+  const { db, driveId, orgId, userId, query } = setup(2);
+  const pending: Array<{ signal: AbortSignal; resolve: (value: number[]) => void }> = [];
+  const ctx = {
+    db, driveId, orgId, userId, s3: new MockS3Client(),
+    embeddingProvider: {
+      name: "embeddinggemma", dimensions: query.length,
+      embedQuery(_text: string, signal?: AbortSignal) {
+        return new Promise<number[]>((resolve) => pending.push({ signal: signal!, resolve }));
+      },
+      async embedDocuments() { return []; },
+    },
+  };
+  const first = new AbortController();
+  const second = new AbortController();
+  const params = { query: "profile" };
+  const hybrid = search({ ...ctx, signal: first.signal }, params);
+  const semantic = vecSearch({ ...ctx, signal: second.signal }, params);
+  expect(pending).toHaveLength(1);
+  first.abort();
+  await expect(hybrid).rejects.toMatchObject({ name: "AbortError" });
+  expect(pending[0].signal.aborted).toBe(false);
+  second.abort();
+  await expect(semantic).rejects.toMatchObject({ name: "AbortError" });
+  expect(pending[0].signal.aborted).toBe(true);
+  const retry = vecSearch(ctx, params);
+  expect(pending).toHaveLength(2);
+  pending[0].resolve([]);
+  pending[1].resolve(Array.from(query));
+  expect((await retry).results).toHaveLength(2);
+  expect((await vecSearch(ctx, params)).results).toHaveLength(2);
+  expect(pending).toHaveLength(2);
+});
+
+test("an aborted worker request does not block the next search", async () => {
+  const { db, driveId, query, path } = setup(5);
+  const sqlite = raw(db);
+  const params = { driveId, query, k: 3, excludedPaths: [] };
+  const expected = await runKnn(sqlite, params);
+  const controller = new AbortController();
+  startVectorSearchWorker(sqlite, path);
+  try {
+    const pending = runKnn(sqlite, params, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(runKnn(sqlite, params, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(await runKnn(sqlite, params)).toEqual(expected);
+  } finally {
+    stopVectorSearchWorker(sqlite);
+  }
+});

@@ -153,10 +153,8 @@ if (ftsMigrationPending) {
     .finally(() => startFtsSearchWorker(sqlite, getDbPath(), { log: (msg) => console.log(msg) }));
 }
 
-// Vector KNN scans every stored vector and can take seconds (the first scan
-// after a restart reads the whole table from disk). Running it on a worker
-// thread keeps /health and every other request answering meanwhile.
-startVectorSearchWorker(sqlite, getDbPath());
+// A daemon without query embeddings cannot use the vector index.
+if (provider) startVectorSearchWorker(sqlite, getDbPath());
 
 // FTS5 spends its time inside SQLite too: the MATCH scan, the ORDER BY rank
 // over every candidate, and snippet() per returned row. A query matching a

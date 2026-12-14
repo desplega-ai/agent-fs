@@ -30,6 +30,7 @@
     "prepublishOnly": "bun run build:npm"
   },
   "optionalDependencies": {
+    "usearch": "2.26.5",
     "sqlite-vec-darwin-arm64": "^0.1.9",
     "sqlite-vec-darwin-x64": "^0.1.9",
     "sqlite-vec-linux-arm64": "^0.1.9",

@@ -20,8 +20,8 @@ export interface VectorCandidate {
 }
 
 /**
- * Exact scan of every stored vector. Each scan reads the whole table, so the
- * first one fetches `OVERFETCH` chunks per wanted file, and later ones (only
+ * Retrieve candidate chunks from the worker or exact SQLite search. The
+ * first pass fetches `OVERFETCH` chunks per wanted file, and later passes (only
  * when a few files hold most of the nearest chunks) skip the files already
  * taken. The scan runs on the vector search worker when the server started
  * one (see `vector-worker.ts`).
@@ -30,7 +30,8 @@ export async function findVectorCandidates(
   db: DB,
   driveId: string,
   queryVector: Float32Array,
-  limit: number
+  limit: number,
+  signal?: AbortSignal,
 ): Promise<VectorCandidate[]> {
   const raw = (db as any).$client as Database;
   const candidates: VectorCandidate[] = [];
@@ -43,7 +44,8 @@ export async function findVectorCandidates(
       driveId,
       excludedPaths: [...selectedPaths],
       k,
-    });
+    }, signal);
+    signal?.throwIfAborted();
 
     if (hits.length === 0) break;
     const before = candidates.length;
