@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import type { SQLQueryBindings } from "bun:sqlite";
 import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { createTestContext } from "../../test-utils.js";
 import { schema } from "../../db/index.js";
 import { dispatchOp } from "../index.js";
-import { pathScore, queryWords } from "../find.js";
+import { find, pathScore, queryWords } from "../find.js";
 import type { FindResult } from "../types.js";
 
 async function seed(paths: string[]) {
@@ -87,6 +89,29 @@ describe("find op", () => {
     const scoped = await find("deck", { path: "decks" });
     expect(scoped.matches.map((m) => m.path)).toEqual(["/decks/Acme Deck.pdf"]);
     expect((await find("acme", { path: "/decks/" })).total).toBe(2);
+  });
+
+  test("scoped find reads only the literal folder range from SQLite", async () => {
+    const { ctx, db } = await seed([
+      "/Café_%/report.md", "/Café_%/nested/report.md",
+      "/café_%/report.md", "/CaféXY/report.md", "/Café_%0/report.md",
+    ]);
+    const sqlite = db.$client;
+    const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
+    const traced = drizzle(sqlite, {
+      schema,
+      logger: { logQuery: (sql, params) => queries.push({ sql, params: params as SQLQueryBindings[] }) },
+    });
+    const result = await find({ ...ctx, db: traced }, { query: "report", path: "Café_%", limit: 1 });
+    expect(result.total).toBe(2);
+    expect(result.matches.map(m => m.path)).toEqual(["/Café_%/report.md"]);
+
+    // Check the rows SQLite returns before JavaScript filters or scores them.
+    expect(queries).toHaveLength(1);
+    const [{ sql, params }] = queries;
+    expect(sqlite.prepare(sql).all(...params)).toHaveLength(2);
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>;
+    expect(plan.some(row => row.detail.includes("drive_id=? AND path>? AND path<?"))).toBe(true);
   });
 
   test("skips deleted files", async () => {

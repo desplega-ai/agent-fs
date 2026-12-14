@@ -259,7 +259,8 @@ agent-fs fts 'ai AND tinkerers'
 
 Double an embedded quote inside an FTS quoted term. Backslash escaping does not escape an FTS quote.
 Glob patterns are case-sensitive. Full-text matches indexed tokens. Neither mode corrects spelling errors.
-`find` ignores case and accents. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.
+`find` ignores case and accents in the query. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.
+If you know the folder, use `--path` with its exact case. This limits the database search to that folder and its descendants.
 
 ### SQL Queries (DuckDB)
 
