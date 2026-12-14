@@ -14,7 +14,7 @@ export function useFtsSearch(query: string, folder: string, preview: boolean) {
     queryKey: ["fts", orgId, driveId, pattern, path],
     queryFn: async ({ signal }) => {
       const data = await client.callOp<FtsResult>(orgId!, "fts", { pattern, path }, driveId, { signal })
-      // SQLite LIKE also matches folders that differ only by ASCII case.
+      // Older servers also match folders that differ only by ASCII case.
       if (!path) return data
       return { ...data, matches: data.matches.filter((m) => cleanPath(m.path).startsWith(path)) }
     },

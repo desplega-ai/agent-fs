@@ -178,7 +178,7 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `grep` | `agent-fs grep <pattern> <path>` | Regex search in indexed file content (the extracted text for PDF and HTML) |
-| `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive |
+| `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive. The path prefix is case-sensitive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
 | `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity. `--since` accepts `<integer><s\|m\|h\|d\|w>` (`90m`, `24h`, `2w`) or an ISO-8601 date; malformed or out-of-range values fail locally. |

@@ -21,14 +21,19 @@ let client: InstanceType<typeof QueryClient>
 const host = document.createElement("div")
 document.body.append(host)
 
-async function mount(folder = "", matches = ["/one.md", "/two.md"]) {
+async function mount(folder = "", matches = ["/one.md", "/two.md"], refresh?: Promise<unknown>) {
   const ranked = Promise.withResolvers<unknown>()
   callOp.mockImplementation(async (_org, op) => {
-    if (op === "fts") return { matches: matches.map(path => ({ path, snippet: "profile" })) }
+    if (op === "fts") return refresh ?? { matches: matches.map(path => ({ path, snippet: "profile" })) }
     if (op === "search") return ranked.promise
     throw new Error(`Unexpected op ${op}`)
   })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  if (refresh) {
+    client.setQueryData(["fts", "org", "drive", '"profile" OR "card"', undefined], {
+      matches: matches.map(path => ({ path, snippet: "profile" })),
+    })
+  }
   root = createRoot(host)
   await act(async () => root.render(
     <QueryClientProvider client={client}>
@@ -82,6 +87,26 @@ test("keyboard navigation holds the selected file steady as Hybrid finishes", as
   expect(document.body.textContent).toContain("Show Hybrid results")
   key("Enter")
   expect(selectFile).toHaveBeenCalledWith("/two.md", { page: undefined })
+})
+
+test("keeps the selected cached row when keywords refresh after Hybrid", async () => {
+  const refresh = Promise.withResolvers<unknown>()
+  const ranked = await mount("", ["/one.md", "/two.md"], refresh.promise)
+  const input = document.querySelector("input")!
+  const key = (key: string) => act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }))
+  })
+  expect(paths()[0]).toContain("one.md")
+  key("ArrowDown")
+  ranked.resolve({ results: [{ path: "/ranked.pdf" }] })
+  await flush()
+  refresh.resolve({ matches: ["/new.md", "/one.md", "/two.md"].map(path => ({ path, snippet: "profile" })) })
+  await flush()
+  expect(paths()).toHaveLength(2)
+  key("Enter")
+  expect(selectFile).toHaveBeenCalledWith("/two.md", { page: undefined })
+  await act(async () => Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Show Hybrid results")!.click())
+  expect(paths()[0]).toContain("ranked.pdf")
 })
 
 test("an empty keyword list waits for semantic matches", async () => {

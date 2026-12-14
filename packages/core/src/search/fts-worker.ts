@@ -145,7 +145,7 @@ function runQuery(msg) {
 }
 
 function rankAndSnippet(msg) {
-  // The SQL text varies with pathPrefix (the LIKE filter is baked in), so the
+  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
   const top = prepare(msg.sql).all(...msg.binds);
   const out = [];

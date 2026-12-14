@@ -1768,7 +1768,8 @@ async function runStandardTests(daemonUrl: string) {
     const fixture = resolve("packages/core/src/search/__tests__/fixtures/text.pdf");
     const path = "/search/maintenance.pdf";
     runJson(`write ${path} --file '${fixture}'`);
-    const fts = runJson("fts 'basalt lighthouse maintenance log'");
+    assert(runJson("fts basalt --path /Search/").matches.length, 0, "FTS must respect folder case");
+    const fts = runJson("fts 'basalt lighthouse maintenance log' --path /search/");
     assert(fts.matches.some((match: any) => match.path === path), true, "Expected PDF text in FTS results");
     const search = runJson("search 'basalt lighthouse maintenance log'");
     assert(search.results.some((result: any) => result.path === path), true, "Expected PDF text in hybrid search results");

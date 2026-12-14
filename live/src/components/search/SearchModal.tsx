@@ -53,7 +53,8 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
   const [query, setQuery] = useState(initialQuery)
   const [folder, setFolder] = useState(initialFolder)
   const [searchType, setSearchType] = useState<SearchType>(folder ? "fulltext" : "hybrid")
-  const [keepPreview, setKeepPreview] = useState(false)
+  // A background keyword refresh can reorder cached rows even after Hybrid finishes.
+  const [frozenPreview, setFrozenPreview] = useState<ResultItem[] | null>(null)
   const [keywords, setKeywords] = useState(initialQuery)
   const [settled, setSettled] = useState(initialQuery)
 
@@ -79,11 +80,11 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
   const fulltext = searchType === "fulltext"
   const hybridResult = useHybridSearch(hybrid && hasQuery ? query : "", query === settled)
   const semanticResult = useSemanticSearch(searchType === "semantic" && query === settled && hasQuery ? query : "")
-  const needKeywords = fulltext || (hybrid && (!hybridResult.data || keepPreview))
+  const needKeywords = fulltext || (hybrid && (!hybridResult.data || frozenPreview !== null))
   const ftsResult = useFtsSearch(needKeywords && query === keywords ? query : "", folder, hybrid)
   const ranked = hybrid ? hybridResult : semanticResult
   const active = fulltext ? ftsResult : ranked
-  const matches = ftsResult.data?.matches ?? []
+  const matches = frozenPreview ?? ftsResult.data?.matches ?? []
   const preview = hybrid && needKeywords && matches.length > 0
   const results: ResultItem[] = preview
     ? matches.slice(0, 10)
@@ -120,7 +121,7 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (results.length === 0) return
-    if (preview && (e.key === "ArrowDown" || e.key === "ArrowUp")) setKeepPreview(true)
+    if (preview && !frozenPreview && (e.key === "ArrowDown" || e.key === "ArrowUp")) setFrozenPreview(results)
     if (e.key === "ArrowDown") {
       e.preventDefault()
       setSelectedIndex((i) => Math.min(results.length - 1, i + 1))
@@ -161,7 +162,7 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
                 ref={inputRef}
                 value={query}
                 onChange={(e) => {
-                  setKeepPreview(false)
+                  setFrozenPreview(null)
                   setQuery(e.target.value)
                 }}
                 onKeyDown={handleInputKeyDown}
@@ -178,7 +179,7 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
                   key={t.value}
                   type="button"
                   onClick={() => {
-                    setKeepPreview(false)
+                    setFrozenPreview(null)
                     setSearchType(t.value)
                   }}
                   className={cn(
@@ -222,7 +223,7 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
                   <button
                     className="underline"
                     onClick={() => {
-                      setKeepPreview(false)
+                      setFrozenPreview(null)
                       inputRef.current?.focus()
                     }}
                   >
@@ -248,7 +249,7 @@ export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: 
                     selected={i === selectedIndex}
                     onClick={() => handleResultClick(r)}
                     onHighlight={() => {
-                      if (preview) setKeepPreview(true)
+                      if (preview && !frozenPreview) setFrozenPreview(results)
                       setSelectedIndex(i)
                     }}
                   />
