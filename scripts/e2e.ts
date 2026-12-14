@@ -1273,7 +1273,7 @@ async function runStandardTests(daemonUrl: string) {
     runJson(`write /cat-regress/big.csv --file ${localPath}`);
 
     const cat = runJson("cat /cat-regress/big.csv");
-    assert(cat.totalLines, 250, `Expected totalLines 250 (249 lines + trailing empty split), got ${cat.totalLines}`);
+    assert(cat.totalLines, 249, `Expected totalLines 249 (trailing newline does not add a line), got ${cat.totalLines}`);
     assert(cat.truncated, false, "Default cat through a pipe should not be truncated");
     assert(cat.content.split("\n").length, 250, "Expected 249 lines + trailing empty split, not capped at 200");
   });
@@ -1306,7 +1306,7 @@ async function runStandardTests(daemonUrl: string) {
         timeout: 30_000,
       },
     ).trim();
-    assertIncludes(stderr, "truncated: showing 50 of 250 lines", `Expected a truncation marker, got: ${stderr}`);
+    assertIncludes(stderr, "truncated: showing 50 of 249 lines", `Expected a truncation marker, got: ${stderr}`);
   });
 
   await test("cat --raw: exact stored bytes, no line-number gutter", () => {
