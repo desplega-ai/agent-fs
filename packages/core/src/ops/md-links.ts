@@ -13,8 +13,9 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 /**
  * Raw link and image destinations in a markdown document: inline
  * `[text](dest)` / `![alt](dest)`, reference definitions `[label]: dest`, and
- * HTML `<img src>`. Fenced code blocks and inline code spans are skipped, so
- * documented example syntax is not mistaken for a real link.
+ * HTML `<img src>`. Fenced code blocks, inline code spans and HTML comments
+ * are skipped, so documented or commented-out syntax is not mistaken for a
+ * real link.
  */
 export function extractMarkdownLinkTargets(markdown: string): string[] {
   const text = stripCode(markdown);
@@ -133,7 +134,39 @@ function stripCode(markdown: string): string {
       fence = null;
     }
   }
-  return stripInlineCode(kept.join("\n"));
+  // Comments are stripped last, so a `<!--` inside code (already removed
+  // above) cannot start a comment that swallows real links after it.
+  return stripHtmlComments(stripInlineCode(kept.join("\n")));
+}
+
+/**
+ * Drops HTML comments: `<!--` through the next `-->`, or to the end of the
+ * document when unclosed, as in a browser. Linear time via `indexOf`, like
+ * `stripInlineCode`. Newlines inside a comment are kept so the lines around
+ * it never merge.
+ */
+function stripHtmlComments(text: string): string {
+  const kept: string[] = [];
+  let cursor = 0;
+  for (let start = text.indexOf("<!--"); start !== -1; start = text.indexOf("<!--", cursor)) {
+    kept.push(text.slice(cursor, start));
+    // `<!-->` and `<!--->` are complete (empty) comments in HTML.
+    let end: number;
+    if (text.startsWith("<!-->", start)) {
+      end = start + 5;
+    } else if (text.startsWith("<!--->", start)) {
+      end = start + 6;
+    } else {
+      const close = text.indexOf("-->", start + 4);
+      end = close === -1 ? text.length : close + 3;
+    }
+    for (let i = text.indexOf("\n", start); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) {
+      kept.push("\n");
+    }
+    cursor = end;
+  }
+  kept.push(text.slice(cursor));
+  return kept.join("");
 }
 
 /**

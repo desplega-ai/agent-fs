@@ -124,6 +124,20 @@ describe("markdown link extraction", () => {
     expect(extractMarkdownLinkTargets(md)).toEqual(["a.md", "b c.png", "badge.svg", "link.md", "ref.md", "img.png"]);
   });
 
+  test("links inside HTML comments are ignored", () => {
+    // One-line comment; a real missing link next to a comment still counts.
+    expect(extractMarkdownLinkTargets("[gone](gone.md) <!-- [old](draft.md) -->")).toEqual(["gone.md"]);
+    // Multi-line comment, including an image and an <img> tag.
+    expect(
+      extractMarkdownLinkTargets('<!--\n![chart](chart-old.png)\n<img src="old.png">\n-->\n[real](real.md)')
+    ).toEqual(["real.md"]);
+    // An unclosed comment drops the rest of the document without throwing.
+    expect(extractMarkdownLinkTargets("[real](real.md)\n<!-- [old](draft.md)")).toEqual(["real.md"]);
+    // A comment marker inside code does not start a comment.
+    expect(extractMarkdownLinkTargets("`<!--` [gone](gone.md) -->")).toEqual(["gone.md"]);
+    expect(extractMarkdownLinkTargets("```\n<!-- [old](draft.md) -->\n```\n[gone](gone.md)")).toEqual(["gone.md"]);
+  });
+
   test("resolves relative, rooted and dot segments, skips external", () => {
     expect(resolveLinkTarget("/a/b/doc.md", "../x.md")).toBe("/a/x.md");
     expect(resolveLinkTarget("/a/b/doc.md", "./x.md")).toBe("/a/b/x.md");
