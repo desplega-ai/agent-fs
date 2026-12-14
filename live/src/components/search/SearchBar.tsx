@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect, useCallback, useLayoutEffect } from "react"
-import { Search, X, PanelLeftClose } from "lucide-react"
+import { useContext, useState, useRef, useEffect, useCallback, useLayoutEffect } from "react"
+import { FolderSearch, Search, X, PanelLeftClose } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -12,7 +12,7 @@ import { SearchModeToggle, type SearchTab } from "./SearchModeToggle"
 import { SearchModal } from "./SearchModal"
 import { isFindQueryLongEnough, useFindSearch } from "@/hooks/use-find-search"
 import { useAuth } from "@/contexts/auth"
-import { useSearchInput } from "@/contexts/search-input"
+import { SearchFolderContext, useSearchInput } from "@/contexts/search-input"
 import { uiChromeStore } from "@/stores/ui-chrome"
 import { describeRequestError } from "@/lib/request-errors"
 import {
@@ -22,7 +22,8 @@ import {
   clearSearchFilter,
 } from "@/stores/file-search"
 
-export function SearchBar() {
+export function SearchBar({ currentFolder }: { currentFolder: string }) {
+  const { folder, setFolder } = useContext(SearchFolderContext)
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [tab, setTab] = useState<SearchTab>("files")
@@ -47,7 +48,7 @@ export function SearchBar() {
   }, [query])
 
   // Fuzzy file-name search drives the result list for the Files tab.
-  const findResult = useFindSearch(tab === "files" ? debouncedQuery : "")
+  const findResult = useFindSearch(tab === "files" && query === debouncedQuery ? query : "", folder)
 
   // Hide stale results as soon as the query or drive changes. The debounced
   // request effect below replaces this state with its exact outcome.
@@ -57,9 +58,9 @@ export function SearchBar() {
       return
     }
     setSearchLoading(query, driveId)
-  }, [tab, query, driveId])
+  }, [tab, query, driveId, folder])
 
-  // Files tab: populate the result list from the active drive-wide search.
+  // Files tab: populate the result list from the active search.
   useEffect(() => {
     if (
       tab !== "files" ||
@@ -90,6 +91,7 @@ export function SearchBar() {
     query,
     debouncedQuery,
     driveId,
+    folder,
     findResult.data,
     findResult.error,
     findResult.isError,
@@ -103,13 +105,14 @@ export function SearchBar() {
   }, [])
 
   const handleClear = useCallback(() => {
+    setFolder("")
     setQuery("")
     setDebouncedQuery("")
     setIsSearching(false)
     setTab("files")
     clearSearchFilter()
     inputRef.current?.blur()
-  }, [])
+  }, [setFolder])
 
   const openSearchModal = useCallback((seed: string) => {
     setModalQuery(seed)
@@ -140,15 +143,8 @@ export function SearchBar() {
 
   const handleModalOpenChange = useCallback((open: boolean) => {
     setModalOpen(open)
-    if (!open) {
-      // Per Taras: on close, reset query and go back to normal.
-      setQuery("")
-      setDebouncedQuery("")
-      setIsSearching(false)
-      setTab("files")
-      clearSearchFilter()
-    }
-  }, [])
+    if (!open) handleClear()
+  }, [handleClear])
 
   const handleInputKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -196,7 +192,12 @@ export function SearchBar() {
 
   return (
     <>
-      <div className="flex min-h-[72px] flex-col justify-center gap-2 border-b border-sidebar-border px-3 py-2">
+      <div
+        className="flex min-h-[72px] flex-col justify-center gap-2 border-b border-sidebar-border px-3 py-2"
+        onBlur={(e) => {
+          if (!query && !folder && !e.currentTarget.contains(e.relatedTarget)) setIsSearching(false)
+        }}
+      >
         <div className="flex items-center gap-1">
           <div className="relative flex-1">
             <Search className="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
@@ -208,9 +209,6 @@ export function SearchBar() {
                 setIsSearching(true)
               }}
               onFocus={() => setIsSearching(true)}
-              onBlur={() => {
-                if (!query) setIsSearching(false)
-              }}
               onKeyDown={handleInputKeyDown}
               placeholder="Search..."
               className="pl-8 pr-12"
@@ -256,6 +254,22 @@ export function SearchBar() {
             </TooltipContent>
           </Tooltip>
         </div>
+        {(folder || (isSearching && currentFolder)) && (
+          <button
+            type="button"
+            title={folder ? `Search entire drive instead of ${folder}` : `Search in ${currentFolder}`}
+            aria-label={folder ? "Search entire drive" : `Search in ${currentFolder}`}
+            className="flex min-w-0 items-center gap-1.5 self-start max-w-full rounded-md bg-sidebar-accent px-2 py-1 text-xs hover:bg-accent"
+            onClick={() => {
+              setFolder(folder ? "" : currentFolder)
+              inputRef.current?.focus()
+            }}
+          >
+            <FolderSearch className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{folder ? `In ${folder}` : `Search in ${currentFolder}`}</span>
+            {folder && <X className="size-3 shrink-0" />}
+          </button>
+        )}
         {isSearching && (
           <SearchModeToggle
             tab={tab}
@@ -265,11 +279,13 @@ export function SearchBar() {
         )}
       </div>
 
-      <SearchModal
-        open={modalOpen}
-        onOpenChange={handleModalOpenChange}
-        initialQuery={modalQuery}
-      />
+      {modalOpen && (
+        <SearchModal
+          onOpenChange={handleModalOpenChange}
+          initialQuery={modalQuery}
+          initialFolder={folder}
+        />
+      )}
     </>
   )
 }

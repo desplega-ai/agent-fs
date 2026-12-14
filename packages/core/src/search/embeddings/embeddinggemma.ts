@@ -21,8 +21,8 @@ export class EmbeddingGemmaProvider implements EmbeddingProvider {
 
   constructor(private worker: EmbeddingGemmaWorker = embeddingGemmaWorker) {}
 
-  embedQuery(text: string): Promise<number[]> {
-    return this.worker.call("query", { text });
+  embedQuery(text: string, signal?: AbortSignal): Promise<number[]> {
+    return this.worker.call("query", { text }, signal);
   }
 
   async embedDocuments(texts: string[], { title }: { title: string }): Promise<number[][]> {

@@ -1,3 +1,4 @@
+import { workerSearch } from "./cancellation.js";
 import type { Database } from "bun:sqlite";
 import type { DB } from "../db/index.js";
 import { hasLegacyFts } from "../db/fts-migration.js";
@@ -144,11 +145,12 @@ function runQuery(msg) {
 }
 
 function rankAndSnippet(msg) {
-  // The SQL text varies with pathPrefix (the LIKE filter is baked in), so the
+  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
   const top = prepare(msg.sql).all(...msg.binds);
   const out = [];
   for (const row of top) {
+    if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
     if (row.bytes <= snippetMaxBytes) {
       const hit = prepare(snippetSql).get(msg.pattern, row.id);
@@ -186,6 +188,7 @@ self.onmessage = (event) => {
     return;
   }
   try {
+    if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return;
     postMessage({ id: msg.id, rows: runQuery(msg) });
   } catch (err) {
     postMessage({ id: msg.id, error: String((err && err.message) || err) });
@@ -201,6 +204,7 @@ type Pending = {
   // Kept so a search queued when the worker dies can still run inline.
   db: DB;
   params: FtsWorkerParams;
+  signal?: AbortSignal;
 };
 
 interface FtsWorker {
@@ -269,6 +273,7 @@ function stopAndRunPendingInline(state: FtsWorker): void {
   state.worker.terminate();
   for (const p of state.pending.values()) {
     try {
+      p.signal?.throwIfAborted();
       p.resolve(ftsQuery(p.db, p.params));
     } catch (err) {
       p.reject(err as Error);
@@ -295,7 +300,8 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
  * The keyword half of search: on the worker when one runs for `sqlite`, else
  * inline on the caller's connection. Resolves to the same rows either way.
  */
-export function runFts(db: DB, params: FtsWorkerParams): Promise<FtsMatch[]> {
+export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
+  signal?.throwIfAborted();
   const raw = (db as unknown as { $client: Database }).$client;
   const state = workers.get(raw);
   if (!state || state.broken || hasLegacyFts(raw)) {
@@ -303,8 +309,8 @@ export function runFts(db: DB, params: FtsWorkerParams): Promise<FtsMatch[]> {
   }
   const id = state.nextId++;
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
-  return new Promise<FtsMatch[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject, db, params });
-    state.worker.postMessage({ id, sql, binds, ...params });
-  });
+  return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
+    state.pending.set(id, { resolve, reject, db, params, signal });
+    state.worker.postMessage({ id, sql, binds, cancelled, ...params });
+  }), () => state.pending.delete(id));
 }

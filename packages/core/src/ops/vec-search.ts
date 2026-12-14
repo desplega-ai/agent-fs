@@ -1,6 +1,7 @@
 import type { OpContext } from "./types.js";
 import { findVectorCandidates } from "../search/vector-candidates.js";
-import { similarityFromDistance, toUnitVector } from "../search/vectors.js";
+import { queryVector } from "../search/query-vector.js";
+import { similarityFromDistance } from "../search/vectors.js";
 import type { ChunkKind } from "../search/pipeline.js";
 
 export interface VecSearchParams {
@@ -41,10 +42,9 @@ export async function vecSearch(
   const limit = params.limit ?? 10;
 
   // 1. Embed the query
-  const queryEmbedding = await provider.embedQuery(params.query);
-  const queryVec = toUnitVector(queryEmbedding, provider.dimensions);
+  const queryVec = await queryVector(ctx, provider, params.query);
 
-  const results = (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit)).map(
+  const results = (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit, ctx.signal)).map(
     (candidate) => ({
       path: candidate.path,
       score: similarityFromDistance(candidate.distance),

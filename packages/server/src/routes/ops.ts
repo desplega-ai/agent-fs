@@ -39,6 +39,7 @@ export function opsRoutes(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
 
     // RBAC is enforced inside dispatchOp — no need to check here
     const ctx = {
+      signal: c.req.raw.signal,
       db,
       s3,
       orgId: resolved.orgId,
@@ -55,8 +56,15 @@ export function opsRoutes(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
     if (op === "upload-finish") {
       (c.env as { timeout?: (req: Request, seconds: number) => void } | undefined)?.timeout?.(c.req.raw, 0);
     }
-    const result = await dispatchOp(ctx, op, params);
-    return c.json(result as any);
+    try {
+      const result = await dispatchOp(ctx, op, params);
+      return c.json(result as any);
+    } catch (error) {
+      if (ctx.signal.aborted && ["fts", "search", "vec-search"].includes(op)) {
+        return new Response(null, { status: 499 });
+      }
+      throw error;
+    }
   });
 
   return router;

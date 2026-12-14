@@ -90,6 +90,34 @@ describe("fts search worker", () => {
     expect(viaWorker).toEqual(inline);
   });
 
+  test.each(["current", "legacy"])("matches exact folder case before the %s result limit", async (layout) => {
+    const { db, path, driveId } = setup();
+    const sqlite = raw(db);
+    const docs = Array.from({ length: 50 }, (_, i) => [`/docs/${i}.md`, "profile profile"]);
+    docs.push(["/Docs/target.md", "profile with extra text to lower its rank"]);
+    try {
+      if (layout === "legacy") {
+        sqlite.exec(`CREATE VIRTUAL TABLE ${LEGACY_FTS_TABLE} USING fts5(path UNINDEXED, content, drive_id UNINDEXED)`);
+        for (const [file, content] of docs) {
+          sqlite.run("INSERT INTO files(path, drive_id, size, author, created_at, modified_at) VALUES (?, ?, 1, 'qa', 0, 0)", [file, driveId]);
+          sqlite.run(`INSERT INTO ${LEGACY_FTS_TABLE} VALUES (?, ?, ?)`, [file, content, driveId]);
+        }
+      } else {
+        indexDocs(db, driveId, docs);
+        startFtsSearchWorker(sqlite, path);
+      }
+      const params = { pattern: "profile", driveId };
+      const all = await runFts(db, params);
+      expect(all).toHaveLength(50);
+      expect(all.every(r => r.path.startsWith("/docs/"))).toBe(true);
+      const scoped = await runFts(db, { ...params, pathPrefix: "/Docs/" });
+      expect(scoped.map(r => r.path)).toEqual(["/Docs/target.md"]);
+    } finally {
+      stopFtsSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
   test("large documents are snippeted on the worker, not fetched to the main thread", async () => {
     const { db, path, driveId } = setup();
     // Past FTS_SNIPPET_MAX_BYTES, so the worker takes the plainSnippet branch.

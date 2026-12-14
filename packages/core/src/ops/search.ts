@@ -1,7 +1,8 @@
 import type { OpContext } from "./types.js";
 import { runFts } from "../search/fts-worker.js";
 import { findVectorCandidates } from "../search/vector-candidates.js";
-import { similarityFromDistance, toUnitVector } from "../search/vectors.js";
+import { queryVector } from "../search/query-vector.js";
+import { similarityFromDistance } from "../search/vectors.js";
 import type { ChunkKind } from "../search/pipeline.js";
 
 // Cosine floor calibrated on EmbeddingGemma 2, the only provider that stores image vectors.
@@ -164,10 +165,9 @@ async function vectorSearch(
   limit: number
 ): Promise<(RankedItem & { similarity: number })[]> {
   const provider = ctx.embeddingProvider!;
-  const queryEmbedding = await provider.embedQuery(query);
-  const queryVec = toUnitVector(queryEmbedding, provider.dimensions);
+  const queryVec = await queryVector(ctx, provider, query);
 
-  return (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit)).map(
+  return (await findVectorCandidates(ctx.db, ctx.driveId, queryVec, limit, ctx.signal)).map(
     (candidate) => ({
       path: candidate.path,
       similarity: similarityFromDistance(candidate.distance),
@@ -198,13 +198,14 @@ async function keywordSearch(
     const results = await runFts(ctx.db, {
       pattern: ftsPattern,
       driveId: ctx.driveId,
-    });
+    }, ctx.signal);
 
     return results.slice(0, limit).map((r) => ({
       path: r.path,
       snippet: r.snippet,
     }));
   } catch {
+    ctx.signal?.throwIfAborted();
     // FTS5 MATCH can fail with certain query syntax; fall back to empty
     return [];
   }

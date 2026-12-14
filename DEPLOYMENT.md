@@ -245,9 +245,38 @@ A page that declares `<meta name="robots" content="noindex">` is left out of sea
 
 ## Vector search cost
 
-`vec-search` and the semantic half of `search` compare the query with every stored chunk vector, in one scan per search. The cost grows with the total chunk count across all drives: on a dedicated CPU, 150k chunks take about 400 ms per scan.
+The daemon uses HNSW for `vec-search` and the semantic part of `search` on eligible drives.
+The largest eligible drive starts first. Other drives start on demand. A drive needs at least 10,000 chunks.
 
-The scan runs on a worker thread with its own read-only connection, so a slow search never stalls other requests or `/health`. Right after start, the worker scans once to load the vectors into the OS page cache. On a large index that takes a while (about 25 s for 470 MB of vectors on a Fly volume), and searches sent meanwhile wait for it.
+On the first deployment, the daemon builds a graph from existing vectors in SQLite. It does not rerun the embedding model for this step.
+Search stays available through exact SQLite scans. A cold scan can take seconds.
+A build can take several minutes and compete with inference on single-CPU machines.
+During graph file reads and writes, a separate worker can serve exact searches.
+
+### Restarts and disk use
+
+Keep `agent-fs.db.hnsw/` beside `agent-fs.db` on the persistent volume.
+The worker saves each graph after its first build and after batches of at least 4,096 additional vectors.
+On restart it verifies the checksum and model format against SQLite, loads the graph and adds newer chunks.
+If a checkpoint is missing, corrupt, incompatible or has too many deleted entries, the worker rebuilds that graph.
+If a save fails, the worker keeps serving the graph from memory.
+
+The worker reserves space for up to 250,000 chunks across all drives. At that limit, float32 vectors alone use about 732 MiB.
+Allow additional memory for graph edges, SQLite pages and the embedding model.
+Allow enough disk space for both the previous and replacement graph during a save.
+The files contain embeddings and can retain deleted entries. Protect them like the database.
+You can omit them from backups or remove the cache directory while the daemon is stopped. SQLite remains the source of truth.
+
+### Ranking and fallback
+
+HNSW can miss a nearby file. The worker checks candidate membership and scores live candidates with their original vectors in SQLite.
+It also scores up to 32 new chunks while the graph catches up.
+Search uses an exact scan during the initial build or a larger backlog, and when too few live candidates remain.
+Large requests, follow-up scans with exclusions, unavailable native modules and drives beyond the memory budget also use exact scans.
+Set `AGENT_FS_VECTOR_INDEX=exact` and restart the daemon to disable HNSW.
+
+When a dashboard request disconnects, the server skips queued search work. Shared inference continues until the last reader cancels.
+A native call already in progress can finish.
 
 0.16.7 had an opt-in `AGENT_FS_VECTOR_INDEX=int8` index. It was slower than the exact scan on a real disk, so 0.16.8 removes it and drops its table on start.
 

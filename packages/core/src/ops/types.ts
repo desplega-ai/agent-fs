@@ -3,6 +3,7 @@ import type { DB } from "../db/index.js";
 import type { EmbeddingProvider } from "../search/embeddings/provider.js";
 
 export interface OpContext {
+  signal?: AbortSignal;
   db: DB;
   s3: StorageAdapter;
   orgId: string;

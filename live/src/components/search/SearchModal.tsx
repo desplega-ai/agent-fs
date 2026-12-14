@@ -30,7 +30,7 @@ interface ResultItem {
 }
 
 interface SearchModalProps {
-  open: boolean
+  initialFolder: string
   onOpenChange: (open: boolean) => void
   initialQuery?: string
 }
@@ -46,93 +46,54 @@ const SEARCH_TYPES: { value: SearchType; label: string; description: string }[] 
  * its own input, type selector, and results pane. Closing the modal clears
  * its state — the parent SearchBar resets to the Files tab.
  */
-export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchModalProps) {
+export function SearchModal({ initialFolder, onOpenChange, initialQuery = "" }: SearchModalProps) {
   const { selectFile } = useBrowser()
   const { driveName } = useAuth()
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState(initialQuery)
-  const [debouncedQuery, setDebouncedQuery] = useState(initialQuery)
-  const [searchType, setSearchType] = useState<SearchType>("hybrid")
+  const [folder, setFolder] = useState(initialFolder)
+  const [searchType, setSearchType] = useState<SearchType>(folder ? "fulltext" : "hybrid")
+  // A background keyword refresh can reorder cached rows even after Hybrid finishes.
+  const [frozenPreview, setFrozenPreview] = useState<ResultItem[] | null>(null)
+  const [keywords, setKeywords] = useState(initialQuery)
+  const [settled, setSettled] = useState(initialQuery)
 
-  // Reset state every time the modal opens.
   useEffect(() => {
-    if (open) {
-      setQuery(initialQuery)
-      setDebouncedQuery(initialQuery)
-      // Focus input on next paint to win the race against base-ui autofocus.
-      requestAnimationFrame(() => inputRef.current?.focus())
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [])
+
+  // Show cheap keyword matches first. Avoid starting a vector scan for each
+  // pause while typing. A query copied from the sidebar is ready immediately.
+  useEffect(() => {
+    const short = query.trim().length < 4
+    const fast = setTimeout(() => setKeywords(query), short ? 200 : 100)
+    const slow = setTimeout(() => setSettled(query), short ? 350 : 200)
+    return () => {
+      clearTimeout(fast)
+      clearTimeout(slow)
     }
-  }, [open, initialQuery])
-
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedQuery(query), 200)
-    return () => clearTimeout(t)
   }, [query])
 
-  const searchQuery = debouncedQuery.trim() ? debouncedQuery : ""
-  const hybridResult = useHybridSearch(searchType === "hybrid" ? searchQuery : "")
-  const ftsResult = useFtsSearch(searchType === "fulltext" ? searchQuery : "")
-  const semanticResult = useSemanticSearch(searchType === "semantic" ? searchQuery : "")
-
-  const activeSearch = (() => {
-    switch (searchType) {
-      case "hybrid":
-        return {
-          results: (hybridResult.data?.results ?? []).map<ResultItem>((r) => ({
-            path: r.path,
-            snippet: r.snippet,
-            score: r.score,
-            kind: r.kind,
-            page: r.page,
-          })),
-          fetching: hybridResult.isFetching,
-          error: hybridResult.error,
-          success: hybridResult.isSuccess,
-          hint: hybridResult.data?.hint,
-          tookMs: hybridResult.data?.tookMs,
-          retry: hybridResult.refetch,
-        }
-      case "fulltext":
-        return {
-          results: (ftsResult.data?.matches ?? []).map<ResultItem>((m) => ({
-            path: m.path,
-            snippet: m.snippet,
-          })),
-          fetching: ftsResult.isFetching,
-          error: ftsResult.error,
-          success: ftsResult.isSuccess,
-          hint: ftsResult.data?.hint
-            ? "Full-text matches exact terms. Try Hybrid for semantic matching."
-            : undefined,
-          tookMs: ftsResult.data?.tookMs,
-          retry: ftsResult.refetch,
-        }
-      case "semantic":
-        return {
-          results: (semanticResult.data?.results ?? []).map<ResultItem>((r) => ({
-            path: r.path,
-            snippet: r.snippet,
-            score: r.score,
-            kind: r.kind,
-            page: r.page,
-          })),
-          fetching: semanticResult.isFetching,
-          error: semanticResult.error,
-          success: semanticResult.isSuccess,
-          hint: semanticResult.data?.hint,
-          tookMs: semanticResult.data?.tookMs,
-          retry: semanticResult.refetch,
-        }
-    }
-  })()
   const hasQuery = query.trim().length > 0
-  const waitingForDebounce = query !== debouncedQuery
-  const results = waitingForDebounce ? [] : activeSearch.results
-  const loading = hasQuery && (waitingForDebounce || activeSearch.fetching)
-  const error = waitingForDebounce ? null : activeSearch.error
-  const success = !waitingForDebounce && activeSearch.success
-  const hint = success ? activeSearch.hint : undefined
-  const tookMs = success ? activeSearch.tookMs : undefined
+  const hybrid = searchType === "hybrid"
+  const fulltext = searchType === "fulltext"
+  const hybridResult = useHybridSearch(hybrid && hasQuery ? query : "", query === settled)
+  const semanticResult = useSemanticSearch(searchType === "semantic" && query === settled && hasQuery ? query : "")
+  const needKeywords = fulltext || (hybrid && (!hybridResult.data || frozenPreview !== null))
+  const ftsResult = useFtsSearch(needKeywords && query === keywords ? query : "", folder, hybrid)
+  const ranked = hybrid ? hybridResult : semanticResult
+  const active = fulltext ? ftsResult : ranked
+  const matches = frozenPreview ?? ftsResult.data?.matches ?? []
+  const preview = hybrid && needKeywords && matches.length > 0
+  const results: ResultItem[] = preview
+    ? matches.slice(0, 10)
+    : fulltext ? matches : ranked.data?.results ?? []
+  const loading = hasQuery && !active.data && !active.isError
+  const hint = fulltext && ftsResult.data?.hint && !folder
+    ? "Full-text matches exact terms. Try Hybrid for semantic matching."
+    : ranked.data?.hint
+  const tookMs = preview ? undefined : active.data?.tookMs
 
   const handleResultClick = (result: ResultItem) => {
     selectFile(result.path, { page: result.page })
@@ -160,6 +121,7 @@ export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchMod
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (results.length === 0) return
+    if (preview && !frozenPreview && (e.key === "ArrowDown" || e.key === "ArrowUp")) setFrozenPreview(results)
     if (e.key === "ArrowDown") {
       e.preventDefault()
       setSelectedIndex((i) => Math.min(results.length - 1, i + 1))
@@ -180,7 +142,7 @@ export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchMod
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogPortal>
         <DialogBackdrop />
         <DialogPrimitive.Popup
@@ -199,7 +161,10 @@ export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchMod
               <Input
                 ref={inputRef}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setFrozenPreview(null)
+                  setQuery(e.target.value)
+                }}
                 onKeyDown={handleInputKeyDown}
                 placeholder="Search file content..."
                 className="h-10 pl-10 text-sm"
@@ -209,40 +174,73 @@ export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchMod
               )}
             </div>
             <div className="flex items-center gap-1">
-              {SEARCH_TYPES.map((t) => (
+              {SEARCH_TYPES.filter((t) => !folder || t.value === "fulltext").map((t) => (
                 <button
                   key={t.value}
                   type="button"
-                  onClick={() => setSearchType(t.value)}
+                  onClick={() => {
+                    setFrozenPreview(null)
+                    setSearchType(t.value)
+                  }}
                   className={cn(
                     "rounded-md px-2 py-1 text-xs transition-colors",
                     searchType === t.value
                       ? "bg-muted text-foreground"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                   )}
+                  aria-pressed={searchType === t.value}
                   title={t.description}
                 >
                   {t.label}
                 </button>
               ))}
-              <span className="ml-auto truncate pl-2 text-[11px] text-muted-foreground">
-                Across {driveName ?? "current drive"}
-              </span>
+              {folder ? (
+                <>
+                  <span className="ml-auto truncate text-xs" title={folder}>In {folder}</span>
+                  <button
+                    className="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
+                    onClick={() => setFolder("")}
+                  >
+                    Search entire drive
+                  </button>
+                </>
+              ) : (
+                <span className="ml-auto truncate pl-2 text-[11px] text-muted-foreground">
+                  Across {driveName ?? "current drive"}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Results */}
           <div className="flex-1 overflow-y-auto">
-            {hint && <SearchHint hint={hint} />}
+            {preview ? (
+              <div role="status" className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                <span>Keyword matches</span>
+                {hybridResult.isError ? (
+                  <button className="underline" onClick={() => void hybridResult.refetch()}>Hybrid failed. Retry</button>
+                ) : hybridResult.data ? (
+                  <button
+                    className="underline"
+                    onClick={() => {
+                      setFrozenPreview(null)
+                      inputRef.current?.focus()
+                    }}
+                  >
+                    Show Hybrid results
+                  </button>
+                ) : "Ranking Hybrid results…"}
+              </div>
+            ) : hint && <SearchHint hint={hint} />}
             {!hasQuery ? (
               <EmptyHint />
-            ) : loading ? (
+            ) : loading && !preview ? (
               <ResultSkeleton />
-            ) : error ? (
-              <SearchError error={error} onRetry={() => void activeSearch.retry()} />
-            ) : success && results.length === 0 ? (
+            ) : active.isError && !preview ? (
+              <SearchError error={active.error} onRetry={() => void active.refetch()} />
+            ) : active.isSuccess && results.length === 0 ? (
               <NoResults query={query} />
-            ) : success ? (
+            ) : preview || active.isSuccess ? (
               <ul ref={resultsListRef} className="divide-y divide-border/60">
                 {results.map((r, i) => (
                   <ResultRow
@@ -250,7 +248,10 @@ export function SearchModal({ open, onOpenChange, initialQuery = "" }: SearchMod
                     result={r}
                     selected={i === selectedIndex}
                     onClick={() => handleResultClick(r)}
-                    onMouseEnter={() => setSelectedIndex(i)}
+                    onHighlight={() => {
+                      if (preview && !frozenPreview) setFrozenPreview(results)
+                      setSelectedIndex(i)
+                    }}
                   />
                 ))}
               </ul>
@@ -298,12 +299,12 @@ function ResultRow({
   result,
   selected,
   onClick,
-  onMouseEnter,
+  onHighlight,
 }: {
   result: ResultItem
   selected: boolean
   onClick: () => void
-  onMouseEnter?: () => void
+  onHighlight?: () => void
 }) {
   const filename = result.path.split("/").pop() ?? result.path
   const dirPath = result.path.slice(0, result.path.length - filename.length).replace(/\/$/, "")
@@ -316,7 +317,8 @@ function ResultRow({
       <button
         type="button"
         onClick={onClick}
-        onMouseEnter={onMouseEnter}
+        onMouseMove={onHighlight}
+        onFocus={onHighlight}
         className={cn(
           "flex w-full items-start gap-3 px-3 py-2.5 text-left transition-colors focus-visible:outline-none",
           selected ? "bg-muted/80" : "hover:bg-muted/60",

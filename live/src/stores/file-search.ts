@@ -1,13 +1,13 @@
 /**
  * Files-tab search store. When the user types into the sidebar's "Files" tab,
- * the SearchBar populates this store with the drive-wide `find` results. The
+ * the SearchBar populates this store with the ranked `find` results. The
  * FileTree renders them as a flat result list above the tree, which stays
  * rendered and unfiltered, so a search costs one request and a failed search
  * never hides the drive.
  *
  * Four states:
  *   - idle: query is empty or too short → no search panel
- *   - loading: a drive-wide `find` request is running
+ *   - loading: a `find` request is running
  *   - success: `find` returned → FileTree lists matchedPaths (best first), or
  *     a "no matches" state when it is empty
  *   - error: `find` failed → FileTree shows the error inline, with Retry and a

@@ -21,7 +21,7 @@ export class CheaperInferenceEmbeddingProvider implements EmbeddingProvider {
     });
   }
 
-  private async embed(input: string | string[]): Promise<number[][]> {
+  private async embed(input: string | string[], signal?: AbortSignal): Promise<number[][]> {
     let result: OpenAI.CreateEmbeddingResponse;
     try {
       result = await this.client.embeddings.create({
@@ -29,8 +29,9 @@ export class CheaperInferenceEmbeddingProvider implements EmbeddingProvider {
         input,
         dimensions: this.dimensions,
         encoding_format: "float",
-      });
+      }, { signal });
     } catch (error) {
+      signal?.throwIfAborted();
       // Provider response bodies can contain credentials or document text.
       const status = error instanceof OpenAI.APIError ? error.status : undefined;
       throw new EmbeddingProviderError(
@@ -50,8 +51,8 @@ export class CheaperInferenceEmbeddingProvider implements EmbeddingProvider {
     });
   }
 
-  async embedQuery(text: string): Promise<number[]> {
-    return (await this.embed(text))[0];
+  async embedQuery(text: string, signal?: AbortSignal): Promise<number[]> {
+    return (await this.embed(text, signal))[0];
   }
 
   async embedDocuments(texts: string[], _opts: { title: string }): Promise<number[][]> {

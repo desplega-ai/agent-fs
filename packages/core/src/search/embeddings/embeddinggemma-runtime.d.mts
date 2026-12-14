@@ -16,14 +16,15 @@ export interface WorkerScope {
 
 export function imageSize(data: Uint8Array): { width: number; height: number } | null;
 export function embeddingGemmaSource(cacheDir: string, vision: boolean): string;
-export class EmbeddingGemmaRuntime implements EmbeddingProvider {
+export class EmbeddingGemmaRuntime {
   readonly name: string;
   readonly dimensions: number;
   constructor(options: RuntimeOptions, loadModule?: (path: string) => Promise<unknown>);
   scheduleIdle(run: () => Promise<void>): Promise<void>;
   probe(): Promise<TransformersResult>;
   loadCanvas(): Promise<unknown>;
-  embedQuery: EmbeddingProvider["embedQuery"];
+  embedQuery(text: string): Promise<number[]>;
+  embedQuery(text: string, cancelled: Int32Array): Promise<number[] | undefined>;
   embedDocuments: EmbeddingProvider["embedDocuments"];
   embedParts: NonNullable<EmbeddingProvider["embedParts"]>;
   renderPdfPages(bytes: Uint8Array, n: number): Promise<{ page: number; data: Uint8Array }[]>;

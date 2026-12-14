@@ -1,7 +1,6 @@
 import type { DB } from "../db/index.js";
 import { Database } from "bun:sqlite";
 import { hasLegacyFts, LEGACY_FTS_TABLE } from "../db/fts-migration.js";
-import { likePrefix } from "../ops/paths.js";
 
 function getRawDb(db: DB): Database {
   return (db as any).$client as Database;
@@ -79,11 +78,11 @@ const FTS5_SNIPPET_SQL = (table: string) =>
 
 /**
  * Step-1 SQL, shared by the main-thread and worker paths so the two cannot
- * answer a different query. `prefixPattern` is the escaped `LIKE` value from
- * `likePrefix`, not the raw path prefix.
+ * answer a different query. Filter by literal, case-sensitive prefix before
+ * ranking fills the result limit with matches from a sibling folder.
  */
-function ftsTopRowsSql(prefixPattern?: string): string {
-  const pathFilter = prefixPattern ? " AND d.path LIKE ? ESCAPE '\\'" : "";
+function ftsTopRowsSql(pathPrefix?: string): string {
+  const pathFilter = pathPrefix ? " AND instr(d.path, ?) = 1" : "";
   return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes
        FROM files_fts AS f
        JOIN files_fts_docs AS d ON d.id = f.rowid
@@ -105,21 +104,15 @@ interface FtsCandidateRow {
   bytes: number;
 }
 
-/**
- * SQL and binds for step 1, shared by the main-thread and worker paths so the
- * two cannot answer a different query. `pathPrefix` is the raw prefix; it is
- * escaped here.
- */
 export function ftsCandidateQuery(
   pattern: string,
   driveId: string,
   pathPrefix?: string
 ): { sql: string; binds: unknown[] } {
   if (!pathPrefix) return { sql: ftsTopRowsSql(), binds: [pattern, driveId] };
-  const prefixPattern = likePrefix(pathPrefix);
   return {
-    sql: ftsTopRowsSql(prefixPattern),
-    binds: [pattern, driveId, prefixPattern],
+    sql: ftsTopRowsSql(pathPrefix),
+    binds: [pattern, driveId, pathPrefix],
   };
 }
 
@@ -262,7 +255,7 @@ function legacyFtsQuery(
   const table = LEGACY_FTS_TABLE;
   // FTS5 MATCH requires content columns only (not UNINDEXED ones).
   // Filter by drive_id and path prefix after the MATCH.
-  const pathFilter = params.pathPrefix ? " AND path LIKE ? ESCAPE '\\'" : "";
+  const pathFilter = params.pathPrefix ? " AND instr(path, ?) = 1" : "";
   const sql = `
     SELECT path, ${FTS5_SNIPPET_SQL(table)} as snippet, rank
     FROM ${table}
@@ -271,7 +264,7 @@ function legacyFtsQuery(
     LIMIT ${FTS_MAX_RESULTS}
   `;
   const binds: unknown[] = [params.pattern, params.driveId];
-  if (params.pathPrefix) binds.push(likePrefix(params.pathPrefix));
+  if (params.pathPrefix) binds.push(params.pathPrefix);
   const rows = raw.prepare(sql).all(...(binds as any[])) as FtsMatch[];
   return rows.map((row) => ({ ...row, snippet: markedToHtml(row.snippet ?? "") }));
 }

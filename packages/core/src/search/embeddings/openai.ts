@@ -40,12 +40,12 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     this.client = new OpenAI({ apiKey });
   }
 
-  async embedQuery(text: string): Promise<number[]> {
+  async embedQuery(text: string, signal?: AbortSignal): Promise<number[]> {
     const result = await this.client.embeddings.create({
       model: "text-embedding-3-small",
       input: text,
       dimensions: 768,
-    });
+    }, { signal });
     return result.data[0].embedding;
   }
 

@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, gte, lt } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, FindParams, FindResult, FindMatch } from "./types.js";
 import { normalizePrefix } from "./paths.js";
@@ -170,7 +170,11 @@ export async function find(
     .where(
       and(
         eq(schema.files.driveId, ctx.driveId),
-        eq(schema.files.isDeleted, false)
+        eq(schema.files.isDeleted, false),
+        // The normalized prefix ends in "/". The next character, "0",
+        // gives the exclusive upper bound for the (drive_id, path) index.
+        prefix === "/" ? undefined : gte(schema.files.path, prefix),
+        prefix === "/" ? undefined : lt(schema.files.path, prefix.slice(0, -1) + "0")
       )
     )
     .all();

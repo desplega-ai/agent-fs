@@ -38,6 +38,16 @@ describe("fetchFind", () => {
     expect(client.calls).toEqual([{ op: "find", params: { query: "zephyr", limit: FIND_RESULT_LIMIT } }])
   })
 
+  test("passes the exact folder to both ranked search and the old glob fallback", async () => {
+    const client = fakeClient("https://old.example", { supportsFind: false })
+    const path = "Notes/100%_Done"
+    await fetchFind(client, "org", "drive", "report", undefined, path)
+    expect(client.calls).toEqual([
+      { op: "find", params: { query: "report", limit: FIND_RESULT_LIMIT, path } },
+      { op: "glob", params: { pattern: "**/*report*", path } },
+    ])
+  })
+
   test("falls back to the old substring glob on a server without find, and remembers it", async () => {
     const client = fakeClient("https://old.example", { supportsFind: false, globPaths: ["/a/report.md"] })
     const result = await fetchFind(client, "org", "drive", "report")

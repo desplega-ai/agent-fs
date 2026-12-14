@@ -178,7 +178,7 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `grep` | `agent-fs grep <pattern> <path>` | Regex search in indexed file content (the extracted text for PDF and HTML) |
-| `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive |
+| `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive. The path prefix is case-sensitive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
 | `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity. `--since` accepts `<integer><s\|m\|h\|d\|w>` (`90m`, `24h`, `2w`) or an ISO-8601 date; malformed or out-of-range values fail locally. |
@@ -190,6 +190,13 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 - `fts` — keyword search across all files (fast, FTS5-based)
 - `search` — general-purpose search combining keywords and meaning (recommended default)
 - `vec-search` — pure semantic search when you want conceptual matches only
+
+Local models reuse recent query embeddings for the same user and drive across `search` and `vec-search`.
+The server checks for database changes before it reuses vector matches. It reads current file metadata on each request.
+On large drives, the server can use HNSW to select likely matches for `search` and `vec-search`.
+It scores those candidates with the original vectors. Approximate selection can miss a nearby file.
+The server saves the graph across restarts. Searches can run more slowly during a rebuild.
+Set `AGENT_FS_VECTOR_INDEX=exact` on the server to require exhaustive vector search.
 
 Search uses the active organization and drive. Check `org current` and `drive current`, or pass explicit `--org` and `--drive` flags.
 `glob`, `ls`, and `tree` read every S3 listing page. A drive with more than 1,000 objects remains searchable.
@@ -259,7 +266,8 @@ agent-fs fts 'ai AND tinkerers'
 
 Double an embedded quote inside an FTS quoted term. Backslash escaping does not escape an FTS quote.
 Glob patterns are case-sensitive. Full-text matches indexed tokens. Neither mode corrects spelling errors.
-`find` ignores case and accents. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.
+`find` ignores case and accents in the query. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.
+If you know the folder, use `--path` with its exact case. This limits the database search to that folder and its descendants.
 
 ### SQL Queries (DuckDB)
 

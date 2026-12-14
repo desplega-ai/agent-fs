@@ -13,7 +13,7 @@ export const FIND_RESULT_LIMIT = 50
 const unsupportedEndpoints = new Set<string>()
 
 /**
- * Fuzzy, ranked file-name search over the whole drive. On a server without
+ * Fuzzy, ranked file-name search within a folder or the whole drive. On a server without
  * `find`, falls back to the case-sensitive `**\/*query*` glob this tab used
  * before, unranked and capped the same way.
  */
@@ -23,13 +23,15 @@ export async function fetchFind(
   driveId: string | undefined,
   query: string,
   signal?: AbortSignal,
+  folder = "",
 ): Promise<FindResult> {
+  const scope = folder ? { path: folder } : {}
   if (!unsupportedEndpoints.has(client.endpoint)) {
     try {
       return await client.callOp<FindResult>(
         orgId,
         "find",
-        { query, limit: FIND_RESULT_LIMIT },
+        { query, limit: FIND_RESULT_LIMIT, ...scope },
         driveId,
         { signal },
       )
@@ -41,7 +43,7 @@ export async function fetchFind(
   const { matches } = await client.callOp<GlobResult>(
     orgId,
     "glob",
-    { pattern: `**/*${query}*` },
+    { pattern: `**/*${query}*`, ...scope },
     driveId,
     { signal },
   )

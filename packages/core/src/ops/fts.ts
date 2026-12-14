@@ -32,7 +32,7 @@ export async function fts(
       pattern: params.pattern,
       driveId: ctx.driveId,
       pathPrefix: params.path ? withLeadingSlash(params.path) : undefined,
-    });
+    }, ctx.signal);
   } catch (err) {
     // An invalid FTS5 MATCH expression is a caller error, not a server
     // fault: SQLite throws a plain error that the server would map to a
