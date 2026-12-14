@@ -7,6 +7,12 @@ import {
   type ReactNode,
 } from "react"
 
+/** Each sidebar owns its scope, including the mobile drawer. Paths are drive-relative. */
+export const SearchFolderContext = createContext({
+  folder: "",
+  setFolder: (_path: string) => {},
+})
+
 interface SearchInputContextValue {
   /** Register the input ref so consumers can focus it. */
   register: (el: HTMLInputElement | null) => void

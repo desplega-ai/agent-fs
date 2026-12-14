@@ -30,12 +30,14 @@ export function fileNameMatcher(query: string): (name: string) => boolean {
 export function filterLoadedListings(
   listings: ReadonlyArray<readonly [folder: string, result: LsResult | undefined]>,
   query: string,
+  scope = "",
 ): string[] {
   const matches = fileNameMatcher(query)
   const paths = new Set<string>()
   for (const [folder, result] of listings) {
     if (!result) continue
     const base = folder.replace(/^\/+|\/+$/g, "")
+    if (scope && base !== scope && !base.startsWith(`${scope}/`)) continue
     for (const entry of result.entries) {
       if (entry.type !== "file" || !matches(entry.name)) continue
       paths.add(base ? `${base}/${entry.name}` : entry.name)

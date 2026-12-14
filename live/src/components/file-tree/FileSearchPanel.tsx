@@ -1,9 +1,9 @@
-import { useCallback, useRef } from "react"
+import { useCallback, useContext, useRef } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Loader2, SearchX, TriangleAlert } from "lucide-react"
 import { useAuth } from "@/contexts/auth"
 import { useBrowser } from "@/contexts/browser"
-import { useSearchInput } from "@/contexts/search-input"
+import { SearchFolderContext, useSearchInput } from "@/contexts/search-input"
 import { useFileSearch } from "@/hooks/use-file-search"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -25,11 +25,12 @@ export function FileSearchPanel() {
   const { orgId, driveId, driveName } = useAuth()
   const queryClient = useQueryClient()
   const filter = useFileSearch()
+  const { folder } = useContext(SearchFolderContext)
   const { openContentSearch } = useSearchInput()
 
   if (filter.status === "idle" || !filter.query) return null
 
-  const drive = driveName ?? "this drive"
+  const scope = folder || driveName || "this drive"
   const matchesDrive = !filter.driveId || filter.driveId === driveId
 
   if (filter.status === "loading" || !matchesDrive) {
@@ -39,7 +40,7 @@ export function FileSearchPanel() {
         role="status"
       >
         <Loader2 className="size-3.5 shrink-0 animate-spin" />
-        <span className="min-w-0 truncate">Searching file names in {drive}…</span>
+        <span className="min-w-0 truncate">Searching file names in {scope}…</span>
       </div>
     )
   }
@@ -47,7 +48,7 @@ export function FileSearchPanel() {
   if (filter.status === "error") {
     const retry = () => {
       void queryClient.refetchQueries({
-        queryKey: ["find", orgId, driveId, filter.query],
+        queryKey: ["find", orgId, driveId, filter.query, folder],
         exact: true,
       })
     }
@@ -56,7 +57,7 @@ export function FileSearchPanel() {
     const listings = queryClient
       .getQueriesData<LsResult>({ queryKey: ["ls", orgId, driveId] })
       .map(([key, data]) => [String(key[3] ?? ""), data] as const)
-    const localMatches = filterLoadedListings(listings, filter.query)
+    const localMatches = filterLoadedListings(listings, filter.query, folder)
 
     return (
       <div className="border-b border-sidebar-border">
@@ -91,7 +92,7 @@ export function FileSearchPanel() {
         <div className="space-y-1">
           <p className="text-sm font-medium">No file names match</p>
           <p className="text-xs text-muted-foreground break-all">
-            Nothing in {drive} is named like "{filter.query}".
+            Nothing in {scope} is named like "{filter.query}".
           </p>
         </div>
         <Button

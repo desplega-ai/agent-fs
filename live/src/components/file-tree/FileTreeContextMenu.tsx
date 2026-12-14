@@ -1,6 +1,9 @@
+import { useContext } from "react"
+import { SearchFolderContext, useSearchInput } from "@/contexts/search-input"
 import { useQuery } from "@tanstack/react-query"
 import {
   ExternalLink,
+  Search,
   Download,
   Link as LinkIcon,
   Share2,
@@ -57,6 +60,8 @@ export function FileTreeMenuItems({
   const { selectFile } = useBrowser()
   const { data: health } = useQuery(healthQueryOptions(client))
   const favorites = useFavorites()
+  const { setFolder } = useContext(SearchFolderContext)
+  const { focus } = useSearchInput()
 
   const { path: fullPath, name, isDir } = target
 
@@ -107,6 +112,16 @@ export function FileTreeMenuItems({
         <OpenIcon className="h-4 w-4" />
         Open
       </ContextMenuItem>
+      {isDir && (
+        <ContextMenuItem onClick={() => {
+          setFolder(fullPath)
+          // Let the menu restore focus to its trigger first.
+          requestAnimationFrame(focus)
+        }}>
+          <Search className="h-4 w-4" />
+          Search in this folder
+        </ContextMenuItem>
+      )}
       <ContextMenuItem onClick={handleCopyLink} disabled={!deepLink}>
         <LinkIcon className="h-4 w-4" />
         Copy link

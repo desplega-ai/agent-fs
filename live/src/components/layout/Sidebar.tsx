@@ -5,6 +5,8 @@ import { FavoriteFiles } from "@/components/file-tree/FavoriteFiles"
 import { FolderActions } from "@/components/file-mutations/FolderActions"
 import { SearchBar } from "@/components/search/SearchBar"
 import { Button } from "@/components/ui/button"
+import { useAuth } from "@/contexts/auth"
+import { SearchFolderContext } from "@/contexts/search-input"
 import { useBrowser } from "@/contexts/browser"
 import { cleanPath, parentOf } from "@/lib/paths"
 import { useFileSearch } from "@/hooks/use-file-search"
@@ -13,6 +15,12 @@ import { useFavorites } from "@/hooks/use-favorites"
 type SidebarView = "tree" | "recent" | "favorites"
 
 export function Sidebar({ children }: { children?: React.ReactNode }) {
+  const { credential, orgId, driveId } = useAuth()
+  return <DriveSidebar key={JSON.stringify([credential.id, orgId, driveId])}>{children}</DriveSidebar>
+}
+
+function DriveSidebar({ children }: { children?: React.ReactNode }) {
+  const [folder, setFolder] = useState("")
   const [view, setView] = useState<SidebarView>("tree")
   const { selectedFile, selectFile } = useBrowser()
   const search = useFileSearch()
@@ -32,12 +40,11 @@ export function Sidebar({ children }: { children?: React.ReactNode }) {
   }, [selectedFile])
 
   // Search results render at the top of the panel. When the query changes,
-  // scroll there so matches are not hidden above a tree scrolled far down.
-  // Only query changes trigger this, so the user's own scrolling is kept.
+  // or the folder changes, scroll there so matches stay visible.
   const panelRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (search.query) panelRef.current?.scrollTo({ top: 0 })
-  }, [search.query])
+  }, [search.query, folder])
 
   // New / Upload in the sidebar act on the folder the user is looking at:
   // the open folder, or the open file's parent, else the drive root.
@@ -82,9 +89,9 @@ export function Sidebar({ children }: { children?: React.ReactNode }) {
 
   const tabLabels: Record<SidebarView, string> = { tree: "Tree", recent: "Recent", favorites: "Favorites" }
 
-  return (
+  const sidebar = (
     <aside className="flex h-full w-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
-      <SearchBar />
+      <SearchBar currentFolder={contextFolder} />
       {children}
       <div className="flex shrink-0 items-center gap-1.5 border-b border-sidebar-border px-3 py-2">
         <div
@@ -135,5 +142,11 @@ export function Sidebar({ children }: { children?: React.ReactNode }) {
         )}
       </div>
     </aside>
+  )
+
+  return (
+    <SearchFolderContext.Provider value={{ folder, setFolder }}>
+      {sidebar}
+    </SearchFolderContext.Provider>
   )
 }

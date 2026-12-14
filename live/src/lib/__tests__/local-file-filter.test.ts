@@ -40,6 +40,13 @@ describe("filterLoadedListings", () => {
     expect(paths).toEqual(["archive/old-report.txt", "report.md", "reports/q3-report.pdf"])
   })
 
+  test("keeps local results inside the requested folder and its descendants", () => {
+    const files = listing(["report.md", "file"])
+    const folders = ["", "Docs", "/Docs/sub/", "Docs-old", "docs", "Projects/Docs"]
+    expect(filterLoadedListings(folders.map((name) => [name, files]), "report", "Docs"))
+      .toEqual(["Docs/report.md", "Docs/sub/report.md"])
+  })
+
   test("returns nothing when no loaded name matches", () => {
     expect(filterLoadedListings([["", listing(["a.md", "file"])]], "zz")).toEqual([])
   })

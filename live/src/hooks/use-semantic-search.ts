@@ -7,7 +7,7 @@ export function useSemanticSearch(query: string) {
 
   return useQuery({
     queryKey: ["vec-search", orgId, driveId, query],
-    queryFn: () => client.callOp<SearchResult>(orgId!, "vec-search", { query }, driveId),
+    queryFn: ({ signal }) => client.callOp<SearchResult>(orgId!, "vec-search", { query }, driveId, { signal }),
     enabled: !!query && !!orgId && !!driveId,
   })
 }
