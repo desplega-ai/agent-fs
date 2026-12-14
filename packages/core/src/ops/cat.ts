@@ -29,7 +29,8 @@ export async function cat(
       );
     }
 
-    const lines = content.split("\n");
+    const endsWithNewline = content.endsWith("\n");
+    const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
     const totalLines = lines.length;
 
     const offset = params.offset ?? 0;
@@ -37,9 +38,10 @@ export async function cat(
 
     const sliced = lines.slice(offset, offset + limit);
     const truncated = offset + limit < totalLines;
+    const reachesLastLine = sliced.length > 0 && offset + sliced.length >= totalLines;
 
     return {
-      content: sliced.join("\n"),
+      content: sliced.join("\n") + (endsWithNewline && reachesLastLine ? "\n" : ""),
       totalLines,
       truncated,
     };

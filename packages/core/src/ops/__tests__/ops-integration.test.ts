@@ -441,6 +441,36 @@ describe("ls operation", () => {
   });
 });
 
+describe("cat operation", () => {
+  test("cat counts lines before a trailing newline", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/cat-trailing.txt", content: "a\nb\nc\n" });
+
+    const exact = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt", limit: 3 });
+    expect(exact).toMatchObject({ content: "a\nb\nc\n", totalLines: 3, truncated: false });
+
+    const two = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt", limit: 2 });
+    expect(two).toMatchObject({ content: "a\nb", totalLines: 3, truncated: true });
+
+    const all = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt" });
+    expect(all).toMatchObject({ content: "a\nb\nc\n", totalLines: 3, truncated: false });
+
+    const last = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt", offset: 2, limit: 1 });
+    expect(last).toMatchObject({ content: "c\n", totalLines: 3, truncated: false });
+
+    const past = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt", offset: 10 });
+    expect(past).toMatchObject({ content: "", totalLines: 3, truncated: false });
+  });
+
+  test("cat keeps no-trailing-newline behavior", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/cat-no-trailing.txt", content: "a\nb\nc" });
+
+    const all = await dispatchOp(ctx, "cat", { path: "/cat-no-trailing.txt" });
+    expect(all).toMatchObject({ content: "a\nb\nc", totalLines: 3, truncated: false });
+  });
+});
+
 describe("tail operation", () => {
   test("tail returns last N lines", async () => {
     const { ctx } = createTestContext();
