@@ -8,7 +8,8 @@ import * as sqliteVec from "sqlite-vec";
  * a restart, while the table is read from disk. On the main thread that
  * blocked every request, health checks included.
  *
- * The worker also runs one scan right after it opens, so the first real
+ * For small first passes the worker can reuse recent hits until the next
+ * commit. It also runs one scan right after it opens, so the first real
  * search finds the vectors in the OS page cache.
  *
  * Without a started worker (tests, in-memory databases), `runKnn` runs the
@@ -46,7 +47,35 @@ LIMIT ?`;
 // single-file CLI: it only needs bun:sqlite and the extension path.
 const WORKER_SOURCE = `
 import { Database } from "bun:sqlite";
-let knn;
+let knn, version, lastVersion;
+// Cover the default Hybrid pool (30 files x 8 chunks), but bound memory
+// even for large limits or follow-up scans with many excluded paths.
+const MAX_CACHED_HITS = 256;
+const MAX_QUERIES = 32;
+const recent = new Map();
+
+// The connection is read-only, so all commits come from other connections
+// and change PRAGMA data_version. Read it BEFORE the scan: if a commit races
+// with this query, the next request discards the old results.
+function nearest(msg) {
+  const scan = () => knn.all(msg.query, msg.driveId, msg.excluded, msg.k);
+  if (msg.excluded !== "[]" || msg.k > MAX_CACHED_HITS) return scan();
+  const current = version.get()?.data_version;
+  if (!Number.isInteger(current)) return scan();
+  if (current !== lastVersion) {
+    recent.clear();
+    lastVersion = current;
+  }
+  const bytes = Buffer.from(msg.query.buffer, msg.query.byteOffset, msg.query.byteLength);
+  const key = JSON.stringify([msg.driveId, msg.k, bytes.toString("base64")]);
+  const hit = recent.get(key);
+  if (hit) return hit;
+  const rows = scan();
+  if (recent.size >= MAX_QUERIES) recent.delete(recent.keys().next().value);
+  recent.set(key, rows);
+  return rows;
+}
+
 self.onmessage = (event) => {
   const msg = event.data;
   if (msg.type === "open") {
@@ -55,6 +84,7 @@ self.onmessage = (event) => {
       db.loadExtension(msg.extensionPath);
       db.exec("PRAGMA busy_timeout = 5000");
       knn = db.prepare(msg.sql);
+      version = db.prepare("PRAGMA data_version");
       // Warm the page cache: one full scan with a throwaway query.
       db.prepare("SELECT count(*) FROM (SELECT chunk_id FROM chunk_vectors WHERE embedding MATCH ? AND k = 1)")
         .get(new Float32Array(msg.dimensions));
@@ -65,7 +95,7 @@ self.onmessage = (event) => {
     return;
   }
   try {
-    const rows = knn.all(msg.query, msg.driveId, msg.excluded, msg.k);
+    const rows = nearest(msg);
     postMessage({ id: msg.id, rows });
   } catch (err) {
     postMessage({ id: msg.id, error: String(err && err.message || err) });

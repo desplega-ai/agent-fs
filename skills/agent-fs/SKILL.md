@@ -191,6 +191,9 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 - `search` — general-purpose search combining keywords and meaning (recommended default)
 - `vec-search` — pure semantic search when you want conceptual matches only
 
+Local models reuse recent query embeddings for the same user and drive across `search` and `vec-search`.
+The server checks for database changes before it reuses vector matches. It reads current file metadata on each request.
+
 Search uses the active organization and drive. Check `org current` and `drive current`, or pass explicit `--org` and `--drive` flags.
 `glob`, `ls`, and `tree` read every S3 listing page. A drive with more than 1,000 objects remains searchable.
 `ls` reads metadata only for immediate file objects, in bounded queries using exact paths.

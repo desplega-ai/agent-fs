@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Database } from "bun:sqlite";
 import { schema, type DB } from "../db/index.js";
 import { escapeSnippetText } from "./fts.js";
@@ -89,7 +89,9 @@ function addDistinctFiles(
           schema.contentChunks.id,
           hits.map((hit) => hit.chunk_id)
         ),
-        eq(schema.contentChunks.driveId, driveId),
+        // The unary + prevents a drive-wide index scan for large IN lists.
+        // Both sides are text. SQLite can look up the winning IDs by rowid.
+        sql`+${schema.contentChunks.driveId} = ${driveId}`,
         eq(schema.files.isDeleted, false)
       )
     )

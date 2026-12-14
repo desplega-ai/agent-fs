@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { vecSearch } from "../../ops/vec-search.js";
 import type { OpContext } from "../../ops/types.js";
 import { indexFile } from "../fts.js";
 import { findVectorCandidates } from "../vector-candidates.js";
-import { startVectorSearchWorker, stopVectorSearchWorker } from "../vector-worker.js";
+import { runKnn, startVectorSearchWorker, stopVectorSearchWorker } from "../vector-worker.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -110,6 +111,78 @@ describe("vector search worker", () => {
     } finally {
       stopVectorSearchWorker(raw(db));
     }
+  });
+
+  test("looks up the top 240 chunks by primary key instead of scanning the drive", async () => {
+    const { db, driveId, query } = setup(85);
+    const sqlite = raw(db);
+    const plans: string[] = [];
+    const traced = drizzle(sqlite, {
+      schema,
+      logger: { logQuery(sql, params) {
+        const rows = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as SQLQueryBindings[]) as { detail: string }[];
+        plans.push(...rows.map(r => r.detail));
+      } },
+    });
+    expect(await findVectorCandidates(traced, driveId, query, 30)).toHaveLength(30);
+    expect(plans.some(p => p.includes("SEARCH content_chunks USING INTEGER PRIMARY KEY"))).toBe(true);
+  });
+
+  test("respects the query, drive, limit, exclusions and commits on repeated scans", async () => {
+    const { db, path, driveId, query } = setup(4);
+    const sqlite = raw(db);
+    const params = { driveId, query, k: 1, excludedPaths: [] };
+    startVectorSearchWorker(sqlite, path);
+    try {
+      const first = await runKnn(sqlite, params);
+      expect(first[0].distance).toBe(0);
+      expect(await runKnn(sqlite, params)).toEqual(first);
+      expect(await runKnn(sqlite, { ...params, driveId: "other" })).toEqual([]);
+      expect(await runKnn(sqlite, { ...params, k: 2 })).toHaveLength(2);
+      const other = query.slice();
+      other[1] = 2;
+      expect((await runKnn(sqlite, { ...params, query: other }))[0].chunk_id).not.toBe(first[0].chunk_id);
+      const excluded = await runKnn(sqlite, { ...params, excludedPaths: ["/f0.md"] });
+      expect(excluded[0].distance).toBe(1);
+
+      // Change only the vector. Reading live metadata cannot mask a stale hit.
+      sqlite.prepare("DELETE FROM chunk_vectors WHERE chunk_id = ?").run(first[0].chunk_id);
+      expect((await runKnn(sqlite, params))[0].distance).toBeCloseTo(0.1);
+    } finally {
+      stopVectorSearchWorker(sqlite);
+    }
+  });
+
+  test("shares local inference across search modes, scoped to provider, user, drive and exact text", async () => {
+    const { db, driveId, orgId, userId, query } = setup(1);
+    let calls = 0;
+    const provider = {
+      name: "embeddinggemma", dimensions: query.length,
+      async embedQuery() {
+        calls++;
+        if (calls === 1) return [];
+        return Array.from(query);
+      },
+      async embedDocuments() { return []; },
+    };
+    const ctx = { db, driveId, orgId, userId, s3: new MockS3Client(), embeddingProvider: provider };
+    const params = { query: "profile" };
+    await expect(search(ctx, params)).rejects.toThrow("dimensions");
+    const [hybrid, semantic] = await Promise.all([search(ctx, params), vecSearch(ctx, params)]);
+    expect(hybrid.results[0].path).toBe(semantic.results[0].path);
+    await search(ctx, params);
+    expect(calls).toBe(2);
+
+    await search({ ...ctx, driveId: "other" }, params);
+    await search({ ...ctx, userId: "other" }, params);
+    await search({ ...ctx, embeddingProvider: { ...provider } }, params);
+    await search(ctx, { query: "Profile" });
+    expect(calls).toBe(6);
+
+    const remote = { ...ctx, embeddingProvider: { ...provider, name: "openai" } };
+    await search(remote, params);
+    await search(remote, params);
+    expect(calls).toBe(8);
   });
 
   test("sees rows committed after it opened", async () => {
