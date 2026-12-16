@@ -17,9 +17,10 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { getConfigPath, getHome } from "@/core";
+import { getConfig, getConfigPath, getHome } from "@/core";
 import { resolveFuseBinary, verifyFuseBinaryHash } from "../lib/fuse-binary.js";
 import { buildHelperSpawnArgs } from "../lib/fuse-args.js";
+import { resolveApiHeaders } from "../lib/api-headers.js";
 import { resolveRemoteCreds } from "../lib/remote-config.js";
 import { readNfsState } from "../lib/macos-mount.js";
 import type { ApiClient } from "../api-client.js";
@@ -157,7 +158,12 @@ export function mountCommand(
         cmd.help();
         return;
       }
-      await runMount(path, opts);
+      try {
+        await runMount(path, opts);
+      } catch (err) {
+        console.error(`Error: ${(err as Error).message}`);
+        process.exitCode = 1;
+      }
     });
 
   cmd
@@ -313,6 +319,9 @@ async function runMount(pathArg: string, opts: MountOpts): Promise<void> {
   let socketPath: string | undefined;
 
   if (wantsRemote) {
+    if (resolveApiHeaders(getConfig().apiHeaders)) {
+      throw new Error("Remote FUSE mounts do not support extra API headers. Use mount --serve-only for NFS.");
+    }
     if (opts.apiKey) {
       console.error(
         "Warning: --api-key on the command line is deprecated and leaks via " +

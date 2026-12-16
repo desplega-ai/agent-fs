@@ -278,3 +278,24 @@ test("multipart init falls back only for UNSUPPORTED_OPERATION", async () => {
   expect((await runCli(...contextFlags, "write", "/large.bin", "--file", file)).code).toBe(0);
   expect(rawPuts).toBe(1);
 }, 30_000);
+
+
+test.skipIf(process.platform !== "linux")("remote FUSE rejects effective extra headers from either source", async () => {
+  delete process.env.AGENT_FS_API_URL;
+  const mountpoint = mkdtempSync(join(home, "mount-"));
+  const config = join(home, "config.json");
+  const args = ["mount", mountpoint, "--remote"];
+  const stderr = "Error: Remote FUSE mounts do not support extra API headers. Use mount --serve-only for NFS.\n";
+
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  expect(await runCli(...args)).toMatchObject({ code: 1, stderr });
+  delete process.env[headersEnv];
+  writeFileSync(config, JSON.stringify({ apiHeaders: { [header]: value } }));
+  expect(await runCli(...args)).toMatchObject({ code: 1, stderr });
+
+  process.env[headersEnv] = "{}";
+  expect(await runCli(...args)).toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("--remote requires both an API URL and an API key."),
+  });
+});
