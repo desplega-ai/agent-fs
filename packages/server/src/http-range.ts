@@ -48,7 +48,7 @@ export type RangedRead =
   | { kind: "partial"; result: GetObjectResult; range: ByteRange; size: number }
   /** The range selects nothing in an object of `size` bytes: 416. */
   | { kind: "unsatisfiable"; size: number }
-  /** Serve the whole file: no usable range, or the object kept changing. `size` is the last HEAD. */
+  /** Serve the whole file: no usable range, a read without its total size, or the object kept changing. `size` is the last HEAD. */
   | { kind: "whole"; size: number };
 
 /** S3 answers a range that starts past the end with `416 InvalidRange`. */
@@ -70,7 +70,8 @@ function rangeFor(header: string | undefined, size: number, maxBytes: number): R
  * of the object its bytes came from (`totalSize`), and the header is parsed
  * again against that size: the bytes are served only if they are exactly the
  * range the header selects in that object, so a 206 always names the bytes it
- * holds and their object's size. Otherwise (or when storage refuses the range
+ * holds and their object's size. A read that reports no `totalSize` (S3
+ * `Content-Range: bytes 0-1/*`) gets the whole file. Otherwise (or when storage refuses the range
  * with 416) the whole exchange runs again against a fresh HEAD, up to
  * `RANGE_READ_ATTEMPTS` times. An object that keeps changing past that gets
  * the whole file, which is always consistent.
@@ -96,10 +97,10 @@ export async function readRange(
       if (isRangeNotSatisfiable(err)) continue;
       throw err;
     }
-    // shortcut: an adapter that does not report `totalSize` gets a second HEAD,
-    // which a further write between the read and it can still mislead; every
-    // adapter in this repo reports it.
-    const total = result.totalSize ?? (await s3.headObject(key)).size;
+    // A size from any other call (a HEAD before or after) can belong to another
+    // version of the object, so a read that does not name its own gets no 206.
+    const total = result.totalSize;
+    if (total === undefined) return { kind: "whole", size };
     const served = rangeFor(header, total, maxBytes);
     if (
       served !== null &&
