@@ -22,6 +22,13 @@ const API_ERROR_CODES = new Set([
 type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
 
 async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiHeadersError> {
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    return new ApiHeadersError(
+      `The API or proxy returned a redirect (HTTP ${res.status}). Check the API URL and proxy credentials.`,
+      res.status,
+    );
+  }
   const fallback = `Agent FS API request failed (HTTP ${res.status})`;
   if (res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     await res.body?.cancel().catch(() => {});
@@ -52,8 +59,10 @@ async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiH
   }
   if (code === "EDIT_CONFLICT" && res.status === 409) {
     const versions = /^Expected version (-?\d{1,16}) but file is at version (\d{1,16})$/.exec(body.message);
-    if (versions) message = `Expected version ${versions[1]} but file is at version ${versions[2]}`;
-    message += "\n  Suggestion: Re-read the file to get the current version and retry";
+    if (versions) {
+      message = `Expected version ${versions[1]} but file is at version ${versions[2]}`;
+      message += "\n  Suggestion: Re-read the file to get the current version and retry";
+    }
   }
   return new ApiHeadersError(message, res.status, code);
 }
@@ -255,7 +264,7 @@ export class ApiClient {
       { method: "PUT", headers, body: bytes as BodyInit },
       false,
       undefined,
-      { path, driveId }
+      { path: decodeURIComponent(encoded), driveId }
     );
 
     let body: any;
@@ -301,7 +310,7 @@ export class ApiClient {
     const encoded = encodeRawPath(path);
     const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
-    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true, undefined, { path, driveId });
+    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true, undefined, { path: decodeURIComponent(encoded), driveId });
 
     if (!res.ok) {
       let body: any;

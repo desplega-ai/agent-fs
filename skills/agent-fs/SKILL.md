@@ -772,7 +772,9 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
 ### Extra API request headers
 
-Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests to the API. It replaces the `apiHeaders` map in the config file. The configured API key keeps priority for `Authorization`. With extra headers set, failed responses show the HTTP status and the CLI stops at redirects.
+Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests. A nonblank value replaces the `apiHeaders` map in the config file. Use `{}` to clear the map for one command. The CLI refuses reserved headers, including `Authorization` and `X-Agent-FS-*`. With extra headers set, it stops at redirects and reports recognized API error codes and HTTP status without proxy text.
+
+The macOS LaunchAgent carries the environment value. Linux `mount --remote` refuses extra headers. Use `mount --serve-only` to serve the drive over NFS with those headers.
 
 ### Upload limit configuration
 

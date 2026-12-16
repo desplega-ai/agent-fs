@@ -404,7 +404,7 @@ function readConfigFile(): Partial<AgentFSConfig> {
   try {
     return JSON.parse(raw) as Partial<AgentFSConfig>;
   } catch {
-    throw new Error("config.json must be valid JSON");
+    throw new Error(`${configPath} must be valid JSON`);
   }
 }
 

@@ -185,7 +185,7 @@ test("proxy redirects stay on the configured API origin", async () => {
   });
   try {
     serve(() => Response.redirect(new URL("/redirect-target", other.url), 302));
-    await expect(new ApiClient().get("/json")).rejects.toThrow(/HTTP 302/);
+    await expect(new ApiClient().get("/json")).rejects.toThrow(/HTTP 302.*Check the API URL and proxy credentials/);
     expect(received).toBe(0);
   } finally {
     other.stop(true);
@@ -213,8 +213,8 @@ const contextFlags = ["--org", org, "--drive", drive];
 test("cat and download show the missing file path with extra headers", async () => {
   process.env[headersEnv] = JSON.stringify({ [header]: value });
   serve(() => Response.json({ error: "NOT_FOUND", message: "File not found: /missing.txt", suggestion: value }, { status: 404 }));
-  for (const command of ["cat", "download"]) {
-    expect(await runCli(...contextFlags, command, "/missing.txt"))
+  for (const [command, path] of [["cat", "/missing.txt"], ["download", "//missing.txt"]]) {
+    expect(await runCli(...contextFlags, command, path))
       .toMatchObject({ code: 1, stderr: "Error: File not found: /missing.txt\n" });
   }
 });
@@ -238,7 +238,7 @@ test("JSON proxy text stays hidden and recognized API codes keep their status", 
   serve(() => Response.json({ error: "EDIT_CONFLICT", message: value, suggestion: value }, { status: 409 }));
   const error = await new ApiClient().putRaw(org, drive, "file", new Uint8Array(1)).catch((err) => err);
   expect(error).toMatchObject({ code: "EDIT_CONFLICT", status: 409 });
-  expect(error.message).not.toContain(value);
+  expect(error.message).toBe("Agent FS API request failed (HTTP 409): EDIT_CONFLICT");
 });
 
 test("cat reports a missing drive with extra headers", async () => {
@@ -298,4 +298,26 @@ test.skipIf(process.platform !== "linux")("remote FUSE rejects effective extra h
     code: 1,
     stderr: expect.stringContaining("--remote requires both an API URL and an API key."),
   });
+});
+
+
+test("cat uses the Error prefix when the account lookup fails", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  const envKey = "AGENT_FS_DEFAULT_ORG_ID";
+  const saved = process.env[envKey];
+  delete process.env[envKey];
+  try {
+    serve(() => new Response(value, { status: 403 }));
+    expect(await runCli("cat", "/file.txt"))
+      .toMatchObject({ code: 1, stderr: "Error: Agent FS API request failed (HTTP 403)\n" });
+  } finally {
+    if (saved !== undefined) process.env[envKey] = saved;
+  }
+});
+
+test("invalid config reports its path without printing its text", async () => {
+  const path = join(home, "config.json");
+  writeFileSync(path, `{"apiHeaders":"${value}"`);
+  expect(await runCli("config", "list"))
+    .toMatchObject({ code: 1, stderr: `Error: ${path} must be valid JSON\n` });
 });

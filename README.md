@@ -63,13 +63,15 @@ AGENT_FS_API_HEADERS='{"X-Example-Header":"example-value"}' \
 agent-fs auth whoami
 ```
 
-To save the map in `~/.agent-fs/config.json`, set `apiHeaders` to the same JSON object. The environment variable replaces the entire saved map when set. Use `{}` to turn off saved headers for a command. Config commands hide the stored values.
+For credentials, load the environment variable from your secret store or add an `apiHeaders` object to `~/.agent-fs/config.json`. Use a private config file to keep values out of shell history. Config commands hide the stored values.
 
-```bash
-agent-fs config set apiHeaders '{"X-Example-Header":"example-value"}'
-```
+A nonblank environment value replaces the saved map. A blank value uses the saved map. Use `{}` to turn off saved headers for a command.
 
-The CLI sends the headers on its JSON API calls, event streams, and raw file transfers. Headers set by the CLI take priority, including `Authorization` from the API key, regardless of letter case. Requests with extra headers stay on the configured API origin. The CLI stops at redirects and shows only the HTTP status on failure.
+The CLI refuses `Authorization`, `Content-Type`, `Accept`, `If-Match`, `X-Agent-FS-*`, and transport headers such as `Host`, regardless of letter case. Set the bearer key with `AGENT_FS_API_KEY`.
+
+The CLI sends extra headers on JSON API calls, event streams, and raw file transfers. It stops at redirects and reports API errors with safe details.
+
+A macOS LaunchAgent installed by `mount --install` carries the environment value in its private plist. Linux `mount --remote` refuses extra headers. Use `mount --serve-only` to run an NFS server that uses the headers.
 
 ## Architecture
 

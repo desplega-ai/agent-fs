@@ -36,7 +36,13 @@ program
   .option("--drive <id-or-name>", "Override drive context (finds its org when --org is absent)")
   .option("--json", "Output raw JSON");
 
-const client = new ApiClient();
+let client: ApiClient;
+try {
+  client = new ApiClient();
+} catch (err) {
+  console.error(`Error: ${(err as Error).message}`);
+  process.exit(1);
+}
 
 // Resolve the default org ID via the API
 //
@@ -79,7 +85,7 @@ async function defaultOrgId(strict = false): Promise<{ id: string; fromAccount: 
   } catch (err: any) {
     if (strict) throw err;
     if (err instanceof ApiHeadersError || err?.message?.includes("Cannot connect")) {
-      console.error(err.message);
+      console.error(`Error: ${err.message}`);
       process.exit(1);
     }
   }
