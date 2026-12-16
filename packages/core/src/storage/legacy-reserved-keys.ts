@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   realpath,
   rename,
@@ -11,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, resolve, sep } from "node:path";
 import { ValidationError } from "../errors.js";
+import type { ByteRange } from "./adapter.js";
 
 /**
  * Keys that files-sdk 2.0.0 stored as ordinary files and files-sdk 3 refuses.
@@ -149,12 +151,76 @@ async function withCommitLock<T>(bodyPath: string, fn: () => Promise<T>): Promis
   }
 }
 
-/** Read a legacy key; `undefined` when no file is there. */
+/**
+ * Read `range` of the file at `path` and nothing else: the buffer holds at most
+ * the range, cut short where the file ends. `total` is the size of the file the
+ * bytes came from: both come from one open handle, so a write that replaces the
+ * file (a rename over it) cannot pair one file's bytes with another's size.
+ * `undefined` when `path` is not a file.
+ */
+async function readSlice(
+  path: string,
+  range: ByteRange,
+): Promise<{ body: Uint8Array; total: number; mtimeMs: number } | undefined> {
+  const handle = await open(path, "r");
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return undefined;
+    const available = Math.max(0, info.size - range.start);
+    const body = new Uint8Array(Math.min(range.end - range.start + 1, available));
+    let filled = 0;
+    while (filled < body.length) {
+      const { bytesRead } = await handle.read(body, filled, body.length - filled, range.start + filled);
+      if (bytesRead === 0) break; // Truncated in place under the read.
+      filled += bytesRead;
+    }
+    return { body: filled === body.length ? body : body.subarray(0, filled), total: info.size, mtimeMs: info.mtimeMs };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Read `range` of any key under `root` (the files-sdk layout, the legacy keys
+ * included), with the size of the file it came from. Containment is the same
+ * as `legacyGet`. `undefined` when no file is there.
+ */
+export async function readRangeUnderRoot(
+  root: string,
+  key: string,
+  range: ByteRange,
+): Promise<{ body: Uint8Array; total: number; mtimeMs: number } | undefined> {
+  const bodyPath = keyPath(root, key);
+  try {
+    const realBody = await realpath(bodyPath);
+    if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
+    return await readSlice(realBody, range);
+  } catch (err) {
+    if (isMissing(err) || (err as { code?: unknown } | null)?.code === "EISDIR") return undefined;
+    throw err;
+  }
+}
+
+/** Read a legacy key, or only `range` of it; `undefined` when no file is there. */
 export async function legacyGet(
   root: string,
   key: string,
-): Promise<(LegacyObject & { body: Uint8Array }) | undefined> {
+  range?: ByteRange,
+): Promise<(LegacyObject & { body: Uint8Array; totalSize?: number }) | undefined> {
   const bodyPath = keyPath(root, key);
+  if (range) {
+    const slice = await readRangeUnderRoot(root, key, range);
+    if (!slice) return undefined;
+    const sidecar = await readSidecar(bodyPath);
+    return {
+      body: slice.body,
+      size: slice.body.byteLength,
+      totalSize: slice.total,
+      contentType: sidecar?.contentType ?? DEFAULT_CONTENT_TYPE,
+      etag: sidecar?.etag,
+      lastModified: sidecar?.lastModified ?? slice.mtimeMs,
+    };
+  }
   try {
     const realBody = await realpath(bodyPath);
     if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);

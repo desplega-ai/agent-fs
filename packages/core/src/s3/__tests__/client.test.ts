@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
+  GetObjectCommand,
   ListObjectsV2Command,
   type ListObjectsV2CommandOutput,
 } from "@aws-sdk/client-s3";
@@ -137,6 +138,33 @@ describe("S3 Client", () => {
     const stamp = signingDate.toISOString().replace(/[-:]|\.\d{3}/g, "");
     expect(parsed.searchParams.get("X-Amz-Date")).toBe(stamp);
     expect(parsed.searchParams.get("X-Amz-Expires")).toBe("30");
+  });
+
+  test("getObject sends a range as the Range header and returns only those bytes", async () => {
+    const client = createClient();
+    const sent: GetObjectCommand[] = [];
+    (client as unknown as { client: unknown }).client = {
+      send(command: GetObjectCommand) {
+        sent.push(command);
+        return Promise.resolve({
+          Body: { transformToByteArray: async () => new Uint8Array([2, 3, 4]) },
+          ContentLength: 3,
+          ContentType: "video/mp4",
+          ...(command.input.Range && { ContentRange: "bytes 2-4/10" }),
+        });
+      },
+    };
+
+    const got = await client.getObject("org/drives/d/v.mp4", undefined, { range: { start: 2, end: 4 } });
+    expect(sent[0].input.Range).toBe("bytes=2-4");
+    expect([...got.body]).toEqual([2, 3, 4]);
+    expect(got.contentType).toBe("video/mp4");
+    // The size of the object the bytes came from, from the same answer.
+    expect(got.totalSize).toBe(10);
+
+    const whole = await client.getObject("org/drives/d/v.mp4");
+    expect(sent[1].input.Range).toBeUndefined();
+    expect(whole.totalSize).toBeUndefined();
   });
 
   test("lists every page and preserves the request fields", async () => {

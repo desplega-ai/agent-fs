@@ -31,6 +31,45 @@ describe("LocalStorageAdapter", () => {
     });
   });
 
+  test("getObject with a range reads only those bytes, current or by version handle", async () => {
+    const v1 = await adapter.putObject(key("r.txt"), "0123456789");
+    await adapter.putObject(key("r.txt"), "abcdefghij");
+
+    const mid = await adapter.getObject(key("r.txt"), undefined, { range: { start: 2, end: 5 } });
+    expect(dec(mid.body)).toBe("cdef");
+    expect(mid.size).toBe(4);
+    expect(mid.totalSize).toBe(10);
+    // An end past the last byte is clamped.
+    expect(dec((await adapter.getObject(key("r.txt"), undefined, { range: { start: 8, end: 99 } })).body)).toBe("ij");
+    expect(dec((await adapter.getObject(key("r.txt"), v1.versionId, { range: { start: 0, end: 2 } })).body)).toBe("012");
+  });
+
+  test("a range read keeps files-sdk's key rules: a sidecar is not a key, a folder is not a file", async () => {
+    await adapter.putObject(key("dir/s.txt"), "secret sidecar owner");
+    await expect(adapter.getObject(key("dir/s.txt.meta.json"), undefined, { range: { start: 0, end: 9 } })).rejects.toThrow();
+    await expect(adapter.getObject(key("dir"), undefined, { range: { start: 0, end: 9 } })).rejects.toMatchObject({ name: "NoSuchKey" });
+    await expect(adapter.getObject(key("nope.txt"), undefined, { range: { start: 0, end: 9 } })).rejects.toMatchObject({ name: "NoSuchKey" });
+  });
+
+  test("a range of a large file never buffers the rest of it, legacy .fls-tmp keys included", async () => {
+    const big = new Uint8Array(4 * 1024 * 1024 + 10);
+    big.set([7, 8, 9], big.length - 3);
+    for (const name of ["movie.mp4", "movie.fls-tmp"]) {
+      await adapter.putObject(key(name), big);
+      const first = await adapter.getObject(key(name), undefined, { range: { start: 0, end: 0 } });
+      expect(first.body.buffer.byteLength, name).toBe(1);
+      expect(first.size, name).toBe(1);
+      const tail = await adapter.getObject(key(name), undefined, { range: { start: big.length - 3, end: big.length + 99 } });
+      expect([...tail.body], name).toEqual([7, 8, 9]);
+      expect(tail.body.buffer.byteLength, name).toBe(3);
+      expect(tail.totalSize, name).toBe(big.length);
+      // A start past the end reads nothing, and still names the size.
+      const past = await adapter.getObject(key(name), undefined, { range: { start: big.length + 5, end: big.length + 9 } });
+      expect(past.body.length, name).toBe(0);
+      expect(past.totalSize, name).toBe(big.length);
+    }
+  });
+
   test("put → get round-trip returns identical bytes + a hash version handle", async () => {
     const put = await adapter.putObject(key("a.txt"), "hello world", undefined, "text/plain");
     expect(put.versionId).toMatch(/^[0-9a-f]{64}$/); // sha-256 hex

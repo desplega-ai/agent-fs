@@ -8,6 +8,7 @@ import {
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { normalizePath } from "@/core/ops/paths.js";
 import { encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
+import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
 import type { AppEnv } from "../types.js";
 
 export function fileRoutes(
@@ -43,7 +44,14 @@ export function fileRoutes(
     const key = getS3Key(resolved.orgId, resolved.driveId, filePath);
 
     try {
-      const result = await s3.getObject(key);
+      // A `Range` header costs one HEAD for the size; a plain read stays one call.
+      const rangeHeader = rangeToServe(c.req);
+      const read = rangeHeader === undefined ? null : await readRange(s3, key, rangeHeader);
+      if (read?.kind === "unsatisfiable") {
+        return new Response(null, { status: 416, headers: unsatisfiableHeaders(read.size) });
+      }
+      const ranged = read?.kind === "partial" ? read : null;
+      const result = ranged ? ranged.result : await s3.getObject(key);
       const contentType = withUtf8Charset(
         result.contentType || "application/octet-stream"
       );
@@ -62,7 +70,9 @@ export function fileRoutes(
           filePath.split("/").pop() ?? "download"
         )}`,
         "Cache-Control": "private, max-age=60",
+        "Accept-Ranges": "bytes",
       };
+      if (ranged) headers["Content-Range"] = contentRange(ranged.range, ranged.size);
 
       if (head) {
         headers["ETag"] = `"${head.version}"`;
@@ -76,11 +86,12 @@ export function fileRoutes(
       }
 
       return new Response(result.body.slice(), {
-        status: 200,
+        status: ranged ? 206 : 200,
         headers,
       });
     } catch (err: any) {
-      if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+      // `NotFound` is what a HEAD (the `Range` path) throws.
+      if (err?.name === "NoSuchKey" || err?.name === "NotFound" || err?.$metadata?.httpStatusCode === 404) {
         return c.json(
           { error: "NOT_FOUND", message: `File not found: ${filePath}` },
           404

@@ -22,6 +22,7 @@ import type {
   PutObjectResult,
   GetObjectResult,
   HeadObjectResult,
+  ByteRange,
   S3Object,
   S3ObjectVersion,
 } from "./storage/adapter.js";
@@ -117,7 +118,11 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
     return { etag: `"${crypto.randomUUID()}"`, versionId };
   }
 
-  async getObject(key: string, versionId?: string): Promise<GetObjectResult> {
+  async getObject(
+    key: string,
+    versionId?: string,
+    opts?: { range?: ByteRange },
+  ): Promise<GetObjectResult> {
     const entry = this.store.get(key);
     if (!entry) {
       const err = new Error(`NoSuchKey: ${key}`);
@@ -137,11 +142,14 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
     } else if (entry.versions.length > 0) {
       resolvedVersionId = entry.versions[entry.versions.length - 1].versionId;
     }
+    const totalSize = body.length;
+    if (opts?.range) body = body.subarray(opts.range.start, opts.range.end + 1);
 
     return {
       body,
       contentType: contentType ?? "application/octet-stream",
       size: body.length,
+      ...(opts?.range && { totalSize }),
       versionId: resolvedVersionId,
       etag: `"mock-etag"`,
     };

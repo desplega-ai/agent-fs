@@ -1,13 +1,17 @@
 import { Hono } from "hono";
 import { findShareByToken, getShareState, isWellFormedShareToken, siteObjectKey } from "@/core";
-import type { DB, StorageAdapter, ShareRecord } from "@/core";
+import type { ByteRange, DB, StorageAdapter, ShareRecord } from "@/core";
 import { detectMimeType, withUtf8Charset } from "@/core/ops/mime.js";
+import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
 import { ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { escapeHtml, HTML_SANDBOX } from "../share/render.js";
 import { injectHtmlCommentOverlay, isHtmlCommentsRequested } from "../share/html-comment-overlay.js";
 import { injectHtmlLinkTarget, isFrameRequest } from "../share/html-link-target.js";
 
-/** `getObject` buffers the whole body, so anything bigger is refused. */
+/**
+ * `getObject` buffers what it reads: a whole file bigger than this is refused,
+ * and a range of any file is cut to this many bytes.
+ */
 export const SITE_MAX_OBJECT_BYTES = 25 * 1024 * 1024;
 
 /**
@@ -30,21 +34,24 @@ export function siteSecurityHeaders(extra?: Record<string, string>): Record<stri
     "X-Robots-Tag": "noindex",
     "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
     ...extra,
   };
 }
 
-function plain(status: number, message: string): Response {
+function plain(status: number, message: string, extra?: Record<string, string>): Response {
   return new Response(message, {
     status,
-    headers: siteSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8" }),
+    headers: siteSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8", ...extra }),
   });
 }
 
+/** A ranged request still works, so say so: media players then ask for ranges. */
 function tooLarge(): Response {
   return plain(
     413,
-    `This file is larger than ${SITE_MAX_OBJECT_BYTES / 1024 / 1024} MB and cannot be served from a site link`
+    `This file is larger than ${SITE_MAX_OBJECT_BYTES / 1024 / 1024} MB and cannot be served whole from a site link`,
+    { "Accept-Ranges": "bytes" }
   );
 }
 
@@ -172,12 +179,35 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     const key = siteObjectKey(share, wantsIndex ? `${rest}${INDEX}` : rest);
     if (!key) return plain(400, "Bad path");
 
+    // The live UI asks for its comment overlay on HTML pages, and a page loaded
+    // in a frame gets the link script. Those change the bytes, so they are
+    // served whole and never by range.
+    const mime = detectMimeType(key);
+    const injectComments = mime === "text/html" && isHtmlCommentsRequested(url);
+    const injectLinks = mime === "text/html" && isFrameRequest(c.req.raw.headers);
+    const transformed = injectComments || injectLinks;
+
+    let size: number;
+    let range: ByteRange | null = null;
     let body: Uint8Array;
     try {
-      // `getObject` buffers the whole body: refuse an oversized file from its
-      // size alone, before reading a byte of it.
-      if ((await s3.headObject(key)).size > SITE_MAX_OBJECT_BYTES) return tooLarge();
-      body = (await s3.getObject(key)).body;
+      // A range of any file is cut to the cap (players ask for the rest). It is
+      // re-read against the new size if the file shrinks during the read.
+      const read = await readRange(s3, key, transformed ? undefined : rangeToServe(c.req), SITE_MAX_OBJECT_BYTES);
+      size = read.size;
+      if (read.kind === "unsatisfiable") {
+        if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+        return plain(416, "Range not satisfiable", unsatisfiableHeaders(size));
+      }
+      if (read.kind === "partial") {
+        range = read.range;
+        body = read.result.body;
+      } else {
+        // Decide from the size alone, before reading a byte: a whole file only
+        // up to the cap.
+        if (size > SITE_MAX_OBJECT_BYTES) return tooLarge();
+        body = (await s3.getObject(key)).body;
+      }
     } catch (err: any) {
       if (!isMissing(err)) throw err;
       if (wantsIndex) {
@@ -208,28 +238,23 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     }
 
     // The object may have grown between the size check and the read.
-    if (body.length > SITE_MAX_OBJECT_BYTES) return tooLarge();
+    if (!range && body.length > SITE_MAX_OBJECT_BYTES) return tooLarge();
 
     // Reading storage took time: the link may have been revoked or run out
     // meanwhile. Check again against the clock as it is now.
     if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
 
-    // The live UI asks for its comment overlay on HTML pages, and a page loaded
-    // in a frame gets the link script; every other response is the stored
-    // bytes as they are.
-    const mime = detectMimeType(key);
-    if (mime === "text/html") {
-      if (isHtmlCommentsRequested(url)) body = injectHtmlCommentOverlay(body);
-      if (isFrameRequest(c.req.raw.headers)) body = injectHtmlLinkTarget(body, `/site/${token}/`);
-    }
+    if (injectComments) body = injectHtmlCommentOverlay(body);
+    if (injectLinks) body = injectHtmlLinkTarget(body, `/site/${token}/`);
 
-    return new Response(body.slice(), {
-      status: 200,
-      headers: siteSecurityHeaders({
-        "Content-Type": withUtf8Charset(mime),
-        "Content-Length": String(body.length),
-      }),
-    });
+    const headers: Record<string, string> = {
+      "Content-Type": withUtf8Charset(mime),
+      "Content-Length": String(body.length),
+    };
+    if (!transformed) headers["Accept-Ranges"] = "bytes";
+    if (range) headers["Content-Range"] = contentRange(range, size);
+
+    return new Response(body.slice(), { status: range ? 206 : 200, headers: siteSecurityHeaders(headers) });
   });
 
   router.all("*", () =>

@@ -46,8 +46,20 @@ export interface GetObjectResult {
   body: Uint8Array;
   contentType?: string;
   size?: number;
+  /**
+   * A ranged read only: the size of the whole object the slice was cut from,
+   * taken in the same read as the bytes (S3's `Content-Range` total, the open
+   * file's own size). A HEAD made before the read can name another version.
+   */
+  totalSize?: number;
   versionId?: string;
   etag?: string;
+}
+
+/** Inclusive 0-based byte range, as on the HTTP `Range` wire: `{ start: 0, end: 99 }` is the first 100 bytes. */
+export interface ByteRange {
+  start: number;
+  end: number;
 }
 
 export interface HeadObjectResult {
@@ -116,10 +128,15 @@ export interface StorageAdapter {
     contentType?: string,
   ): Promise<PutObjectResult>;
 
+  /**
+   * `opts.range` reads only those bytes: `body` holds the slice, never the
+   * whole object. The caller keeps `range` inside the object (`end` past the
+   * last byte is clamped to it). A ranged read sets `totalSize`.
+   */
   getObject(
     key: string,
     versionId?: string,
-    opts?: { abortSignal?: AbortSignal },
+    opts?: { abortSignal?: AbortSignal; range?: ByteRange },
   ): Promise<GetObjectResult>;
 
   deleteObject(key: string): Promise<void>;

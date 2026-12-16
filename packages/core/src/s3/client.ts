@@ -28,6 +28,7 @@ import type {
   PutObjectResult,
   GetObjectResult,
   HeadObjectResult,
+  ByteRange,
 } from "../storage/adapter.js";
 import { assertKeyInsideDrive } from "../storage/key-guard.js";
 import { StorageUnavailableError } from "../errors.js";
@@ -72,6 +73,12 @@ export function isStorageUnavailable(err: any): boolean {
 /** URL-encode each `/`-separated segment of a key, keeping the slashes. */
 function encodeCopySourceKey(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
+}
+
+/** The total of a `Content-Range: bytes a-b/total` answer; `undefined` when absent or `*`. */
+function contentRangeTotal(header: string | undefined): number | undefined {
+  const m = header && /\/(\d+)\s*$/.exec(header);
+  return m ? Number(m[1]) : undefined;
 }
 
 // Every key (or prefix) goes through assertKeyInsideDrive first: S3-compatible
@@ -202,15 +209,17 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   async getObject(
     key: string,
     versionId?: string,
-    opts?: { abortSignal?: AbortSignal }
+    opts?: { abortSignal?: AbortSignal; range?: ByteRange }
   ): Promise<GetObjectResult> {
     assertKeyInsideDrive(key);
+    const range = opts?.range;
     return this.call(this.deadlineMs, async (abortSignal, rearm) => {
       const result = await this.client.send(
         new GetObjectCommand({
           Bucket: this.bucket,
           Key: key,
           ...(versionId && { VersionId: versionId }),
+          ...(range && { Range: `bytes=${range.start}-${range.end}` }),
         }),
         { abortSignal }
       );
@@ -220,6 +229,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         body,
         contentType: result.ContentType,
         size: result.ContentLength,
+        ...(range && { totalSize: contentRangeTotal(result.ContentRange) }),
         versionId: result.VersionId,
         etag: result.ETag,
       };

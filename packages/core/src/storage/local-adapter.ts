@@ -12,6 +12,7 @@ import {
   legacyGet,
   legacyHead,
   legacyPut,
+  readRangeUnderRoot,
 } from "./legacy-reserved-keys.js";
 import { listLocalObjects } from "./local-list.js";
 import type {
@@ -22,6 +23,7 @@ import type {
   PutObjectResult,
   GetObjectResult,
   HeadObjectResult,
+  ByteRange,
 } from "./adapter.js";
 
 /**
@@ -167,25 +169,44 @@ export class LocalStorageAdapter implements StorageAdapter {
   async getObject(
     key: string,
     versionId?: string,
-    opts?: { abortSignal?: AbortSignal },
+    opts?: { abortSignal?: AbortSignal; range?: ByteRange },
   ): Promise<GetObjectResult> {
     assertKeyInsideDrive(key);
+    const range = opts?.range;
     // A version handle reads the content-addressed blob; otherwise the plain
     // current key. The handle is spliced into a path, so it is checked too.
     const target = versionId ? blobKey(versionId) : key;
     assertKeyInsideDrive(target);
     if (!versionId && isLegacyReservedKey(key)) {
-      const legacy = await legacyGet(this.root, key);
+      const legacy = await legacyGet(this.root, key, range);
       if (!legacy) throw noSuchKey(key);
       return {
         body: legacy.body,
         contentType: legacy.contentType,
         size: legacy.size,
+        ...(range && { totalSize: legacy.totalSize }),
         versionId,
         etag: legacy.etag,
       };
     }
     try {
+      if (range) {
+        // files-sdk reads a range by path after a separate stat, so a write
+        // between the two pairs one file's bytes with another's size. Read the
+        // slice and its size from one open handle instead; the files-sdk head
+        // first applies its key rules and the metadata.
+        const meta = await this.files.head(target);
+        const slice = await readRangeUnderRoot(this.root, target, range);
+        if (!slice) throw noSuchKey(key);
+        return {
+          body: slice.body,
+          contentType: meta.contentType,
+          size: slice.body.byteLength,
+          totalSize: slice.total,
+          versionId,
+          etag: meta.etag,
+        };
+      }
       const stored = await this.files.download(
         target,
         opts?.abortSignal ? { signal: opts.abortSignal } : undefined,
