@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
+import { ApiHeadersError } from "../lib/api-headers.js";
 import {
   setConfigValue,
   createUser,
@@ -19,7 +20,11 @@ export function authCommands(client: ApiClient) {
       try {
         const result = await client.post("/auth/register", { email });
         printRegistration(result, client);
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiHeadersError) {
+          console.error(`Error: ${err.message}`);
+          process.exit(1);
+        }
         // Daemon not running — register directly against DB
         try {
           const db = createDatabase();
@@ -77,7 +82,11 @@ export function authCommands(client: ApiClient) {
       try {
         const result = await client.get("/auth/me");
         console.log(JSON.stringify(result, null, 2));
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiHeadersError) {
+          console.error(`Error: ${err.message}`);
+          process.exit(1);
+        }
         // Daemon not running — look up directly from DB
         try {
           const { getConfig, getUserByApiKey, createDatabase, listUserOrgs } = await import("@/core");

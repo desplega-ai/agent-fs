@@ -2,6 +2,12 @@
 
 agent-fs exposes a single HTTP API. All file operations go through one dispatch endpoint.
 
+## Extra API request headers in the CLI
+
+Set `AGENT_FS_API_HEADERS` to a JSON object such as `{"X-Example-Header":"example-value"}`, or save that object with `agent-fs config set apiHeaders '{"X-Example-Header":"example-value"}'`. The environment variable replaces the saved map. Each value must be a string.
+
+The CLI uses these headers on JSON API calls, event streams, and raw uploads and downloads. It keeps the API key's `Authorization` header when both sources supply it. With extra headers enabled, the CLI stops at redirects and reports failed responses by HTTP status. Presigned upload parts still go directly to storage using their signed URLs.
+
 ## Base URL
 
 ```

@@ -770,6 +770,10 @@ fusermount3 -u ~/mnt
 
 See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
+### Extra API request headers
+
+Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests to the API. It replaces the `apiHeaders` map in the config file. The configured API key keeps priority for `Authorization`. With extra headers set, failed responses show the HTTP status and the CLI stops at redirects.
+
 ### Upload limit configuration
 
 Raw HTTP uploads default to 100 MiB. Set `AGENT_FS_MAX_UPLOAD_BYTES` on the server

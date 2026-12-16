@@ -1,4 +1,11 @@
 import { getConfig } from "@/core";
+import {
+  API_HEADERS_CONFIG,
+  API_HEADERS_ENV,
+  ApiHeadersError,
+  parseApiHeaders,
+  validateApiHeaders,
+} from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
@@ -13,6 +20,8 @@ export class ApiClient {
   private baseUrl: string;
   private apiKey: string;
   private timeoutMs: number;
+  private readonly configuredHeaders: unknown;
+  private extraHeaders?: Headers | null;
 
   constructor() {
     const config = getConfig();
@@ -24,7 +33,43 @@ export class ApiClient {
       process.env.AGENT_FS_API_KEY ??
       config.apiKey ??
       config.auth.apiKey;
+    this.configuredHeaders = config.apiHeaders;
     this.timeoutMs = getTimeoutMs(process.env.AGENT_FS_HTTP_TIMEOUT_MS);
+  }
+
+  private getExtraHeaders(): Headers | null {
+    // Read on the first request so config commands can repair an invalid setting.
+    if (this.extraHeaders === undefined) {
+      const raw = process.env[API_HEADERS_ENV];
+      const headers = raw !== undefined
+        ? parseApiHeaders(raw, API_HEADERS_ENV)
+        : this.configuredHeaders !== undefined
+          ? validateApiHeaders(this.configuredHeaders, API_HEADERS_CONFIG)
+          : null;
+      this.extraHeaders = headers?.keys().next().done === false ? headers : null;
+    }
+    return this.extraHeaders;
+  }
+
+  private async fetchApi(path: string, opts: BunFetchRequestInit): Promise<Response> {
+    const extra = this.getExtraHeaders();
+    const url = `${this.baseUrl}${path}`;
+    if (extra) {
+      if (new URL(url).origin !== new URL(this.baseUrl).origin) {
+        throw new ApiHeadersError("Extra headers can only be sent to the configured API origin");
+      }
+      const headers = new Headers(extra);
+      new Headers(opts.headers).forEach((value, name) => headers.set(name, value));
+      // A redirect could forward custom credentials. Turn off Bun's wire log too.
+      opts = { ...opts, headers, redirect: "manual", verbose: false };
+    }
+    const res = await fetch(url, opts);
+    if (extra && !res.ok) {
+      await res.body?.cancel().catch(() => {});
+      // A proxy may echo credentials in the reason phrase, headers or body.
+      throw new ApiHeadersError(`Agent FS API request failed (HTTP ${res.status})`, res.status);
+    }
+    return res;
   }
 
   private async request(
@@ -39,13 +84,13 @@ export class ApiClient {
     }
     headers.set("Content-Type", "application/json");
 
-    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, { ...opts, headers }, retryTimeout, timeoutMs);
+    const res = await this.fetchWithTimeout(path, { ...opts, headers }, retryTimeout, timeoutMs);
 
     let body: any;
     try {
       body = await res.json();
     } catch {
-      const text = await res.text().catch(() => "");
+      const text = this.getExtraHeaders() ? "" : await res.text().catch(() => "");
       throw new Error(`Unexpected response from daemon (${res.status}): ${text || "empty"}`);
     }
     if (!res.ok) {
@@ -96,8 +141,9 @@ export class ApiClient {
     if (this.apiKey) headers.set("Authorization", `Bearer ${this.apiKey}`);
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/orgs/${orgId}/drives/${driveId}/events`, { headers, signal });
-    } catch {
+      res = await this.fetchApi(`/orgs/${orgId}/drives/${driveId}/events`, { headers, signal });
+    } catch (err) {
+      if (err instanceof ApiHeadersError) throw err;
       throw new Error(
         `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
       );
@@ -164,12 +210,12 @@ export class ApiClient {
       headers.set("X-Agent-FS-Message-Encoding", "percent");
     }
     const encoded = encodeRawPath(path);
-    const url = `${this.baseUrl}/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
+    const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
     // Cast the Uint8Array body via BufferSource. fetch's lib.dom type is
     // tighter than the runtime accepts. Bun handles it directly.
     const res = await this.fetchWithTimeout(
-      url,
+      endpoint,
       { method: "PUT", headers, body: bytes as BodyInit },
       false
     );
@@ -180,8 +226,9 @@ export class ApiClient {
       body = JSON.parse(text);
     } catch {
       // Bun answers an over-limit Content-Length with a bare 413 before the app sees it.
+      const detail = this.getExtraHeaders() ? "" : text;
       throw Object.assign(new Error(
-        `Unexpected response from daemon (${res.status}): ${text || "empty"}`
+        `Unexpected response from daemon (${res.status}): ${detail || "empty"}`
       ), { status: res.status });
     }
     if (!res.ok) {
@@ -214,9 +261,9 @@ export class ApiClient {
       headers.set("Authorization", `Bearer ${this.apiKey}`);
     }
     const encoded = encodeRawPath(path);
-    const url = `${this.baseUrl}/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
+    const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
-    const res = await this.fetchWithTimeout(url, { method: "GET", headers }, true);
+    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true);
 
     if (!res.ok) {
       let body: any;
@@ -242,18 +289,19 @@ export class ApiClient {
   }
 
   private async fetchWithTimeout(
-    url: string,
+    path: string,
     opts: RequestInit,
     retryTimeout: boolean,
     timeoutMs = this.timeoutMs
   ): Promise<Response> {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        return await fetch(url, {
+        return await this.fetchApi(path, {
           ...opts,
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (err) {
+        if (err instanceof ApiHeadersError) throw err;
         const timedOut = (err as { name?: string }).name === "TimeoutError";
         if ((timedOut && !retryTimeout) || attempt === MAX_RETRIES) {
           if (timedOut) {

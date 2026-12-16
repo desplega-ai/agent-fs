@@ -149,6 +149,7 @@ export interface AgentFSConfig {
   appUrl?: string;
   apiUrl?: string;
   apiKey?: string;
+  apiHeaders?: Record<string, string>;
   defaultOrg?: string;
   defaultDrive?: string;
   telemetry?: {
@@ -400,7 +401,11 @@ function readConfigFile(): Partial<AgentFSConfig> {
     tightenedOnRead.add(configPath);
   }
   const raw = readFileSync(configPath, "utf-8");
-  return JSON.parse(raw) as Partial<AgentFSConfig>;
+  try {
+    return JSON.parse(raw) as Partial<AgentFSConfig>;
+  } catch {
+    throw new Error("config.json must be valid JSON");
+  }
 }
 
 /** The config file merged with defaults, without env overrides. */

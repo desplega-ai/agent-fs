@@ -53,6 +53,24 @@ bun run build
 agent-fs --help
 ```
 
+### Extra API request headers
+
+Set `AGENT_FS_API_HEADERS` to a JSON object of HTTP header names and string values when the API needs additional credentials or other headers.
+
+```bash
+AGENT_FS_API_URL=https://example.com \
+AGENT_FS_API_HEADERS='{"X-Example-Header":"example-value"}' \
+agent-fs auth whoami
+```
+
+To save the map in `~/.agent-fs/config.json`, set `apiHeaders` to the same JSON object. The environment variable replaces the entire saved map when set. Use `{}` to turn off saved headers for a command. Config commands hide the stored values.
+
+```bash
+agent-fs config set apiHeaders '{"X-Example-Header":"example-value"}'
+```
+
+The CLI sends the headers on its JSON API calls, event streams, and raw file transfers. Headers set by the CLI take priority, including `Authorization` from the API key, regardless of letter case. Requests with extra headers stay on the configured API origin. The CLI stops at redirects and shows only the HTTP status on failure.
+
 ## Architecture
 
 Agent FS is a Bun monorepo with four packages:

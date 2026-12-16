@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { VERSION, getConfig } from "@/core";
 import { ApiClient } from "./api-client.js";
+import { ApiHeadersError } from "./lib/api-headers.js";
 import { registerOpCommands } from "./commands/ops.js";
 import { profileCommands } from "./commands/profile.js";
 import { authCommands } from "./commands/auth.js";
@@ -77,7 +78,7 @@ async function defaultOrgId(strict = false): Promise<{ id: string; fromAccount: 
     if (me.defaultOrgId) return { id: me.defaultOrgId, fromAccount: true };
   } catch (err: any) {
     if (strict) throw err;
-    if (err?.message?.includes("Cannot connect")) {
+    if (err instanceof ApiHeadersError || err?.message?.includes("Cannot connect")) {
       console.error(err.message);
       process.exit(1);
     }
