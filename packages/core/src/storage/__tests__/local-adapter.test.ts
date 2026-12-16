@@ -31,6 +31,18 @@ describe("LocalStorageAdapter", () => {
     });
   });
 
+  test("getObject with a range reads only those bytes, current or by version handle", async () => {
+    const v1 = await adapter.putObject(key("r.txt"), "0123456789");
+    await adapter.putObject(key("r.txt"), "abcdefghij");
+
+    const mid = await adapter.getObject(key("r.txt"), undefined, { range: { start: 2, end: 5 } });
+    expect(dec(mid.body)).toBe("cdef");
+    expect(mid.size).toBe(4);
+    // An end past the last byte is clamped.
+    expect(dec((await adapter.getObject(key("r.txt"), undefined, { range: { start: 8, end: 99 } })).body)).toBe("ij");
+    expect(dec((await adapter.getObject(key("r.txt"), v1.versionId, { range: { start: 0, end: 2 } })).body)).toBe("012");
+  });
+
   test("put → get round-trip returns identical bytes + a hash version handle", async () => {
     const put = await adapter.putObject(key("a.txt"), "hello world", undefined, "text/plain");
     expect(put.versionId).toMatch(/^[0-9a-f]{64}$/); // sha-256 hex

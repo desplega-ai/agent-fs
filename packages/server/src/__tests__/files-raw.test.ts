@@ -113,6 +113,57 @@ describe("GET /raw — head metadata headers", () => {
   });
 });
 
+describe("GET /raw — byte ranges", () => {
+  const url = () => `/orgs/${orgId}/drives/${driveId}/files/ranged.txt/raw`;
+  const ranged = (range: string) => authedFetch(url(), { headers: { Range: range } });
+
+  beforeAll(async () => {
+    const res = await authedFetch(`/orgs/${orgId}/ops`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "write", path: "/ranged.txt", content: "0123456789" }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  test("no Range: 200, the whole file, and Accept-Ranges", async () => {
+    const res = await authedFetch(url());
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("0123456789");
+    expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(res.headers.get("Content-Range")).toBeNull();
+  });
+
+  test("closed, open-ended and suffix ranges: 206 with the version headers kept", async () => {
+    for (const [range, bytes, body] of [
+      ["bytes=2-5", "2-5", "2345"],
+      ["bytes=7-", "7-9", "789"],
+      ["bytes=-3", "7-9", "789"],
+    ]) {
+      const res = await ranged(range);
+      expect(res.status, range).toBe(206);
+      expect(await res.text(), range).toBe(body);
+      expect(res.headers.get("Content-Range"), range).toBe(`bytes ${bytes}/10`);
+      expect(res.headers.get("Content-Length"), range).toBe(String(body.length));
+      expect(res.headers.get("ETag"), range).toBe(`"1"`);
+      expect(res.headers.get("X-Agent-FS-Version"), range).toBe("1");
+      expect(res.headers.get("X-Agent-FS-Content-Hash"), range).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+
+  test("a range outside the file is 416 with the total size", async () => {
+    const res = await ranged("bytes=10-");
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe("bytes */10");
+  });
+
+  test("a range on a missing file is the structured 404", async () => {
+    const res = await authedFetch(`/orgs/${orgId}/drives/${driveId}/files/nope.txt/raw`, { headers: { Range: "bytes=0-1" } });
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toBe("NOT_FOUND");
+  });
+});
+
 describe("PUT /raw — binary write path", () => {
   test("preserves arbitrary non-UTF-8 bytes", async () => {
     const bytes = new Uint8Array([

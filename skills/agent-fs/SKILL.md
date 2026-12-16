@@ -721,7 +721,7 @@ agent-fs share-revoke --path report-site
 - **In a frame, such as the live UI, links that leave the folder open in a new tab.** Links inside the folder stay in the frame.
 - **No view limits.** One page load fetches many files, so `--max-views` and `--one-off` are rejected for folders, and site views record no `share_viewed` events. Use `--expires-in` (max 7 days) and `share-revoke --path <folder>` instead.
 - **A page can read every file under its folder while the link is valid.** Do not put secrets next to HTML you publish, and do not publish a folder whose HTML you did not write. The live UI renders `.html` files the same way, with a 15-minute site link for the file's folder.
-- Each file is served up to 25 MB. Larger files return 413.
+- **Video and audio seek.** Files answer HTTP `Range` requests (`206 Partial Content`), so `<video>` and `<audio>` can scrub, even above 25 MB. One response carries at most 25 MB, and a whole file over 25 MB requested without a `Range` (a plain link or `curl`) returns 413.
 
 ### App URL in responses
 

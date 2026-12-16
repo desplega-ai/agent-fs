@@ -450,6 +450,9 @@ for (const { label, make } of backends) {
         const res = await get(h, `/site/${s.token}/`);
         expect(res.status).toBe(410);
         expect(await res.text()).not.toContain("sub index");
+        const ranged = await get(h, `/site/${s.token}/index.html`, { headers: { Range: "bytes=0-2" } });
+        expect(ranged.status).toBe(410);
+        expect(ranged.headers.get("content-range")).toBeNull();
       });
 
       test("a share revoked while storage is read releases nothing", async () => {
@@ -481,6 +484,122 @@ for (const { label, make } of backends) {
         };
         try {
           expect((await get(h, `/site/${s.token}/data.json`)).status).toBe(410);
+        } finally {
+          s3.getObject = original;
+        }
+      });
+    });
+
+    describe("byte ranges", () => {
+      // data.json is `{"ok":true}`: 11 bytes.
+      const ranged = (range: string, init: RequestInit = {}, p = "data.json") =>
+        get(h, `/site/${site.token}/${p}`, { ...init, headers: { Range: range } });
+
+      test("a whole file advertises Accept-Ranges and exposes the range headers to CORS", async () => {
+        const res = await get(h, `/site/${site.token}/data.json`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("accept-ranges")).toBe("bytes");
+        expect(res.headers.get("access-control-expose-headers")).toBe("Accept-Ranges, Content-Length, Content-Range");
+        expect(res.headers.get("content-range")).toBeNull();
+      });
+
+      test("closed, open-ended, suffix and overlong ranges are 206 with the right bytes", async () => {
+        for (const [range, bytes, body] of [
+          ["bytes=1-4", "1-4", '"ok"'],
+          ["bytes=6-", "6-10", "true}"],
+          ["bytes=-5", "6-10", "true}"],
+          ["bytes=-99", "0-10", '{"ok":true}'],
+          ["bytes=9-999", "9-10", "e}"],
+        ]) {
+          const res = await ranged(range);
+          expect(res.status, range).toBe(206);
+          expect(await res.text(), range).toBe(body);
+          expect(res.headers.get("content-range"), range).toBe(`bytes ${bytes}/11`);
+          expect(res.headers.get("content-length"), range).toBe(String(body.length));
+          expect(res.headers.get("accept-ranges"), range).toBe("bytes");
+          expect(res.headers.get("content-type"), range).toBe("application/json; charset=utf-8");
+          expectSiteHeaders(res, range);
+        }
+      });
+
+      test("HEAD with a range answers the 206 headers without a body", async () => {
+        const res = await ranged("bytes=1-4", { method: "HEAD" });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("content-range")).toBe("bytes 1-4/11");
+        expect(res.headers.get("content-length")).toBe("4");
+        expect(await res.text()).toBe("");
+      });
+
+      test("an unsatisfiable range is 416 with the total size", async () => {
+        for (const range of ["bytes=11-", "bytes=99-100", "bytes=5-2", "bytes=-0"]) {
+          const res = await ranged(range);
+          expect(res.status, range).toBe(416);
+          expect(res.headers.get("content-range"), range).toBe("bytes */11");
+          expectSiteHeaders(res, range);
+        }
+      });
+
+      test("several ranges, another unit or garbage are ignored: the whole file", async () => {
+        for (const range of ["bytes=0-1,4-5", "items=0-1", "bytes=a-b", "bytes=-"]) {
+          const res = await ranged(range);
+          expect(res.status, range).toBe(200);
+          expect(await res.text(), range).toBe('{"ok":true}');
+        }
+      });
+
+      test("a stored HTML page is ranged, but a page the server changes is served whole", async () => {
+        const plainPage = await ranged("bytes=0-8", {}, "index.html");
+        expect(plainPage.status).toBe(206);
+        expect(await plainPage.text()).toBe("<!doctype");
+
+        for (const init of [{ query: "?__afs_comments=1" }, { dest: "iframe" }]) {
+          const res = await get(h, `/site/${site.token}/index.html${init.query ?? ""}`, {
+            headers: { Range: "bytes=0-8", ...(init.dest && { "Sec-Fetch-Dest": init.dest }) },
+          });
+          expect(res.status).toBe(200);
+          expect(res.headers.get("content-range")).toBeNull();
+          expect(res.headers.get("accept-ranges")).toBeNull();
+          const body = await res.text();
+          expect(body.startsWith('<!doctype html><img src="pic.png">')).toBe(true);
+          expect(res.headers.get("content-length")).toBe(String(new TextEncoder().encode(body).length));
+        }
+      });
+
+      test("a file over 25 MB serves ranges, each read cut to 25 MB, never the whole object", async () => {
+        const size = SITE_MAX_OBJECT_BYTES + 10;
+        const bytes = new Uint8Array(size);
+        bytes.set([1, 2, 3, 4], size - 4);
+        await h.s3.putObject(`${h.orgId}/drives/${h.driveId}/site/movie.mp4`, bytes);
+
+        const s3 = h.s3 as any;
+        const original = s3.getObject.bind(s3);
+        const ranges: unknown[] = [];
+        s3.getObject = async (k: string, v: unknown, opts?: { range?: unknown }) => {
+          ranges.push(opts?.range);
+          return original(k, v, opts);
+        };
+        try {
+          const tail = await ranged("bytes=-4", {}, "movie.mp4");
+          expect(tail.status).toBe(206);
+          expect([...new Uint8Array(await tail.arrayBuffer())]).toEqual([1, 2, 3, 4]);
+          expect(tail.headers.get("content-range")).toBe(`bytes ${size - 4}-${size - 1}/${size}`);
+          expect(tail.headers.get("content-type")).toBe("video/mp4");
+
+          const head = await ranged("bytes=0-", {}, "movie.mp4");
+          expect(head.status).toBe(206);
+          expect(head.headers.get("content-range")).toBe(`bytes 0-${SITE_MAX_OBJECT_BYTES - 1}/${size}`);
+          expect(head.headers.get("content-length")).toBe(String(SITE_MAX_OBJECT_BYTES));
+          expect((await head.arrayBuffer()).byteLength).toBe(SITE_MAX_OBJECT_BYTES);
+
+          expect(ranges).toEqual([
+            { start: size - 4, end: size - 1 },
+            { start: 0, end: SITE_MAX_OBJECT_BYTES - 1 },
+          ]);
+          // Without a range it is still refused, and says ranges work.
+          const whole = await get(h, `/site/${site.token}/movie.mp4`, { method: "HEAD" });
+          expect(whole.status).toBe(413);
+          expect(whole.headers.get("accept-ranges")).toBe("bytes");
+          expect(ranges).toHaveLength(2);
         } finally {
           s3.getObject = original;
         }

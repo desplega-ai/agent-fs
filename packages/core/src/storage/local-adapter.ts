@@ -22,6 +22,7 @@ import type {
   PutObjectResult,
   GetObjectResult,
   HeadObjectResult,
+  ByteRange,
 } from "./adapter.js";
 
 /**
@@ -167,9 +168,10 @@ export class LocalStorageAdapter implements StorageAdapter {
   async getObject(
     key: string,
     versionId?: string,
-    opts?: { abortSignal?: AbortSignal },
+    opts?: { abortSignal?: AbortSignal; range?: ByteRange },
   ): Promise<GetObjectResult> {
     assertKeyInsideDrive(key);
+    const range = opts?.range;
     // A version handle reads the content-addressed blob; otherwise the plain
     // current key. The handle is spliced into a path, so it is checked too.
     const target = versionId ? blobKey(versionId) : key;
@@ -177,19 +179,21 @@ export class LocalStorageAdapter implements StorageAdapter {
     if (!versionId && isLegacyReservedKey(key)) {
       const legacy = await legacyGet(this.root, key);
       if (!legacy) throw noSuchKey(key);
+      // shortcut: legacy keys are read whole then sliced; they are rare old metadata files, upgrade if one ever holds media.
+      const body = range ? legacy.body.subarray(range.start, range.end + 1) : legacy.body;
       return {
-        body: legacy.body,
+        body,
         contentType: legacy.contentType,
-        size: legacy.size,
+        size: body.length,
         versionId,
         etag: legacy.etag,
       };
     }
     try {
-      const stored = await this.files.download(
-        target,
-        opts?.abortSignal ? { signal: opts.abortSignal } : undefined,
-      );
+      const stored = await this.files.download(target, {
+        ...(opts?.abortSignal && { signal: opts.abortSignal }),
+        ...(range && { range }),
+      });
       const body = new Uint8Array(await stored.arrayBuffer());
       return {
         body,

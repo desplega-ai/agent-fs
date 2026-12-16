@@ -50,6 +50,12 @@ export interface GetObjectResult {
   etag?: string;
 }
 
+/** Inclusive 0-based byte range, as on the HTTP `Range` wire: `{ start: 0, end: 99 }` is the first 100 bytes. */
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
 export interface HeadObjectResult {
   contentType?: string;
   size: number;
@@ -116,10 +122,15 @@ export interface StorageAdapter {
     contentType?: string,
   ): Promise<PutObjectResult>;
 
+  /**
+   * `opts.range` reads only those bytes: `body` holds the slice, never the
+   * whole object. The caller keeps `range` inside the object (`end` past the
+   * last byte is clamped to it).
+   */
   getObject(
     key: string,
     versionId?: string,
-    opts?: { abortSignal?: AbortSignal },
+    opts?: { abortSignal?: AbortSignal; range?: ByteRange },
   ): Promise<GetObjectResult>;
 
   deleteObject(key: string): Promise<void>;

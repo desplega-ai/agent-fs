@@ -8,6 +8,7 @@ import {
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { normalizePath } from "@/core/ops/paths.js";
 import { encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
+import { contentRange, parseRange, unsatisfiableHeaders } from "../http-range.js";
 import type { AppEnv } from "../types.js";
 
 export function fileRoutes(
@@ -43,7 +44,14 @@ export function fileRoutes(
     const key = getS3Key(resolved.orgId, resolved.driveId, filePath);
 
     try {
-      const result = await s3.getObject(key);
+      // A `Range` header costs one HEAD for the size; a plain read stays one call.
+      const rangeHeader = c.req.header("Range");
+      const size = rangeHeader === undefined ? 0 : (await s3.headObject(key)).size;
+      const range = rangeHeader === undefined ? null : parseRange(rangeHeader, size);
+      if (range === "unsatisfiable") {
+        return new Response(null, { status: 416, headers: unsatisfiableHeaders(size) });
+      }
+      const result = await s3.getObject(key, undefined, range ? { range } : undefined);
       const contentType = withUtf8Charset(
         result.contentType || "application/octet-stream"
       );
@@ -62,7 +70,12 @@ export function fileRoutes(
           filePath.split("/").pop() ?? "download"
         )}`,
         "Cache-Control": "private, max-age=60",
+        "Accept-Ranges": "bytes",
       };
+      if (range) {
+        // The object may have shrunk since the HEAD: name the bytes actually read.
+        headers["Content-Range"] = contentRange({ start: range.start, end: range.start + result.body.length - 1 }, size);
+      }
 
       if (head) {
         headers["ETag"] = `"${head.version}"`;
@@ -76,11 +89,12 @@ export function fileRoutes(
       }
 
       return new Response(result.body.slice(), {
-        status: 200,
+        status: range ? 206 : 200,
         headers,
       });
     } catch (err: any) {
-      if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+      // `NotFound` is what a HEAD (the `Range` path) throws.
+      if (err?.name === "NoSuchKey" || err?.name === "NotFound" || err?.$metadata?.httpStatusCode === 404) {
         return c.json(
           { error: "NOT_FOUND", message: `File not found: ${filePath}` },
           404
