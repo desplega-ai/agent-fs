@@ -58,12 +58,8 @@ const requests = [
     client.getRaw("org", "drive", "file")],
 ] as const;
 
-test("all API request paths send extra headers and keep CLI header priority", async () => {
-  process.env[headersEnv] = JSON.stringify({
-    [header]: value,
-    aUtHoRiZaTiOn: "example-override",
-    "Content-Type": "text/plain",
-  });
+test("all API request paths send extra headers and the API key", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
   const seen: { request: string; header: string | null; auth: string | null; type: string | null }[] = [];
   serve((req) => {
     const path = new URL(req.url).pathname;
@@ -88,7 +84,7 @@ test("all API request paths send extra headers and keep CLI header priority", as
     request,
     header: value,
     auth: "Bearer example-api-key",
-    type: ["application/json", "text/plain", "application/octet-stream", "text/plain"][i],
+    type: ["application/json", null, "application/octet-stream", null][i],
   })));
 });
 
@@ -114,6 +110,28 @@ test.each([
   expect((error as Error).message).not.toContain(value);
   expect(received).toBe(0);
 });
+
+test.each(["aUtHoRiZaTiOn", "Content-Type", "aCCePt", "IF-MATCH", "X-Agent-FS-Message"])(
+  "refuses the reserved header %s from the environment and config",
+  async (name) => {
+    const map = { [name]: value };
+    let received = 0;
+    serve(() => {
+      received++;
+      return Response.json({});
+    });
+    process.env[headersEnv] = JSON.stringify(map);
+    await expect(new ApiClient().get("/json")).rejects.toThrow(
+      `${headersEnv} cannot set the reserved header "${name}"`,
+    );
+    delete process.env[headersEnv];
+    writeFileSync(join(home, "config.json"), JSON.stringify({ apiHeaders: map }));
+    await expect(new ApiClient().get("/json")).rejects.toThrow(
+      `apiHeaders cannot set the reserved header "${name}"`,
+    );
+    expect(received).toBe(0);
+  },
+);
 
 test("config provides the headers and the environment replaces the whole map", async () => {
   writeFileSync(join(home, "config.json"), JSON.stringify({

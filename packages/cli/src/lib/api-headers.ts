@@ -17,7 +17,10 @@ export function parseApiHeaders(raw: string, source: string): Headers {
   return validateApiHeaders(value, source);
 }
 
-const TRANSPORT_HEADERS = new Set(["host", "content-length", "transfer-encoding"]);
+const RESERVED_HEADERS = new Set([
+  "host", "content-length", "transfer-encoding",
+  "authorization", "content-type", "accept", "if-match",
+]);
 
 export function validateApiHeaders(value: unknown, source: string): Headers {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -29,12 +32,13 @@ export function validateApiHeaders(value: unknown, source: string): Headers {
     if (typeof field !== "string") {
       throw new ApiHeadersError(`${source} must contain only string values`);
     }
-    if (TRANSPORT_HEADERS.has(name.toLowerCase())) {
-      throw new ApiHeadersError(`${source} cannot set Host, Content-Length or Transfer-Encoding`);
-    }
     // Validate before Headers can normalize an invalid field or expose it in an error.
     if (!name || /[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(name) || /[^\t\x20-\x7e\x80-\xff]/.test(field)) {
       throw new ApiHeadersError(`${source} contains an invalid HTTP header name or value`);
+    }
+    const lowerName = name.toLowerCase();
+    if (RESERVED_HEADERS.has(lowerName) || lowerName.startsWith("x-agent-fs-")) {
+      throw new ApiHeadersError(`${source} cannot set the reserved header "${name}"`);
     }
     if (headers.has(name)) {
       throw new ApiHeadersError(`${source} contains duplicate header names`);
