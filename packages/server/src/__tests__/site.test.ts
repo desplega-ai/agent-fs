@@ -604,6 +604,106 @@ for (const { label, make } of backends) {
           s3.getObject = original;
         }
       });
+
+      /**
+       * Replace `shrink.bin` (10 bytes) with `next` (or run `next`) right before
+       * the first ranged read, after the route took the size with a HEAD.
+       */
+      async function shrinkDuringRead(
+        next: Uint8Array | ((original: (...a: any[]) => Promise<any>, args: any[]) => Promise<any>),
+        run: () => Response | Promise<Response>,
+      ): Promise<{ res: Response; reads: unknown[] }> {
+        const k = `${h.orgId}/drives/${h.driveId}/site/shrink.bin`;
+        await h.s3.putObject(k, new TextEncoder().encode("0123456789"));
+        const s3 = h.s3 as any;
+        const original = s3.getObject.bind(s3);
+        const reads: unknown[] = [];
+        s3.getObject = async (...args: any[]) => {
+          reads.push(args[2]?.range ?? "whole");
+          if (typeof next === "function") return next(original, args);
+          if (reads.length === 1) await h.s3.putObject(k, next);
+          return original(...args);
+        };
+        try {
+          return { res: await run(), reads };
+        } finally {
+          s3.getObject = original;
+        }
+      }
+
+      test("a file that shrinks under a range read is re-read against its new size", async () => {
+        // 10 -> 3 bytes: `bytes=8-` now selects nothing, so 416 with the new size.
+        const gone = await shrinkDuringRead(new TextEncoder().encode("abc"), () => ranged("bytes=8-", {}, "shrink.bin"));
+        expect(gone.res.status).toBe(416);
+        expect(gone.res.headers.get("content-range")).toBe("bytes */3");
+        expectSiteHeaders(gone.res);
+
+        // 10 -> 9 bytes: `bytes=8-` is now the one last byte.
+        const short = await shrinkDuringRead(new TextEncoder().encode("abcdefghi"), () => ranged("bytes=8-", {}, "shrink.bin"));
+        expect(short.res.status).toBe(206);
+        expect(await short.res.text()).toBe("i");
+        expect(short.res.headers.get("content-range")).toBe("bytes 8-8/9");
+        expect(short.res.headers.get("content-length")).toBe("1");
+        expect(short.reads).toEqual([{ start: 8, end: 9 }, { start: 8, end: 8 }]);
+      });
+
+      test("storage refusing a range that is past the new end (S3 416) is re-read too", async () => {
+        let first = true;
+        const { res, reads } = await shrinkDuringRead(async (original, args) => {
+          if (!first) return original(...args);
+          first = false;
+          await h.s3.putObject(args[0], new TextEncoder().encode("abc"));
+          throw Object.assign(new Error("The requested range is not satisfiable"), {
+            name: "InvalidRange",
+            $metadata: { httpStatusCode: 416 },
+          });
+        }, () => ranged("bytes=8-", {}, "shrink.bin"));
+        expect(res.status).toBe(416);
+        expect(res.headers.get("content-range")).toBe("bytes */3");
+        expect(reads).toEqual([{ start: 8, end: 9 }]);
+      });
+
+      test("a file that keeps changing gets a bounded number of range reads, then the whole file", async () => {
+        const { res, reads } = await shrinkDuringRead(async (original, args) => {
+          const got = await original(...args);
+          return args[2]?.range ? { ...got, body: got.body.subarray(1) } : got;
+        }, () => ranged("bytes=2-5", {}, "shrink.bin"));
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe("0123456789");
+        expect(res.headers.get("content-range")).toBeNull();
+        expect(reads).toEqual([{ start: 2, end: 5 }, { start: 2, end: 5 }, { start: 2, end: 5 }, "whole"]);
+      });
+
+      test("a share revoked during a re-read range releases nothing, not even the size", async () => {
+        const s = await share(h, "/site");
+        for (const range of ["bytes=8-", "bytes=0-1"]) {
+          let first = true;
+          const { res } = await shrinkDuringRead(async (original, args) => {
+            if (first) {
+              first = false;
+              sqlite(h).prepare("UPDATE shares SET revoked_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), s.id);
+              await h.s3.putObject(args[0], new TextEncoder().encode("abc"));
+              return { ...(await original(...args)), body: new Uint8Array() };
+            }
+            return original(...args);
+          }, () => get(h, `/site/${s.token}/shrink.bin`, { headers: { Range: range } }));
+          expect(res.status, range).toBe(410);
+          expect(res.headers.get("content-range"), range).toBeNull();
+          sqlite(h).prepare("UPDATE shares SET revoked_at = NULL WHERE id = ?").run(s.id);
+        }
+      });
+
+      test("If-Range is never trusted: the whole file, and still 413 over 25 MB", async () => {
+        for (const ifRange of [`"1"`, "Wed, 21 Oct 2015 07:28:00 GMT"]) {
+          const res = await get(h, `/site/${site.token}/data.json`, { headers: { Range: "bytes=1-4", "If-Range": ifRange } });
+          expect(res.status, ifRange).toBe(200);
+          expect(await res.text(), ifRange).toBe('{"ok":true}');
+          expect(res.headers.get("content-range"), ifRange).toBeNull();
+        }
+        await h.s3.putObject(`${h.orgId}/drives/${h.driveId}/site/huge.bin`, new Uint8Array(SITE_MAX_OBJECT_BYTES + 1));
+        const huge = await get(h, `/site/${site.token}/huge.bin`, { method: "HEAD", headers: { Range: "bytes=0-0", "If-Range": `"1"` } });
+        expect(huge.status).toBe(413);
+      });
     });
 
     test("an object over 25 MB is refused with 413", async () => {

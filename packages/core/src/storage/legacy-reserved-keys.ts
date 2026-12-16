@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   realpath,
   rename,
@@ -11,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, resolve, sep } from "node:path";
 import { ValidationError } from "../errors.js";
+import type { ByteRange } from "./adapter.js";
 
 /**
  * Keys that files-sdk 2.0.0 stored as ordinary files and files-sdk 3 refuses.
@@ -149,10 +151,32 @@ async function withCommitLock<T>(bodyPath: string, fn: () => Promise<T>): Promis
   }
 }
 
-/** Read a legacy key; `undefined` when no file is there. */
+/**
+ * Read `range` of the file at `path` and nothing else: the buffer holds at most
+ * the range, cut short where the file ends.
+ */
+async function readSlice(path: string, range: ByteRange): Promise<Uint8Array> {
+  const handle = await open(path, "r");
+  try {
+    const available = Math.max(0, (await handle.stat()).size - range.start);
+    const body = new Uint8Array(Math.min(range.end - range.start + 1, available));
+    let filled = 0;
+    while (filled < body.length) {
+      const { bytesRead } = await handle.read(body, filled, body.length - filled, range.start + filled);
+      if (bytesRead === 0) break; // The file shrank under the read.
+      filled += bytesRead;
+    }
+    return filled === body.length ? body : body.subarray(0, filled);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read a legacy key, or only `range` of it; `undefined` when no file is there. */
 export async function legacyGet(
   root: string,
   key: string,
+  range?: ByteRange,
 ): Promise<(LegacyObject & { body: Uint8Array }) | undefined> {
   const bodyPath = keyPath(root, key);
   try {
@@ -160,11 +184,17 @@ export async function legacyGet(
     if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
     const info = await stat(realBody);
     if (!info.isFile()) return undefined;
-    const buf = await readFile(realBody);
+    let body: Uint8Array;
+    if (range) {
+      body = await readSlice(realBody, range);
+    } else {
+      const buf = await readFile(realBody);
+      body = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
     const sidecar = await readSidecar(bodyPath);
     return {
-      body: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-      size: buf.byteLength,
+      body,
+      size: body.byteLength,
       contentType: sidecar?.contentType ?? DEFAULT_CONTENT_TYPE,
       etag: sidecar?.etag,
       lastModified: sidecar?.lastModified ?? info.mtimeMs,

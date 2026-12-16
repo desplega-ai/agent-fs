@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll } from "bun:test";
 import { createHash } from "node:crypto";
 import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
-import { createUser, setDriveMember } from "../../../core/src/index.js";
+import { createUser, getS3Key, setDriveMember } from "../../../core/src/index.js";
 import { createApp } from "../app.js";
 
 let app: ReturnType<typeof createApp>;
@@ -10,10 +10,11 @@ let orgId: string;
 let driveId: string;
 let viewerKey: string;
 let editorKey: string;
+let s3: MockS3Client;
 
 beforeAll(async () => {
   const db = createTestDb();
-  const s3 = new MockS3Client();
+  s3 = new MockS3Client();
   app = createApp(db, s3 as any);
 
   // Register a user (auth is shared across these tests). Registration makes
@@ -155,6 +156,63 @@ describe("GET /raw — byte ranges", () => {
     const res = await ranged("bytes=10-");
     expect(res.status).toBe(416);
     expect(res.headers.get("Content-Range")).toBe("bytes */10");
+  });
+
+  test("a file that shrinks between the size check and the read is re-read against its new size", async () => {
+    const write = async (content: string) => {
+      const res = await authedFetch(`/orgs/${orgId}/ops`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "write", path: "/shrink.txt", content }),
+      });
+      expect(res.status).toBe(200);
+    };
+    const original = s3.getObject.bind(s3);
+    const readThenShrinkTo = async (next: string, range: string) => {
+      await write("0123456789");
+      const reads: unknown[] = [];
+      s3.getObject = async (...args: Parameters<typeof original>) => {
+        reads.push(args[2]?.range ?? "whole");
+        // Storage only: an op write could read through this wrapper too.
+        if (reads.length === 1) await s3.putObject(getS3Key(orgId, driveId, "/shrink.txt"), next);
+        return original(...args);
+      };
+      try {
+        return { res: await authedFetch(`/orgs/${orgId}/drives/${driveId}/files/shrink.txt/raw`, { headers: { Range: range } }), reads };
+      } finally {
+        s3.getObject = original;
+      }
+    };
+
+    const gone = await readThenShrinkTo("abc", "bytes=8-");
+    expect(gone.res.status).toBe(416);
+    expect(gone.res.headers.get("Content-Range")).toBe("bytes */3");
+
+    const short = await readThenShrinkTo("abcdefghi", "bytes=8-");
+    expect(short.res.status).toBe(206);
+    expect(await short.res.text()).toBe("i");
+    expect(short.res.headers.get("Content-Range")).toBe("bytes 8-8/9");
+    expect(short.reads).toEqual([{ start: 8, end: 9 }, { start: 8, end: 8 }]);
+  });
+
+  test("If-Range is never trusted: a stale or current validator gets the whole file", async () => {
+    for (const content of ["abcdef", "123456"]) {
+      const res = await authedFetch(`/orgs/${orgId}/ops`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "write", path: "/resume.txt", content }),
+      });
+      expect(res.status).toBe(200);
+    }
+    for (const ifRange of [`"1"`, `"2"`]) {
+      const res = await authedFetch(`/orgs/${orgId}/drives/${driveId}/files/resume.txt/raw`, {
+        headers: { Range: "bytes=3-", "If-Range": ifRange },
+      });
+      expect(res.status, ifRange).toBe(200);
+      expect(await res.text(), ifRange).toBe("123456");
+      expect(res.headers.get("Content-Range"), ifRange).toBeNull();
+      expect(res.headers.get("ETag"), ifRange).toBe(`"2"`);
+    }
   });
 
   test("a range on a missing file is the structured 404", async () => {

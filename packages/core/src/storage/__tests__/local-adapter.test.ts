@@ -43,6 +43,22 @@ describe("LocalStorageAdapter", () => {
     expect(dec((await adapter.getObject(key("r.txt"), v1.versionId, { range: { start: 0, end: 2 } })).body)).toBe("012");
   });
 
+  test("a range of a large file never buffers the rest of it, legacy .fls-tmp keys included", async () => {
+    const big = new Uint8Array(4 * 1024 * 1024 + 10);
+    big.set([7, 8, 9], big.length - 3);
+    for (const name of ["movie.mp4", "movie.fls-tmp"]) {
+      await adapter.putObject(key(name), big);
+      const first = await adapter.getObject(key(name), undefined, { range: { start: 0, end: 0 } });
+      expect(first.body.buffer.byteLength, name).toBe(1);
+      expect(first.size, name).toBe(1);
+      const tail = await adapter.getObject(key(name), undefined, { range: { start: big.length - 3, end: big.length + 99 } });
+      expect([...tail.body], name).toEqual([7, 8, 9]);
+      expect(tail.body.buffer.byteLength, name).toBe(3);
+      // A start past the end reads nothing.
+      expect((await adapter.getObject(key(name), undefined, { range: { start: big.length + 5, end: big.length + 9 } })).body.length, name).toBe(0);
+    }
+  });
+
   test("put → get round-trip returns identical bytes + a hash version handle", async () => {
     const put = await adapter.putObject(key("a.txt"), "hello world", undefined, "text/plain");
     expect(put.versionId).toMatch(/^[0-9a-f]{64}$/); // sha-256 hex

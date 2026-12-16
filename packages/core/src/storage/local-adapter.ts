@@ -177,14 +177,12 @@ export class LocalStorageAdapter implements StorageAdapter {
     const target = versionId ? blobKey(versionId) : key;
     assertKeyInsideDrive(target);
     if (!versionId && isLegacyReservedKey(key)) {
-      const legacy = await legacyGet(this.root, key);
+      const legacy = await legacyGet(this.root, key, range);
       if (!legacy) throw noSuchKey(key);
-      // shortcut: legacy keys are read whole then sliced; they are rare old metadata files, upgrade if one ever holds media.
-      const body = range ? legacy.body.subarray(range.start, range.end + 1) : legacy.body;
       return {
-        body,
+        body: legacy.body,
         contentType: legacy.contentType,
-        size: body.length,
+        size: legacy.size,
         versionId,
         etag: legacy.etag,
       };

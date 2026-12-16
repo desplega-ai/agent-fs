@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { findShareByToken, getShareState, isWellFormedShareToken, siteObjectKey } from "@/core";
 import type { ByteRange, DB, StorageAdapter, ShareRecord } from "@/core";
 import { detectMimeType, withUtf8Charset } from "@/core/ops/mime.js";
-import { contentRange, parseRange, unsatisfiableHeaders } from "../http-range.js";
+import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
 import { ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { escapeHtml, HTML_SANDBOX } from "../share/render.js";
 import { injectHtmlCommentOverlay, isHtmlCommentsRequested } from "../share/html-comment-overlay.js";
@@ -191,16 +191,23 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     let range: ByteRange | null = null;
     let body: Uint8Array;
     try {
-      size = (await s3.headObject(key)).size;
-      const asked = transformed ? null : parseRange(c.req.header("Range"), size);
-      if (asked === "unsatisfiable") {
+      // A range of any file is cut to the cap (players ask for the rest). It is
+      // re-read against the new size if the file shrinks during the read.
+      const read = await readRange(s3, key, transformed ? undefined : rangeToServe(c.req), SITE_MAX_OBJECT_BYTES);
+      size = read.size;
+      if (read.kind === "unsatisfiable") {
+        if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
         return plain(416, "Range not satisfiable", unsatisfiableHeaders(size));
       }
-      // Decide from the size alone, before reading a byte: a whole file only up
-      // to the cap, a range of any file cut to the cap (players ask for the rest).
-      if (!asked && size > SITE_MAX_OBJECT_BYTES) return tooLarge();
-      range = asked && { start: asked.start, end: Math.min(asked.end, asked.start + SITE_MAX_OBJECT_BYTES - 1) };
-      body = (await s3.getObject(key, undefined, range ? { range } : undefined)).body;
+      if (read.kind === "partial") {
+        range = read.range;
+        body = read.result.body;
+      } else {
+        // Decide from the size alone, before reading a byte: a whole file only
+        // up to the cap.
+        if (size > SITE_MAX_OBJECT_BYTES) return tooLarge();
+        body = (await s3.getObject(key)).body;
+      }
     } catch (err: any) {
       if (!isMissing(err)) throw err;
       if (wantsIndex) {
@@ -245,8 +252,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
       "Content-Length": String(body.length),
     };
     if (!transformed) headers["Accept-Ranges"] = "bytes";
-    // The object may have shrunk since the size check: name the bytes actually read.
-    if (range) headers["Content-Range"] = contentRange({ start: range.start, end: range.start + body.length - 1 }, size);
+    if (range) headers["Content-Range"] = contentRange(range, size);
 
     return new Response(body.slice(), { status: range ? 206 : 200, headers: siteSecurityHeaders(headers) });
   });
