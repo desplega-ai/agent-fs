@@ -56,14 +56,24 @@ function isRangeNotSatisfiable(err: any): boolean {
   return err?.name === "InvalidRange" || err?.$metadata?.httpStatusCode === 416;
 }
 
+/** The range `header` selects in an object of `size` bytes, cut to `maxBytes`. */
+function rangeFor(header: string | undefined, size: number, maxBytes: number): ReturnType<typeof parseRange> {
+  const asked = parseRange(header, size);
+  if (asked === null || asked === "unsatisfiable") return asked;
+  return { start: asked.start, end: Math.min(asked.end, asked.start + maxBytes - 1) };
+}
+
 /**
  * HEAD for the size, parse `header` against it, then read that range, at most
- * `maxBytes` of it. The HEAD and the read are two calls, so the object can
- * shrink in between: the read then comes back short (or storage refuses it with
- * 416) and its bytes no longer match the size. Then the same header is parsed
- * again against a fresh HEAD, up to `RANGE_READ_ATTEMPTS` times, so a 206 always
- * names the bytes it holds and a 416 names the current size. An object that
- * keeps changing past that gets the whole file, which is always consistent.
+ * `maxBytes` of it. The HEAD and the read are two calls, so the object can be
+ * replaced in between, by a bigger or a smaller one. The read reports the size
+ * of the object its bytes came from (`totalSize`), and the header is parsed
+ * again against that size: the bytes are served only if they are exactly the
+ * range the header selects in that object, so a 206 always names the bytes it
+ * holds and their object's size. Otherwise (or when storage refuses the range
+ * with 416) the whole exchange runs again against a fresh HEAD, up to
+ * `RANGE_READ_ATTEMPTS` times. An object that keeps changing past that gets
+ * the whole file, which is always consistent.
  *
  * Throws what the HEAD or the read throws (a missing object included).
  */
@@ -76,10 +86,9 @@ export async function readRange(
   let size = 0;
   for (let attempt = 0; attempt < RANGE_READ_ATTEMPTS; attempt++) {
     size = (await s3.headObject(key)).size;
-    const asked = parseRange(header, size);
-    if (asked === null) return { kind: "whole", size };
-    if (asked === "unsatisfiable") return { kind: "unsatisfiable", size };
-    const range = { start: asked.start, end: Math.min(asked.end, asked.start + maxBytes - 1) };
+    const range = rangeFor(header, size, maxBytes);
+    if (range === null) return { kind: "whole", size };
+    if (range === "unsatisfiable") return { kind: "unsatisfiable", size };
     let result: GetObjectResult;
     try {
       result = await s3.getObject(key, undefined, { range });
@@ -87,7 +96,19 @@ export async function readRange(
       if (isRangeNotSatisfiable(err)) continue;
       throw err;
     }
-    if (result.body.length === range.end - range.start + 1) return { kind: "partial", result, range, size };
+    // shortcut: an adapter that does not report `totalSize` gets a second HEAD,
+    // which a further write between the read and it can still mislead; every
+    // adapter in this repo reports it.
+    const total = result.totalSize ?? (await s3.headObject(key)).size;
+    const served = rangeFor(header, total, maxBytes);
+    if (
+      served !== null &&
+      served !== "unsatisfiable" &&
+      served.start === range.start &&
+      served.end - served.start + 1 === result.body.length
+    ) {
+      return { kind: "partial", result, range: served, size: total };
+    }
   }
   return { kind: "whole", size };
 }

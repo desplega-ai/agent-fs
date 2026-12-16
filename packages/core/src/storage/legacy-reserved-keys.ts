@@ -153,22 +153,51 @@ async function withCommitLock<T>(bodyPath: string, fn: () => Promise<T>): Promis
 
 /**
  * Read `range` of the file at `path` and nothing else: the buffer holds at most
- * the range, cut short where the file ends.
+ * the range, cut short where the file ends. `total` is the size of the file the
+ * bytes came from: both come from one open handle, so a write that replaces the
+ * file (a rename over it) cannot pair one file's bytes with another's size.
+ * `undefined` when `path` is not a file.
  */
-async function readSlice(path: string, range: ByteRange): Promise<Uint8Array> {
+async function readSlice(
+  path: string,
+  range: ByteRange,
+): Promise<{ body: Uint8Array; total: number; mtimeMs: number } | undefined> {
   const handle = await open(path, "r");
   try {
-    const available = Math.max(0, (await handle.stat()).size - range.start);
+    const info = await handle.stat();
+    if (!info.isFile()) return undefined;
+    const available = Math.max(0, info.size - range.start);
     const body = new Uint8Array(Math.min(range.end - range.start + 1, available));
     let filled = 0;
     while (filled < body.length) {
       const { bytesRead } = await handle.read(body, filled, body.length - filled, range.start + filled);
-      if (bytesRead === 0) break; // The file shrank under the read.
+      if (bytesRead === 0) break; // Truncated in place under the read.
       filled += bytesRead;
     }
-    return filled === body.length ? body : body.subarray(0, filled);
+    return { body: filled === body.length ? body : body.subarray(0, filled), total: info.size, mtimeMs: info.mtimeMs };
   } finally {
     await handle.close();
+  }
+}
+
+/**
+ * Read `range` of any key under `root` (the files-sdk layout, the legacy keys
+ * included), with the size of the file it came from. Containment is the same
+ * as `legacyGet`. `undefined` when no file is there.
+ */
+export async function readRangeUnderRoot(
+  root: string,
+  key: string,
+  range: ByteRange,
+): Promise<{ body: Uint8Array; total: number; mtimeMs: number } | undefined> {
+  const bodyPath = keyPath(root, key);
+  try {
+    const realBody = await realpath(bodyPath);
+    if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
+    return await readSlice(realBody, range);
+  } catch (err) {
+    if (isMissing(err) || (err as { code?: unknown } | null)?.code === "EISDIR") return undefined;
+    throw err;
   }
 }
 
@@ -177,24 +206,31 @@ export async function legacyGet(
   root: string,
   key: string,
   range?: ByteRange,
-): Promise<(LegacyObject & { body: Uint8Array }) | undefined> {
+): Promise<(LegacyObject & { body: Uint8Array; totalSize?: number }) | undefined> {
   const bodyPath = keyPath(root, key);
+  if (range) {
+    const slice = await readRangeUnderRoot(root, key, range);
+    if (!slice) return undefined;
+    const sidecar = await readSidecar(bodyPath);
+    return {
+      body: slice.body,
+      size: slice.body.byteLength,
+      totalSize: slice.total,
+      contentType: sidecar?.contentType ?? DEFAULT_CONTENT_TYPE,
+      etag: sidecar?.etag,
+      lastModified: sidecar?.lastModified ?? slice.mtimeMs,
+    };
+  }
   try {
     const realBody = await realpath(bodyPath);
     if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
     const info = await stat(realBody);
     if (!info.isFile()) return undefined;
-    let body: Uint8Array;
-    if (range) {
-      body = await readSlice(realBody, range);
-    } else {
-      const buf = await readFile(realBody);
-      body = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    }
+    const buf = await readFile(realBody);
     const sidecar = await readSidecar(bodyPath);
     return {
-      body,
-      size: body.byteLength,
+      body: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      size: buf.byteLength,
       contentType: sidecar?.contentType ?? DEFAULT_CONTENT_TYPE,
       etag: sidecar?.etag,
       lastModified: sidecar?.lastModified ?? info.mtimeMs,

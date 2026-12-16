@@ -192,7 +192,9 @@ describe("GET /raw — byte ranges", () => {
     expect(short.res.status).toBe(206);
     expect(await short.res.text()).toBe("i");
     expect(short.res.headers.get("Content-Range")).toBe("bytes 8-8/9");
-    expect(short.reads).toEqual([{ start: 8, end: 9 }, { start: 8, end: 8 }]);
+    // The read names its own size (9), and byte 8 is all `bytes=8-` selects
+    // in it: served from that read, no second one.
+    expect(short.reads).toEqual([{ start: 8, end: 9 }]);
   });
 
   test("If-Range is never trusted: a stale or current validator gets the whole file", async () => {

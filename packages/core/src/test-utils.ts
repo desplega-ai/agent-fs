@@ -142,12 +142,14 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
     } else if (entry.versions.length > 0) {
       resolvedVersionId = entry.versions[entry.versions.length - 1].versionId;
     }
+    const totalSize = body.length;
     if (opts?.range) body = body.subarray(opts.range.start, opts.range.end + 1);
 
     return {
       body,
       contentType: contentType ?? "application/octet-stream",
       size: body.length,
+      ...(opts?.range && { totalSize }),
       versionId: resolvedVersionId,
       etag: `"mock-etag"`,
     };

@@ -644,7 +644,75 @@ for (const { label, make } of backends) {
         expect(await short.res.text()).toBe("i");
         expect(short.res.headers.get("content-range")).toBe("bytes 8-8/9");
         expect(short.res.headers.get("content-length")).toBe("1");
-        expect(short.reads).toEqual([{ start: 8, end: 9 }, { start: 8, end: 8 }]);
+        // The read names its own size (9), and byte 8 is all `bytes=8-` selects
+        // in it: served from that read, no second one.
+        expect(short.reads).toEqual([{ start: 8, end: 9 }]);
+      });
+
+      test("a file replaced by a bigger or smaller one under a range read is served from the new one, on /site and /raw", async () => {
+        // Each case: the file is `0123456789` when the route takes its size,
+        // then the write op replaces it right before the first ranged read.
+        const cases = [
+          { next: "abcdefghijkl", range: "bytes=-2", body: "kl", contentRange: "bytes 10-11/12" },
+          { next: "abc", range: "bytes=0-1", body: "ab", contentRange: "bytes 0-1/3" },
+          { next: "abcdefghijkl", range: "bytes=0-", body: "abcdefghijkl", contentRange: "bytes 0-11/12" },
+          { next: "abcdefghi", range: "bytes=2-5", body: "cdef", contentRange: "bytes 2-5/9" },
+        ];
+        const urls = {
+          site: `/site/${site.token}/race.txt`,
+          raw: `/orgs/${h.orgId}/drives/${h.driveId}/files/site/race.txt/raw`,
+        };
+        const s3 = h.s3 as any;
+        const original = s3.getObject;
+        const got: unknown[] = [];
+        const want: unknown[] = [];
+        for (const [route, url] of Object.entries(urls)) {
+          for (const c of cases) {
+            const what = `${route} ${c.next} ${c.range}`;
+            await write(h, "/site/race.txt", "0123456789");
+            let replaced = false;
+            s3.getObject = async (...args: any[]) => {
+              if (args[2]?.range && !replaced) {
+                replaced = true;
+                s3.getObject = original;
+                await write(h, "/site/race.txt", c.next);
+              }
+              return original.apply(s3, args);
+            };
+            try {
+              const auth: Record<string, string> = route === "raw" ? { Authorization: `Bearer ${h.apiKey}` } : {};
+              const res = await get(h, url, { headers: { Range: c.range, ...auth } });
+              got.push({ what, replaced, status: res.status, body: await res.text(), contentRange: res.headers.get("content-range"), length: res.headers.get("content-length") });
+              want.push({ what, replaced: true, status: 206, body: c.body, contentRange: c.contentRange, length: String(c.body.length) });
+            } finally {
+              s3.getObject = original;
+            }
+          }
+        }
+        expect(got).toEqual(want);
+      });
+
+      test("an adapter that does not report the size of a ranged read gets it from a HEAD after the read", async () => {
+        const s3 = h.s3 as any;
+        const original = s3.getObject;
+        await write(h, "/site/race.txt", "0123456789");
+        let replaced = false;
+        s3.getObject = async (...args: any[]) => {
+          if (args[2]?.range && !replaced) {
+            replaced = true;
+            await write(h, "/site/race.txt", "abcdefghijkl");
+          }
+          const { totalSize: _, ...rest } = await original.apply(s3, args);
+          return rest;
+        };
+        try {
+          const res = await get(h, `/site/${site.token}/race.txt`, { headers: { Range: "bytes=-2" } });
+          expect(res.status).toBe(206);
+          expect(await res.text()).toBe("kl");
+          expect(res.headers.get("content-range")).toBe("bytes 10-11/12");
+        } finally {
+          s3.getObject = original;
+        }
       });
 
       test("storage refusing a range that is past the new end (S3 416) is re-read too", async () => {

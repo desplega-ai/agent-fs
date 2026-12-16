@@ -178,7 +178,7 @@ The raw route preserves bytes exactly. Text indexing runs only for valid, indexa
 
 `PUT /raw` requires the **editor** role (or better) on the target drive — viewers get `403 PERMISSION_DENIED`, matching the JSON `write` op. `GET /raw` is viewer-accessible. As with the ops route, the `driveId` in the path must belong to the `orgId` in the path; mismatches return `404`.
 
-`GET /raw` sends `Accept-Ranges: bytes` and honors one `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`: `206 Partial Content` with `Content-Range`, and the same `ETag` and `X-Agent-FS-*` headers as a whole read. A range outside the file returns `416` with `Content-Range: bytes */<size>`. Several ranges or another unit are ignored (`200`, the whole file). A request with `If-Range` gets the whole file (`200`): the validator is not checked, so a resumed download never mixes two versions. If the file shrinks between the size check and the read, the range is evaluated again against the new size (at most 3 tries, then the whole file).
+`GET /raw` sends `Accept-Ranges: bytes` and honors one `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`: `206 Partial Content` with `Content-Range`, and the same `ETag` and `X-Agent-FS-*` headers as a whole read. A range outside the file returns `416` with `Content-Range: bytes */<size>`. Several ranges or another unit are ignored (`200`, the whole file). A request with `If-Range` gets the whole file (`200`): the validator is not checked, so a resumed download never mixes two versions. If the file is replaced between the size check and the read, the range is evaluated again against the size of the file the bytes came from, and re-read when they no longer match (at most 3 tries, then the whole file).
 
 ## Access control
 

@@ -46,6 +46,12 @@ export interface GetObjectResult {
   body: Uint8Array;
   contentType?: string;
   size?: number;
+  /**
+   * A ranged read only: the size of the whole object the slice was cut from,
+   * taken in the same read as the bytes (S3's `Content-Range` total, the open
+   * file's own size). A HEAD made before the read can name another version.
+   */
+  totalSize?: number;
   versionId?: string;
   etag?: string;
 }
@@ -125,7 +131,7 @@ export interface StorageAdapter {
   /**
    * `opts.range` reads only those bytes: `body` holds the slice, never the
    * whole object. The caller keeps `range` inside the object (`end` past the
-   * last byte is clamped to it).
+   * last byte is clamped to it). A ranged read sets `totalSize`.
    */
   getObject(
     key: string,

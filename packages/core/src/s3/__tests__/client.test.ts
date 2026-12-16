@@ -150,6 +150,7 @@ describe("S3 Client", () => {
           Body: { transformToByteArray: async () => new Uint8Array([2, 3, 4]) },
           ContentLength: 3,
           ContentType: "video/mp4",
+          ...(command.input.Range && { ContentRange: "bytes 2-4/10" }),
         });
       },
     };
@@ -158,9 +159,12 @@ describe("S3 Client", () => {
     expect(sent[0].input.Range).toBe("bytes=2-4");
     expect([...got.body]).toEqual([2, 3, 4]);
     expect(got.contentType).toBe("video/mp4");
+    // The size of the object the bytes came from, from the same answer.
+    expect(got.totalSize).toBe(10);
 
-    await client.getObject("org/drives/d/v.mp4");
+    const whole = await client.getObject("org/drives/d/v.mp4");
     expect(sent[1].input.Range).toBeUndefined();
+    expect(whole.totalSize).toBeUndefined();
   });
 
   test("lists every page and preserves the request fields", async () => {

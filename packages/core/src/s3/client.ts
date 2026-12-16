@@ -75,6 +75,12 @@ function encodeCopySourceKey(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
 }
 
+/** The total of a `Content-Range: bytes a-b/total` answer; `undefined` when absent or `*`. */
+function contentRangeTotal(header: string | undefined): number | undefined {
+  const m = header && /\/(\d+)\s*$/.exec(header);
+  return m ? Number(m[1]) : undefined;
+}
+
 // Every key (or prefix) goes through assertKeyInsideDrive first: S3-compatible
 // providers differ on whether they resolve `..` in a key, so a key must not carry one.
 export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
@@ -223,6 +229,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         body,
         contentType: result.ContentType,
         size: result.ContentLength,
+        ...(range && { totalSize: contentRangeTotal(result.ContentRange) }),
         versionId: result.VersionId,
         etag: result.ETag,
       };

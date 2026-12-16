@@ -12,6 +12,7 @@ import {
   legacyGet,
   legacyHead,
   legacyPut,
+  readRangeUnderRoot,
 } from "./legacy-reserved-keys.js";
 import { listLocalObjects } from "./local-list.js";
 import type {
@@ -183,15 +184,33 @@ export class LocalStorageAdapter implements StorageAdapter {
         body: legacy.body,
         contentType: legacy.contentType,
         size: legacy.size,
+        ...(range && { totalSize: legacy.totalSize }),
         versionId,
         etag: legacy.etag,
       };
     }
     try {
-      const stored = await this.files.download(target, {
-        ...(opts?.abortSignal && { signal: opts.abortSignal }),
-        ...(range && { range }),
-      });
+      if (range) {
+        // files-sdk reads a range by path after a separate stat, so a write
+        // between the two pairs one file's bytes with another's size. Read the
+        // slice and its size from one open handle instead; the files-sdk head
+        // first applies its key rules and the metadata.
+        const meta = await this.files.head(target);
+        const slice = await readRangeUnderRoot(this.root, target, range);
+        if (!slice) throw noSuchKey(key);
+        return {
+          body: slice.body,
+          contentType: meta.contentType,
+          size: slice.body.byteLength,
+          totalSize: slice.total,
+          versionId,
+          etag: meta.etag,
+        };
+      }
+      const stored = await this.files.download(
+        target,
+        opts?.abortSignal ? { signal: opts.abortSignal } : undefined,
+      );
       const body = new Uint8Array(await stored.arrayBuffer());
       return {
         body,

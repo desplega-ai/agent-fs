@@ -38,9 +38,17 @@ describe("LocalStorageAdapter", () => {
     const mid = await adapter.getObject(key("r.txt"), undefined, { range: { start: 2, end: 5 } });
     expect(dec(mid.body)).toBe("cdef");
     expect(mid.size).toBe(4);
+    expect(mid.totalSize).toBe(10);
     // An end past the last byte is clamped.
     expect(dec((await adapter.getObject(key("r.txt"), undefined, { range: { start: 8, end: 99 } })).body)).toBe("ij");
     expect(dec((await adapter.getObject(key("r.txt"), v1.versionId, { range: { start: 0, end: 2 } })).body)).toBe("012");
+  });
+
+  test("a range read keeps files-sdk's key rules: a sidecar is not a key, a folder is not a file", async () => {
+    await adapter.putObject(key("dir/s.txt"), "secret sidecar owner");
+    await expect(adapter.getObject(key("dir/s.txt.meta.json"), undefined, { range: { start: 0, end: 9 } })).rejects.toThrow();
+    await expect(adapter.getObject(key("dir"), undefined, { range: { start: 0, end: 9 } })).rejects.toMatchObject({ name: "NoSuchKey" });
+    await expect(adapter.getObject(key("nope.txt"), undefined, { range: { start: 0, end: 9 } })).rejects.toMatchObject({ name: "NoSuchKey" });
   });
 
   test("a range of a large file never buffers the rest of it, legacy .fls-tmp keys included", async () => {
@@ -54,8 +62,11 @@ describe("LocalStorageAdapter", () => {
       const tail = await adapter.getObject(key(name), undefined, { range: { start: big.length - 3, end: big.length + 99 } });
       expect([...tail.body], name).toEqual([7, 8, 9]);
       expect(tail.body.buffer.byteLength, name).toBe(3);
-      // A start past the end reads nothing.
-      expect((await adapter.getObject(key(name), undefined, { range: { start: big.length + 5, end: big.length + 9 } })).body.length, name).toBe(0);
+      expect(tail.totalSize, name).toBe(big.length);
+      // A start past the end reads nothing, and still names the size.
+      const past = await adapter.getObject(key(name), undefined, { range: { start: big.length + 5, end: big.length + 9 } });
+      expect(past.body.length, name).toBe(0);
+      expect(past.totalSize, name).toBe(big.length);
     }
   });
 
