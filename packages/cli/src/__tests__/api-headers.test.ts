@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ApiClient } from "../api-client.js";
@@ -33,6 +33,19 @@ afterEach(() => {
 function serve(fetch: (req: Request) => Response | Promise<Response>) {
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
   process.env.AGENT_FS_API_URL = server.url.origin;
+}
+
+async function runCli(...args: string[]) {
+  const proc = Bun.spawn([process.execPath, "run", "packages/cli/src/index.ts", ...args], {
+    env: { ...process.env, BUN_CONFIG_VERBOSE_FETCH: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+  ]);
+  expect(stdout + stderr).not.toContain(value);
+  return { stdout, stderr, code };
 }
 
 const requests = [
@@ -154,25 +167,87 @@ test("proxy redirects stay on the configured API origin", async () => {
 
 test("config output and Bun fetch debugging omit the header value", async () => {
   serve(() => new Response(value, { status: 403 }));
-  const run = async (...args: string[]) => {
-    const proc = Bun.spawn([process.execPath, "run", "packages/cli/src/index.ts", ...args], {
-      env: { ...process.env, BUN_CONFIG_VERBOSE_FETCH: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
-    ]);
-    expect(stdout + stderr).not.toContain(value);
-    return { stdout, stderr, code };
-  };
-  expect(await run("config", "set", "apiHeaders", JSON.stringify({ [header]: value })))
+  expect(await runCli("config", "set", "apiHeaders", JSON.stringify({ [header]: value })))
     .toMatchObject({ code: 0, stdout: "Set apiHeaders\n" });
-  expect(await run("config", "get", `apiHeaders.${header}`))
+  expect(await runCli("config", "get", `apiHeaders.${header}`))
     .toMatchObject({ code: 0, stdout: "[redacted]\n" });
-  expect(JSON.parse((await run("config", "list")).stdout).apiHeaders).toBe("[redacted]");
-  expect(await run("config", "set", "apiHeaders", JSON.stringify({ [header]: [value] })))
+  expect(JSON.parse((await runCli("config", "list")).stdout).apiHeaders).toBe("[redacted]");
+  expect(await runCli("config", "set", "apiHeaders", JSON.stringify({ [header]: [value] })))
     .toMatchObject({ code: 1, stderr: "Error: apiHeaders must contain only string values\n" });
-  expect(await run("auth", "whoami"))
+  expect(await runCli("auth", "whoami"))
     .toMatchObject({ code: 1, stderr: "Error: Agent FS API request failed (HTTP 403)\n" });
+}, 30_000);
+
+
+const org = "00000000-0000-4000-8000-000000000001";
+const drive = "00000000-0000-4000-8000-000000000002";
+const contextFlags = ["--org", org, "--drive", drive];
+
+test("cat and download show the missing file path with extra headers", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve(() => Response.json({ error: "NOT_FOUND", message: "File not found: /missing.txt", suggestion: value }, { status: 404 }));
+  for (const command of ["cat", "download"]) {
+    expect(await runCli(...contextFlags, command, "/missing.txt"))
+      .toMatchObject({ code: 1, stderr: "Error: File not found: /missing.txt\n" });
+  }
+});
+
+test("write shows the version conflict and a safe suggestion with extra headers", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve(() => Response.json({
+    error: "EDIT_CONFLICT",
+    message: "Expected version 2 but file is at version 3",
+    suggestion: value,
+  }, { status: 409 }));
+  expect(await runCli(...contextFlags, "write", "/file.txt", "--content", "hello", "--expected-version", "2"))
+    .toMatchObject({
+      code: 1,
+      stderr: "Error: Expected version 2 but file is at version 3\n  Suggestion: Re-read the file to get the current version and retry\n",
+    });
+});
+
+test("JSON proxy text stays hidden and recognized API codes keep their status", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve(() => Response.json({ error: "EDIT_CONFLICT", message: value, suggestion: value }, { status: 409 }));
+  const error = await new ApiClient().putRaw(org, drive, "file", new Uint8Array(1)).catch((err) => err);
+  expect(error).toMatchObject({ code: "EDIT_CONFLICT", status: 409 });
+  expect(error.message).not.toContain(value);
+});
+
+test("cat reports a missing drive with extra headers", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve((req) => new URL(req.url).pathname.endsWith("/ops")
+    ? Response.json({ error: "NOT_FOUND", message: "Drive not found in org: nope" }, { status: 404 })
+    : Response.json({ drives: [] }));
+  expect(await runCli("--org", org, "--drive", "nope", "cat", "/file.txt"))
+    .toMatchObject({ code: 1, stderr: "Error: Drive not found in org: nope\n" });
+});
+
+test("multipart init falls back only for UNSUPPORTED_OPERATION", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  const file = join(home, "large.bin");
+  const fd = openSync(file, "w");
+  try {
+    ftruncateSync(fd, 101 * 1024 * 1024);
+  } finally {
+    closeSync(fd);
+  }
+  let rawPuts = 0;
+  let unsupported = false;
+  serve(async (req) => {
+    if (req.method === "PUT") {
+      rawPuts++;
+      await req.arrayBuffer();
+      return Response.json({ version: 1 });
+    }
+    return unsupported
+      ? Response.json({ error: "UNSUPPORTED_OPERATION", message: value }, { status: 422 })
+      : new Response(value, { status: 422 });
+  });
+  expect(await runCli(...contextFlags, "write", "/large.bin", "--file", file))
+    .toMatchObject({ code: 1, stderr: "Error: Agent FS API request failed (HTTP 422)\n" });
+  expect(rawPuts).toBe(0);
+  unsupported = true;
+  expect((await runCli(...contextFlags, "write", "/large.bin", "--file", file)).code).toBe(0);
+  expect(rawPuts).toBe(1);
 }, 30_000);

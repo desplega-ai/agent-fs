@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ApiClient } from "../../api-client.js";
+import { ApiHeadersError } from "../../lib/api-headers.js";
 import { agentFsDriveApi, toFsError } from "../drive-api.js";
 import { ConflictError, FsError, NFS3ERR_ACCES, NFS3ERR_IO, NFS3ERR_NOENT } from "../vfs.js";
 
@@ -75,6 +76,19 @@ describe("agentFsDriveApi", () => {
     expect(toFsError(new Error("File not found: /a.md")).status).toBe(NFS3ERR_NOENT);
     expect(toFsError(new Error("File or folder not found: /dir")).status).toBe(NFS3ERR_NOENT);
     expect(toFsError(new Error("Route not found")).status).toBe(NFS3ERR_IO);
+  });
+
+  test("safe API errors preserve missing files, access failures, and conflicts", () => {
+    expect(toFsError(new ApiHeadersError("File not found: /missing", 404, "NOT_FOUND")).status)
+      .toBe(NFS3ERR_NOENT);
+    expect(toFsError(new ApiHeadersError("Drive not found: d1", 404, "NOT_FOUND")).status)
+      .toBe(NFS3ERR_IO);
+    expect(toFsError(new ApiHeadersError("Agent FS API request failed (HTTP 404)", 404)).status)
+      .toBe(NFS3ERR_IO);
+    expect(toFsError(new ApiHeadersError("Agent FS API request failed (HTTP 403)", 403)).status)
+      .toBe(NFS3ERR_ACCES);
+    expect(toFsError(new ApiHeadersError("Expected version 2 but file is at version 3", 409, "EDIT_CONFLICT")))
+      .toBeInstanceOf(ConflictError);
   });
 
   test("read returns bytes, version, and contentHash from getRaw", async () => {

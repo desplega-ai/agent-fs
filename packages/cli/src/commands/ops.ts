@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
-import { ApiHeadersError } from "../lib/api-headers.js";
 import { getConfig, getOpDefinition } from "@/core";
 import { diffSourceWarning, outputResult, writeLinkWarnings } from "../formatters.js";
 import { stdio } from "../stdio.js";
@@ -406,9 +405,7 @@ export function registerOpCommands(
           if (largeWrite !== null) {
             result = await multipart(largeWrite).catch(async (err) => {
               // Local-disk storage has no presigned uploads: fall back to one raw PUT.
-              const unsupported = err?.code === "UNSUPPORTED_OPERATION"
-                || (err instanceof ApiHeadersError && err.status === 422);
-              if (!unsupported) throw err;
+              if (err?.code !== "UNSUPPORTED_OPERATION") throw err;
               return putRaw(rawWriteBytes ?? new Uint8Array(await largeWrite!.arrayBuffer()));
             });
           } else {

@@ -1,4 +1,5 @@
 import { getConfig } from "@/core";
+import { normalizePath } from "@/core/ops/paths.js";
 import {
   API_HEADERS_CONFIG,
   API_HEADERS_ENV,
@@ -15,6 +16,53 @@ const READ_ONLY_OPS = new Set([
   "signed-url", "comment-list", "comment-get", "comment-notification-list",
   "drive-members",
 ]);
+
+const API_ERROR_CODES = new Set([
+  "BAD_REQUEST", "CONFLICT", "EDIT_CONFLICT", "EMBEDDING_PROVIDER_ERROR",
+  "FORBIDDEN", "INDEXING_IN_PROGRESS", "INTERNAL_ERROR", "NOT_FOUND",
+  "PERMISSION_DENIED", "QUOTA_EXCEEDED", "RATE_LIMITED", "REGISTRATION_DOMAIN_NOT_ALLOWED",
+  "STORAGE_UNAVAILABLE", "UNAUTHORIZED", "UNSUPPORTED_OPERATION", "VALIDATION_ERROR",
+  "VERSIONING_REQUIRED",
+]);
+
+type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
+
+async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiHeadersError> {
+  const fallback = `Agent FS API request failed (HTTP ${res.status})`;
+  if (res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    await res.body?.cancel().catch(() => {});
+    return new ApiHeadersError(fallback, res.status);
+  }
+  const body = await res.json().catch(() => null);
+  if (typeof body?.error !== "string" || !API_ERROR_CODES.has(body.error) || typeof body.message !== "string") {
+    return new ApiHeadersError(fallback, res.status);
+  }
+
+  const code: string = body.error;
+  let message = `${fallback}: ${code}`;
+  // Use only fixed text, caller-supplied paths and numeric versions. A proxy can return JSON too.
+  if (code === "NOT_FOUND" && res.status === 404) {
+    const path = context?.path ?? context?.from;
+    if (typeof path === "string") {
+      const file = normalizePath(path);
+      for (const prefix of ["File not found", "File or folder not found"]) {
+        if (body.message === `${prefix}: ${file}`) return new ApiHeadersError(`${prefix}: ${file}`, res.status, code);
+      }
+    }
+    const drive = context?.driveId;
+    if (typeof drive === "string") {
+      for (const prefix of ["Drive not found", "Drive not found in org"]) {
+        if (body.message === `${prefix}: ${drive}`) return new ApiHeadersError(`${prefix}: ${drive}`, res.status, code);
+      }
+    }
+  }
+  if (code === "EDIT_CONFLICT" && res.status === 409) {
+    const versions = /^Expected version (-?\d{1,16}) but file is at version (\d{1,16})$/.exec(body.message);
+    if (versions) message = `Expected version ${versions[1]} but file is at version ${versions[2]}`;
+    message += "\n  Suggestion: Re-read the file to get the current version and retry";
+  }
+  return new ApiHeadersError(message, res.status, code);
+}
 
 export class ApiClient {
   private baseUrl: string;
@@ -51,7 +99,7 @@ export class ApiClient {
     return this.extraHeaders;
   }
 
-  private async fetchApi(path: string, opts: BunFetchRequestInit): Promise<Response> {
+  private async fetchApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
     const extra = this.getExtraHeaders();
     const url = `${this.baseUrl}${path}`;
     if (extra) {
@@ -65,9 +113,7 @@ export class ApiClient {
     }
     const res = await fetch(url, opts);
     if (extra && !res.ok) {
-      await res.body?.cancel().catch(() => {});
-      // A proxy may echo credentials in the reason phrase, headers or body.
-      throw new ApiHeadersError(`Agent FS API request failed (HTTP ${res.status})`, res.status);
+      throw await safeApiError(res, context);
     }
     return res;
   }
@@ -76,7 +122,8 @@ export class ApiClient {
     path: string,
     opts?: RequestInit,
     retryTimeout = (opts?.method ?? "GET").toUpperCase() === "GET",
-    timeoutMs = this.timeoutMs
+    timeoutMs = this.timeoutMs,
+    context?: ErrorContext
   ): Promise<any> {
     const headers = new Headers(opts?.headers);
     if (this.apiKey) {
@@ -84,7 +131,7 @@ export class ApiClient {
     }
     headers.set("Content-Type", "application/json");
 
-    const res = await this.fetchWithTimeout(path, { ...opts, headers }, retryTimeout, timeoutMs);
+    const res = await this.fetchWithTimeout(path, { ...opts, headers }, retryTimeout, timeoutMs, context);
 
     let body: any;
     try {
@@ -128,7 +175,8 @@ export class ApiClient {
       `/orgs/${orgId}/ops`,
       { method: "POST", body: JSON.stringify({ op, ...params }) },
       READ_ONLY_OPS.has(op),
-      opts.timeoutMs
+      opts.timeoutMs,
+      params
     );
   }
 
@@ -217,7 +265,9 @@ export class ApiClient {
     const res = await this.fetchWithTimeout(
       endpoint,
       { method: "PUT", headers, body: bytes as BodyInit },
-      false
+      false,
+      undefined,
+      { path, driveId }
     );
 
     let body: any;
@@ -263,7 +313,7 @@ export class ApiClient {
     const encoded = encodeRawPath(path);
     const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
-    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true);
+    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true, undefined, { path, driveId });
 
     if (!res.ok) {
       let body: any;
@@ -292,14 +342,15 @@ export class ApiClient {
     path: string,
     opts: RequestInit,
     retryTimeout: boolean,
-    timeoutMs = this.timeoutMs
+    timeoutMs = this.timeoutMs,
+    context?: ErrorContext
   ): Promise<Response> {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
         return await this.fetchApi(path, {
           ...opts,
           signal: AbortSignal.timeout(timeoutMs),
-        });
+        }, context);
       } catch (err) {
         if (err instanceof ApiHeadersError) throw err;
         const timedOut = (err as { name?: string }).name === "TimeoutError";

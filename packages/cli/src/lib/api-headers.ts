@@ -2,7 +2,7 @@ export const API_HEADERS_ENV = "AGENT_FS_API_HEADERS";
 export const API_HEADERS_CONFIG = "apiHeaders";
 
 export class ApiHeadersError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly code?: string) {
     super(message);
   }
 }
