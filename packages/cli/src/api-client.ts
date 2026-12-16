@@ -1,12 +1,6 @@
 import { getConfig } from "@/core";
 import { normalizePath } from "@/core/ops/paths.js";
-import {
-  API_HEADERS_CONFIG,
-  API_HEADERS_ENV,
-  ApiHeadersError,
-  parseApiHeaders,
-  validateApiHeaders,
-} from "./lib/api-headers.js";
+import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
@@ -88,13 +82,7 @@ export class ApiClient {
   private getExtraHeaders(): Headers | null {
     // Read on the first request so config commands can repair an invalid setting.
     if (this.extraHeaders === undefined) {
-      const raw = process.env[API_HEADERS_ENV];
-      const headers = raw !== undefined
-        ? parseApiHeaders(raw, API_HEADERS_ENV)
-        : this.configuredHeaders !== undefined
-          ? validateApiHeaders(this.configuredHeaders, API_HEADERS_CONFIG)
-          : null;
-      this.extraHeaders = headers?.keys().next().done === false ? headers : null;
+      this.extraHeaders = resolveApiHeaders(this.configuredHeaders);
     }
     return this.extraHeaders;
   }

@@ -127,6 +127,15 @@ test("config provides the headers and the environment replaces the whole map", a
   await expect(new ApiClient().get("/json")).resolves.toEqual([null, null]);
 });
 
+test("blank environment headers use the saved map", async () => {
+  writeFileSync(join(home, "config.json"), JSON.stringify({ apiHeaders: { [header]: value } }));
+  serve((req) => Response.json(req.headers.get(header)));
+  for (const raw of ["", "  "]) {
+    process.env[headersEnv] = raw;
+    await expect(new ApiClient().get("/json")).resolves.toBe(value);
+  }
+});
+
 test("invalid saved header values fail with a safe error", async () => {
   writeFileSync(join(home, "config.json"), JSON.stringify({ apiHeaders: { [header]: [value] } }));
   await expect(new ApiClient().get("/json")).rejects.toThrow(/^apiHeaders must contain only string values$/);

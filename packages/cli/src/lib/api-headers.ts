@@ -43,3 +43,14 @@ export function validateApiHeaders(value: unknown, source: string): Headers {
   }
   return headers;
 }
+
+
+export function resolveApiHeaders(configured: unknown): Headers | null {
+  const raw = process.env[API_HEADERS_ENV]?.trim();
+  const headers = raw
+    ? parseApiHeaders(raw, API_HEADERS_ENV)
+    : configured !== undefined
+      ? validateApiHeaders(configured, API_HEADERS_CONFIG)
+      : null;
+  return headers?.keys().next().done === false ? headers : null;
+}
