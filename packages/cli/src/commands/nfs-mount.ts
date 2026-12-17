@@ -17,7 +17,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getConfig, getHome } from "@/core";
-import { API_HEADERS_ENV } from "../lib/api-headers.js";
+import { API_HEADERS_ENV, resolveApiHeaders } from "../lib/api-headers.js";
 import type { ApiClient } from "../api-client.js";
 import { agentFsDriveApi } from "../nfs/drive-api.js";
 import { NfsServer } from "../nfs/server.js";
@@ -113,6 +113,13 @@ export async function runNfsMount(
   getDriveId: (orgId?: string) => Promise<string>
 ): Promise<void> {
   if (opts.uninstall) return uninstall();
+  // Pinned org and drive IDs skip the API, so check the headers before NFS starts or --install unmounts.
+  try {
+    resolveApiHeaders(getConfig().apiHeaders);
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}`);
+    process.exit(1);
+  }
 
   const existing = readNfsState();
   if (existing && !opts.install) {

@@ -283,6 +283,26 @@ test("multipart init falls back only for UNSUPPORTED_OPERATION", async () => {
 }, 30_000);
 
 
+test("NFS mount checks the headers before it serves or installs with pinned IDs", async () => {
+  let received = 0;
+  serve(() => {
+    received++;
+    return Response.json({});
+  });
+  const ids = ["--org", "00000000-0000-4000-8000-000000000001", "--drive", "00000000-0000-4000-8000-000000000002"];
+  const config = join(home, "config.json");
+  for (const mode of ["--serve-only", "--install"]) {
+    const args = [...ids, "mount", join(home, "mnt"), mode, "--port", "0"];
+    process.env[headersEnv] = "bad-json";
+    expect(await runCli(...args)).toMatchObject({ code: 1, stderr: `Error: ${headersEnv} must be valid JSON\n` });
+    delete process.env[headersEnv];
+    writeFileSync(config, JSON.stringify({ apiHeaders: { Range: value } }));
+    expect(await runCli(...args)).toMatchObject({ code: 1, stderr: 'Error: apiHeaders cannot set the reserved header "Range"\n' });
+    rmSync(config);
+  }
+  expect(received).toBe(0);
+}, 30_000);
+
 test.skipIf(process.platform !== "linux")("remote FUSE rejects effective extra headers from either source", async () => {
   delete process.env.AGENT_FS_API_URL;
   const mountpoint = mkdtempSync(join(home, "mount-"));
