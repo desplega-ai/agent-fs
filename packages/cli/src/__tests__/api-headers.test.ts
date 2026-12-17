@@ -111,7 +111,10 @@ test.each([
   expect(received).toBe(0);
 });
 
-test.each(["aUtHoRiZaTiOn", "Content-Type", "aCCePt", "IF-MATCH", "X-Agent-FS-Message"])(
+test.each([
+  "aUtHoRiZaTiOn", "Content-Type", "aCCePt", "IF-MATCH", "X-Agent-FS-Message",
+  "rAnGe", "If-Range", "IF-NONE-MATCH", "If-Modified-Since", "if-unmodified-since",
+])(
   "refuses the reserved header %s from the environment and config",
   async (name) => {
     const map = { [name]: value };

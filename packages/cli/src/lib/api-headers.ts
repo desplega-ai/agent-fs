@@ -17,9 +17,12 @@ export function parseApiHeaders(raw: string, source: string): Headers {
   return validateApiHeaders(value, source);
 }
 
+// The CLI sets the transport, auth, content, and If-Match headers itself.
+// Range and the other conditional headers change what the server returns or writes.
 const RESERVED_HEADERS = new Set([
   "host", "content-length", "transfer-encoding",
   "authorization", "content-type", "accept", "if-match",
+  "range", "if-range", "if-none-match", "if-modified-since", "if-unmodified-since",
 ]);
 
 export function validateApiHeaders(value: unknown, source: string): Headers {
