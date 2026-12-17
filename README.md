@@ -67,7 +67,7 @@ For credentials, load the environment variable from your secret store or add an 
 
 A nonblank environment value replaces the saved map. A blank value uses the saved map. Use `{}` to turn off saved headers for a command.
 
-The CLI refuses `Authorization`, `Content-Type`, `Accept`, `If-Match`, `X-Agent-FS-*`, and transport headers such as `Host`, regardless of letter case. Set the bearer key with `AGENT_FS_API_KEY`.
+The CLI refuses `Authorization`, `Content-Type`, `Accept`, `Range`, the conditional headers `If-Match`, `If-None-Match`, `If-Range`, `If-Modified-Since` and `If-Unmodified-Since`, `X-Agent-FS-*`, and transport headers such as `Host`, regardless of letter case. Set the bearer key with `AGENT_FS_API_KEY`.
 
 The CLI sends extra headers on JSON API calls, event streams, and raw file transfers. It stops at redirects and reports API errors with safe details.
 
