@@ -13,14 +13,15 @@ import {
 
 export function toFsError(err: unknown): FsError {
   if (err instanceof FsError) return err;
-  const e = err as { code?: string; message?: string } | null | undefined;
+  const e = err as { code?: string; status?: number; message?: string } | null | undefined;
   const msg = e?.message ?? String(err);
   // Before the regexes: the message of a version conflict can match one of them.
   if (e?.code === "EDIT_CONFLICT") return new ConflictError(msg);
   // Only "this file is gone" is NOENT: it reads as version 0 and makes a handle stale. A drive,
   // an org or a route that is not found, or a proxy page, must not look like a missing file.
   if (/^file (or folder )?not found/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
-  if (/permission|forbidden|not allowed|unauthori[sz]ed|read-only|viewer/i.test(msg)) {
+  if (e?.status === 403 || e?.code === "PERMISSION_DENIED" ||
+      /permission|forbidden|not allowed|unauthori[sz]ed|read-only|viewer/i.test(msg)) {
     return new FsError(NFS3ERR_ACCES, msg);
   }
   return new FsError(NFS3ERR_IO, msg);

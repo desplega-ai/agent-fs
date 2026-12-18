@@ -1,4 +1,6 @@
 import { getConfig } from "@/core";
+import { normalizePath } from "@/core/ops/paths.js";
+import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
@@ -9,10 +11,68 @@ const READ_ONLY_OPS = new Set([
   "drive-members",
 ]);
 
+const API_ERROR_CODES = new Set([
+  "BAD_REQUEST", "CONFLICT", "EDIT_CONFLICT", "EMBEDDING_PROVIDER_ERROR",
+  "FORBIDDEN", "INDEXING_IN_PROGRESS", "INTERNAL_ERROR", "NOT_FOUND",
+  "PERMISSION_DENIED", "QUOTA_EXCEEDED", "RATE_LIMITED", "REGISTRATION_DOMAIN_NOT_ALLOWED",
+  "STORAGE_UNAVAILABLE", "UNAUTHORIZED", "UNSUPPORTED_OPERATION", "VALIDATION_ERROR",
+  "VERSIONING_REQUIRED",
+]);
+
+type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
+
+async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiHeadersError> {
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    return new ApiHeadersError(
+      `The API or proxy returned a redirect (HTTP ${res.status}). Check the API URL and proxy credentials.`,
+      res.status,
+    );
+  }
+  const fallback = `Agent FS API request failed (HTTP ${res.status})`;
+  if (res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    await res.body?.cancel().catch(() => {});
+    return new ApiHeadersError(fallback, res.status);
+  }
+  const body = await res.json().catch(() => null);
+  if (typeof body?.error !== "string" || !API_ERROR_CODES.has(body.error) || typeof body.message !== "string") {
+    return new ApiHeadersError(fallback, res.status);
+  }
+
+  const code: string = body.error;
+  let message = `${fallback}: ${code}`;
+  // Use only fixed text, caller-supplied paths and numeric versions. A proxy can return JSON too.
+  if (code === "NOT_FOUND" && res.status === 404) {
+    const path = context?.path ?? context?.from;
+    if (typeof path === "string") {
+      const file = normalizePath(path);
+      for (const prefix of ["File not found", "File or folder not found"]) {
+        if (body.message === `${prefix}: ${file}`) return new ApiHeadersError(`${prefix}: ${file}`, res.status, code);
+      }
+    }
+    const drive = context?.driveId;
+    if (typeof drive === "string") {
+      for (const prefix of ["Drive not found", "Drive not found in org"]) {
+        if (body.message === `${prefix}: ${drive}`) return new ApiHeadersError(`${prefix}: ${drive}`, res.status, code);
+      }
+    }
+  }
+  if (code === "EDIT_CONFLICT" && res.status === 409) {
+    const versions = /^Expected version (-?\d{1,16}) but file is at version (\d{1,16})$/.exec(body.message);
+    if (versions) {
+      message = `Expected version ${versions[1]} but file is at version ${versions[2]}`;
+      message += "\n  Suggestion: Re-read the file to get the current version and retry";
+    }
+  }
+  return new ApiHeadersError(message, res.status, code);
+}
+
 export class ApiClient {
   private baseUrl: string;
   private apiKey: string;
   private timeoutMs: number;
+  private readonly configuredHeaders: unknown;
+  private extraHeaders?: Headers | null;
 
   constructor() {
     const config = getConfig();
@@ -24,14 +84,43 @@ export class ApiClient {
       process.env.AGENT_FS_API_KEY ??
       config.apiKey ??
       config.auth.apiKey;
+    this.configuredHeaders = config.apiHeaders;
     this.timeoutMs = getTimeoutMs(process.env.AGENT_FS_HTTP_TIMEOUT_MS);
+  }
+
+  private getExtraHeaders(): Headers | null {
+    // Read on the first request so config commands can repair an invalid setting.
+    if (this.extraHeaders === undefined) {
+      this.extraHeaders = resolveApiHeaders(this.configuredHeaders);
+    }
+    return this.extraHeaders;
+  }
+
+  private async fetchApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
+    const extra = this.getExtraHeaders();
+    const url = `${this.baseUrl}${path}`;
+    if (extra) {
+      if (new URL(url).origin !== new URL(this.baseUrl).origin) {
+        throw new ApiHeadersError("Extra headers can only be sent to the configured API origin");
+      }
+      const headers = new Headers(extra);
+      new Headers(opts.headers).forEach((value, name) => headers.set(name, value));
+      // A redirect could forward custom credentials. Turn off Bun's wire log too.
+      opts = { ...opts, headers, redirect: "manual", verbose: false };
+    }
+    const res = await fetch(url, opts);
+    if (extra && !res.ok) {
+      throw await safeApiError(res, context);
+    }
+    return res;
   }
 
   private async request(
     path: string,
     opts?: RequestInit,
     retryTimeout = (opts?.method ?? "GET").toUpperCase() === "GET",
-    timeoutMs = this.timeoutMs
+    timeoutMs = this.timeoutMs,
+    context?: ErrorContext
   ): Promise<any> {
     const headers = new Headers(opts?.headers);
     if (this.apiKey) {
@@ -39,13 +128,13 @@ export class ApiClient {
     }
     headers.set("Content-Type", "application/json");
 
-    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, { ...opts, headers }, retryTimeout, timeoutMs);
+    const res = await this.fetchWithTimeout(path, { ...opts, headers }, retryTimeout, timeoutMs, context);
 
     let body: any;
     try {
       body = await res.json();
     } catch {
-      const text = await res.text().catch(() => "");
+      const text = this.getExtraHeaders() ? "" : await res.text().catch(() => "");
       throw new Error(`Unexpected response from daemon (${res.status}): ${text || "empty"}`);
     }
     if (!res.ok) {
@@ -83,7 +172,8 @@ export class ApiClient {
       `/orgs/${orgId}/ops`,
       { method: "POST", body: JSON.stringify({ op, ...params }) },
       READ_ONLY_OPS.has(op),
-      opts.timeoutMs
+      opts.timeoutMs,
+      params
     );
   }
 
@@ -96,8 +186,9 @@ export class ApiClient {
     if (this.apiKey) headers.set("Authorization", `Bearer ${this.apiKey}`);
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/orgs/${orgId}/drives/${driveId}/events`, { headers, signal });
-    } catch {
+      res = await this.fetchApi(`/orgs/${orgId}/drives/${driveId}/events`, { headers, signal });
+    } catch (err) {
+      if (err instanceof ApiHeadersError) throw err;
       throw new Error(
         `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
       );
@@ -164,14 +255,16 @@ export class ApiClient {
       headers.set("X-Agent-FS-Message-Encoding", "percent");
     }
     const encoded = encodeRawPath(path);
-    const url = `${this.baseUrl}/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
+    const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
     // Cast the Uint8Array body via BufferSource. fetch's lib.dom type is
     // tighter than the runtime accepts. Bun handles it directly.
     const res = await this.fetchWithTimeout(
-      url,
+      endpoint,
       { method: "PUT", headers, body: bytes as BodyInit },
-      false
+      false,
+      undefined,
+      { path: decodeURIComponent(encoded), driveId }
     );
 
     let body: any;
@@ -180,8 +273,9 @@ export class ApiClient {
       body = JSON.parse(text);
     } catch {
       // Bun answers an over-limit Content-Length with a bare 413 before the app sees it.
+      const detail = this.getExtraHeaders() ? "" : text;
       throw Object.assign(new Error(
-        `Unexpected response from daemon (${res.status}): ${text || "empty"}`
+        `Unexpected response from daemon (${res.status}): ${detail || "empty"}`
       ), { status: res.status });
     }
     if (!res.ok) {
@@ -214,9 +308,9 @@ export class ApiClient {
       headers.set("Authorization", `Bearer ${this.apiKey}`);
     }
     const encoded = encodeRawPath(path);
-    const url = `${this.baseUrl}/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
+    const endpoint = `/orgs/${orgId}/drives/${driveId}/files/${encoded}/raw`;
 
-    const res = await this.fetchWithTimeout(url, { method: "GET", headers }, true);
+    const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true, undefined, { path: decodeURIComponent(encoded), driveId });
 
     if (!res.ok) {
       let body: any;
@@ -242,18 +336,20 @@ export class ApiClient {
   }
 
   private async fetchWithTimeout(
-    url: string,
+    path: string,
     opts: RequestInit,
     retryTimeout: boolean,
-    timeoutMs = this.timeoutMs
+    timeoutMs = this.timeoutMs,
+    context?: ErrorContext
   ): Promise<Response> {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        return await fetch(url, {
+        return await this.fetchApi(path, {
           ...opts,
           signal: AbortSignal.timeout(timeoutMs),
-        });
+        }, context);
       } catch (err) {
+        if (err instanceof ApiHeadersError) throw err;
         const timedOut = (err as { name?: string }).name === "TimeoutError";
         if ((timedOut && !retryTimeout) || attempt === MAX_RETRIES) {
           if (timedOut) {

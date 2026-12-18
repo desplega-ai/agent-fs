@@ -53,6 +53,26 @@ bun run build
 agent-fs --help
 ```
 
+### Extra API request headers
+
+Set `AGENT_FS_API_HEADERS` to a JSON object of HTTP header names and string values when the API needs additional credentials or other headers.
+
+```bash
+AGENT_FS_API_URL=https://example.com \
+AGENT_FS_API_HEADERS='{"X-Example-Header":"example-value"}' \
+agent-fs auth whoami
+```
+
+For credentials, load the environment variable from your secret store or add an `apiHeaders` object to `~/.agent-fs/config.json`. Use a private config file to keep values out of shell history. Config commands hide the stored values.
+
+A nonblank environment value replaces the saved map. A blank value uses the saved map. Use `{}` to turn off saved headers for a command.
+
+The CLI refuses `Authorization`, `Content-Type`, `Accept`, `Range`, the conditional headers `If-Match`, `If-None-Match`, `If-Range`, `If-Modified-Since` and `If-Unmodified-Since`, `X-Agent-FS-*`, and transport headers such as `Host`, regardless of letter case. Set the bearer key with `AGENT_FS_API_KEY`.
+
+The CLI sends extra headers on JSON API calls, event streams, and raw file transfers. It stops at redirects and reports API errors with safe details.
+
+A macOS LaunchAgent installed by `mount --install` carries the environment value in its private plist. Linux `mount --remote` refuses extra headers. Use `mount --serve-only` to run an NFS server that uses the headers.
+
 ## Architecture
 
 Agent FS is a Bun monorepo with four packages:

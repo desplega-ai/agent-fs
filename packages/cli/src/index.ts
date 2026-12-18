@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { VERSION, getConfig } from "@/core";
 import { ApiClient } from "./api-client.js";
+import { ApiHeadersError } from "./lib/api-headers.js";
 import { registerOpCommands } from "./commands/ops.js";
 import { profileCommands } from "./commands/profile.js";
 import { authCommands } from "./commands/auth.js";
@@ -35,7 +36,13 @@ program
   .option("--drive <id-or-name>", "Override drive context (finds its org when --org is absent)")
   .option("--json", "Output raw JSON");
 
-const client = new ApiClient();
+let client: ApiClient;
+try {
+  client = new ApiClient();
+} catch (err) {
+  console.error(`Error: ${(err as Error).message}`);
+  process.exit(1);
+}
 
 // Resolve the default org ID via the API
 //
@@ -77,8 +84,8 @@ async function defaultOrgId(strict = false): Promise<{ id: string; fromAccount: 
     if (me.defaultOrgId) return { id: me.defaultOrgId, fromAccount: true };
   } catch (err: any) {
     if (strict) throw err;
-    if (err?.message?.includes("Cannot connect")) {
-      console.error(err.message);
+    if (err instanceof ApiHeadersError || err?.message?.includes("Cannot connect")) {
+      console.error(`Error: ${err.message}`);
       process.exit(1);
     }
   }

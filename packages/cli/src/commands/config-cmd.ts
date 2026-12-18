@@ -14,6 +14,8 @@ import {
   EMBEDDINGGEMMA_MODEL,
 } from "@/core";
 
+import { API_HEADERS_CONFIG, parseApiHeaders } from "../lib/api-headers.js";
+
 export function configCommands() {
   const cmd = new Command("config").description("Configuration management");
 
@@ -24,6 +26,10 @@ export function configCommands() {
     .action((key: string) => {
       const config = getConfig();
       const keys = key.split(".");
+      if (keys[0] === API_HEADERS_CONFIG && config.apiHeaders !== undefined) {
+        console.log("[redacted]");
+        return;
+      }
       let value: any = config;
       for (const k of keys) {
         value = value?.[k];
@@ -41,6 +47,22 @@ export function configCommands() {
     .argument("<value>", "Config value")
     .description("Set a config value")
     .action((key: string, value: string) => {
+      if (key.split(".")[0] === API_HEADERS_CONFIG) {
+        if (key !== API_HEADERS_CONFIG) {
+          console.error(`Error: Set ${API_HEADERS_CONFIG} as one JSON object`);
+          process.exit(1);
+        }
+        let headers: Headers;
+        try {
+          headers = parseApiHeaders(value, API_HEADERS_CONFIG);
+        } catch (err) {
+          console.error(`Error: ${(err as Error).message}`);
+          process.exit(1);
+        }
+        setConfigValue(API_HEADERS_CONFIG, Object.fromEntries(headers));
+        console.log(`Set ${API_HEADERS_CONFIG}`);
+        return;
+      }
       // Try to parse as JSON for objects/numbers/booleans
       let parsed: any = value;
       try {
@@ -57,7 +79,11 @@ export function configCommands() {
     .command("list")
     .description("Show all config")
     .action(() => {
-      console.log(JSON.stringify(getConfig(), null, 2));
+      const { apiHeaders, ...config } = getConfig();
+      console.log(JSON.stringify({
+        ...config,
+        ...(apiHeaders === undefined ? {} : { apiHeaders: "[redacted]" }),
+      }, null, 2));
     });
 
   cmd

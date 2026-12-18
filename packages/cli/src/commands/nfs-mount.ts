@@ -17,6 +17,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getConfig, getHome } from "@/core";
+import { API_HEADERS_ENV, resolveApiHeaders } from "../lib/api-headers.js";
 import type { ApiClient } from "../api-client.js";
 import { agentFsDriveApi } from "../nfs/drive-api.js";
 import { NfsServer } from "../nfs/server.js";
@@ -112,6 +113,13 @@ export async function runNfsMount(
   getDriveId: (orgId?: string) => Promise<string>
 ): Promise<void> {
   if (opts.uninstall) return uninstall();
+  // Pinned org and drive IDs skip the API, so check the headers before NFS starts or --install unmounts.
+  try {
+    resolveApiHeaders(getConfig().apiHeaders);
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}`);
+    process.exit(1);
+  }
 
   const existing = readNfsState();
   if (existing && !opts.install) {
@@ -300,10 +308,11 @@ function realpathOr(path: string): string {
 }
 
 /** Env the LaunchAgent and Quick Action need, since launchd starts with an empty one. */
-function carriedEnv(): Record<string, string> {
+export function carriedEnv(source = process.env): Record<string, string> {
   const env: Record<string, string> = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
-  for (const k of ["AGENT_FS_HOME", "AGENT_FS_API_URL", "AGENT_FS_API_KEY", "AGENT_FS_APP_URL"]) {
-    if (process.env[k]) env[k] = process.env[k]!;
+  for (const k of ["AGENT_FS_HOME", "AGENT_FS_API_URL", "AGENT_FS_API_KEY", "AGENT_FS_APP_URL", API_HEADERS_ENV]) {
+    const value = source[k];
+    if (value) env[k] = value;
   }
   return env;
 }
@@ -313,7 +322,7 @@ async function install(mountpoint: string, orgId: string, driveId: string): Prom
   const cli = cliArgv();
   const plist = launchAgentPath();
   mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
-  // 0600: the plist can carry AGENT_FS_API_KEY.
+  // 0600: the plist can carry API credentials.
   writeFileSync(plist, launchAgentPlist({ cli, orgId, driveId, mountpoint, logPath: logPath(), env: carriedEnv() }), { mode: 0o600 });
   chmodSync(plist, 0o600);
 

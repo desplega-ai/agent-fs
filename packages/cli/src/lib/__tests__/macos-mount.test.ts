@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deadNfsMount, runNfsUnmount } from "../../commands/nfs-mount.js";
+import { carriedEnv, deadNfsMount, runNfsUnmount } from "../../commands/nfs-mount.js";
 import {
   launchAgentPlist,
   mountNfsArgv,
@@ -56,18 +56,23 @@ describe("mountNfsArgv", () => {
 
 describe("LaunchAgent and Quick Action", () => {
   test("plist runs the mount in the foreground with pinned org and drive, XML-escaped", () => {
+    const env = carriedEnv({
+      AGENT_FS_API_KEY: "k<1>",
+      AGENT_FS_API_HEADERS: '{"X-Example-Header":"a&b"}',
+    });
     const plist = launchAgentPlist({
       cli: ["/Users/t/.bun/bin/bun", "/Users/t/a&b/cli.js"],
       orgId: "org-1",
       driveId: "drive-1",
       mountpoint: "/Users/t/agent-fs",
       logPath: "/Users/t/.agent-fs/mount.log",
-      env: { AGENT_FS_API_KEY: "k<1>" },
+      env,
     });
     expect(plist).toContain("<string>/Users/t/a&amp;b/cli.js</string>");
     expect(plist).toMatch(/<string>--org<\/string>\s*<string>org-1<\/string>\s*<string>--drive<\/string>\s*<string>drive-1<\/string>\s*<string>mount<\/string>\s*<string>\/Users\/t\/agent-fs<\/string>\s*<string>--foreground<\/string>/);
     expect(plist).toContain("<string>k&lt;1&gt;</string>");
     expect(plist).toContain("<key>RunAtLoad</key>");
+    expect(plist).toMatch(/<key>AGENT_FS_API_HEADERS<\/key>\s*<string>\{&quot;X-Example-Header&quot;:&quot;a&amp;b&quot;\}<\/string>/);
   });
 
   test("Quick Action script shell-quotes the CLI and opens every selected file", () => {
