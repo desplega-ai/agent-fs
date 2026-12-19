@@ -129,14 +129,19 @@ export function configCommands() {
         // narrowed local (the guard's narrowing is lost inside the .filter
         // callback since config.s3 is a property access).
         const s3cfg = config.s3;
-        const s3Fields = ["endpoint", "bucket", "accessKeyId", "secretAccessKey"] as const;
-        const missingS3 = s3Fields.filter((f) => !s3cfg[f]);
+        const s3Fields = ["endpoint", "bucket"] as const;
+        const missingS3: string[] = s3Fields.filter((f) => !s3cfg[f]);
+        // No key pair means the AWS SDK's default credential chain; half a pair is a mistake.
+        if (!s3cfg.accessKeyId !== !s3cfg.secretAccessKey) {
+          missingS3.push(s3cfg.accessKeyId ? "secretAccessKey" : "accessKeyId");
+        }
+        const keyless = !s3cfg.accessKeyId && !s3cfg.secretAccessKey;
         results.push({
           name: "S3 config",
           ok: missingS3.length === 0,
           message:
             missingS3.length === 0
-              ? `${s3cfg.provider} → ${s3cfg.endpoint}/${s3cfg.bucket}`
+              ? `${s3cfg.provider} → ${s3cfg.endpoint}/${s3cfg.bucket}${keyless ? " (AWS default credentials)" : ""}`
               : `Missing: ${missingS3.join(", ")}`,
         });
 

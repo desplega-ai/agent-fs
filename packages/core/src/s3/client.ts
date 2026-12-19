@@ -70,6 +70,24 @@ export function isStorageUnavailable(err: any): boolean {
   );
 }
 
+/**
+ * The configured key pair, or `undefined` when neither key is set: the AWS SDK
+ * then finds credentials through its default chain (an IAM role through EKS
+ * Pod Identity, IRSA, ECS or EC2, or an SSO profile) and renews temporary ones
+ * before they expire.
+ */
+function s3Credentials(config: S3StorageConfig) {
+  const { accessKeyId, secretAccessKey } = config;
+  if (!accessKeyId && !secretAccessKey) return undefined;
+  if (!accessKeyId || !secretAccessKey) {
+    const [set, unset] = accessKeyId ? ["accessKeyId", "secretAccessKey"] : ["secretAccessKey", "accessKeyId"];
+    throw new Error(
+      `S3 ${set} is set but ${unset} is not: set both, or neither to use the AWS SDK's default credential chain`
+    );
+  }
+  return { accessKeyId, secretAccessKey };
+}
+
 /** URL-encode each `/`-separated segment of a key, keeping the slashes. */
 function encodeCopySourceKey(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
@@ -98,10 +116,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
 
   constructor(config: S3StorageConfig) {
     this.bucket = config.bucket;
-    const credentials = {
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-    };
+    const credentials = s3Credentials(config);
     // socketTimeout only closes an idle socket. requestTimeout measures the
     // entire request, including a streaming upload, so it would cap large uploads.
     this.client = new S3Client({

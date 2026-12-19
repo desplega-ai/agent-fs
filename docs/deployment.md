@@ -60,6 +60,8 @@ agent-fs config set s3.secretAccessKey "<your-secret-key>"
 agent-fs config set s3.region "auto"
 ```
 
+On AWS you can leave out `s3.accessKeyId` and `s3.secretAccessKey`. agent-fs then takes credentials from the AWS SDK's default chain: an IAM role through EKS Pod Identity, IRSA, ECS or EC2, or an SSO profile. The SDK renews temporary credentials before they expire.
+
 ### S3 Provider Notes
 
 | Provider | `endpoint` | `region` | `forcePathStyle` |

@@ -24,6 +24,28 @@ function createClient() {
   });
 }
 
+type SdkClients = Record<
+  "client" | "presignClient",
+  { config: { credentials: () => Promise<Record<string, unknown>> } }
+>;
+
+/** Run `fn` with these variables set (`undefined` unsets one), then restore the old values. */
+async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const saved = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  const apply = (values: Record<string, string | undefined>) => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  apply(vars);
+  try {
+    await fn();
+  } finally {
+    apply(saved);
+  }
+}
+
 function mockListResponses(responses: Array<ListObjectsV2Response | Error>) {
   const client = createClient();
   const requests: ListObjectsV2Command[] = [];
@@ -46,6 +68,58 @@ describe("S3 Client", () => {
 
     expect(client).toBeDefined();
     expect(client.versioningEnabled).toBe(false);
+  });
+
+  test("signs with the configured key pair", async () => {
+    const { client, presignClient } = createClient() as unknown as SdkClients;
+    for (const sdk of [client, presignClient]) {
+      await expect(sdk.config.credentials()).resolves.toMatchObject({
+        accessKeyId: "minioadmin",
+        secretAccessKey: "minioadmin",
+      });
+    }
+  });
+
+  test("without a key pair, takes temporary credentials from the AWS SDK's default chain", async () => {
+    // Environment variables are the chain's first source; AWS_PROFILE would make it skip them.
+    await withEnv(
+      {
+        AWS_ACCESS_KEY_ID: "ASIAEXAMPLE",
+        AWS_SECRET_ACCESS_KEY: "example-secret",
+        AWS_SESSION_TOKEN: "example-token",
+        AWS_PROFILE: undefined,
+      },
+      async () => {
+        const s3 = new AgentS3Client({
+          provider: "s3",
+          bucket: "test-bucket",
+          region: "us-east-1",
+          endpoint: "https://s3.us-east-1.amazonaws.com",
+          accessKeyId: "",
+          secretAccessKey: "",
+        });
+        const { client, presignClient } = s3 as unknown as SdkClients;
+        for (const sdk of [client, presignClient]) {
+          await expect(sdk.config.credentials()).resolves.toMatchObject({
+            accessKeyId: "ASIAEXAMPLE",
+            secretAccessKey: "example-secret",
+            sessionToken: "example-token",
+          });
+        }
+        const url = new URL(await s3.getPresignedUrl("some/key.txt", 60));
+        expect(url.searchParams.get("X-Amz-Security-Token")).toBe("example-token");
+      },
+    );
+  });
+
+  test("rejects half a key pair", () => {
+    const base = { provider: "s3", bucket: "test-bucket", region: "us-east-1", endpoint: "http://localhost:9000" };
+    expect(() => new AgentS3Client({ ...base, accessKeyId: "minioadmin", secretAccessKey: "" })).toThrow(
+      "S3 accessKeyId is set but secretAccessKey is not",
+    );
+    expect(() => new AgentS3Client({ ...base, accessKeyId: "", secretAccessKey: "minioadmin" })).toThrow(
+      "S3 secretAccessKey is set but accessKeyId is not",
+    );
   });
 
   test("sets bounded connection and idle socket timeouts", async () => {
