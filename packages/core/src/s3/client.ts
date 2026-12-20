@@ -52,6 +52,23 @@ const S3_MAX_ATTEMPTS = 3;
  * than the CLI's 60 s timeout. Bodies get 1 s more per MiB on top.
  */
 const S3_DEADLINE_MS = 15_000;
+/**
+ * Temporary credentials with less than this left are renewed before they sign
+ * a presigned URL that should outlive them: a URL dies with the credentials
+ * that signed it, and the AWS SDK renews credentials ahead of expiry but hands
+ * out the old ones until the new ones arrive. A third of the shortest STS
+ * session (15 minutes), so fresh credentials are not due again at once.
+ */
+const PRESIGN_RENEWAL_WINDOW_S = 300;
+/** How long a presign waits for that renewal before it signs with the credentials it has. */
+const PRESIGN_RENEWAL_WAIT_MS = 2_000;
+/**
+ * No renewal is forced for this long after one that left the credentials due,
+ * the AWS SDK's shortest backoff after a failed renewal. The SDK has no backoff
+ * for environment and credential_process credentials, and a slow renewal would
+ * otherwise hold up every presign.
+ */
+const PRESIGN_RENEWAL_PAUSE_MS = 60_000;
 
 /** Network-level failures: the request never got an HTTP answer. */
 const NETWORK_ERROR_CODES = new Set([
@@ -68,6 +85,24 @@ export function isStorageUnavailable(err: any): boolean {
     ["TimeoutError", "RequestTimeout", "RequestTimeoutException"].includes(err?.name) ||
     /socket hang up|socket connection was closed|unable to connect/i.test(String(err?.message ?? ""))
   );
+}
+
+/**
+ * The configured key pair, or `undefined` when neither key is set: the AWS SDK
+ * then finds credentials through its default chain (an IAM role through EKS
+ * Pod Identity, IRSA, ECS or EC2, or an SSO profile) and renews temporary ones
+ * before they expire. Throws on half a pair.
+ */
+function s3Credentials(config: S3StorageConfig) {
+  const { accessKeyId, secretAccessKey } = config;
+  if (!accessKeyId && !secretAccessKey) return undefined;
+  if (!accessKeyId || !secretAccessKey) {
+    const [set, unset] = accessKeyId ? ["accessKeyId", "secretAccessKey"] : ["secretAccessKey", "accessKeyId"];
+    throw new Error(
+      `S3 ${set} is set but ${unset} is not: set both, or neither to use the AWS SDK's default credential chain`
+    );
+  }
+  return { accessKeyId, secretAccessKey };
 }
 
 /** URL-encode each `/`-separated segment of a key, keeping the slashes. */
@@ -90,6 +125,12 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   versioningEnabled: boolean = false;
   /** Per-call deadline; a field so tests can shorten it. */
   private deadlineMs = S3_DEADLINE_MS;
+  /** How long a presign waits for a renewal; a field so tests can shorten it. */
+  private renewalWaitMs = PRESIGN_RENEWAL_WAIT_MS;
+  /** The AWS SDK's credential provider, with its cache; both clients sign with it. */
+  private credentialProvider: S3Client["config"]["credentials"];
+  /** No renewal is forced before this time (see `presign`). */
+  private renewalPausedUntil = 0;
 
   /** S3/MinIO supports both bucket versioning and native presigned URLs. */
   get capabilities(): StorageCapabilities {
@@ -98,16 +139,12 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
 
   constructor(config: S3StorageConfig) {
     this.bucket = config.bucket;
-    const credentials = {
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-    };
     // socketTimeout only closes an idle socket. requestTimeout measures the
     // entire request, including a streaming upload, so it would cap large uploads.
     this.client = new S3Client({
       region: config.region,
       endpoint: config.endpoint,
-      credentials,
+      credentials: s3Credentials(config),
       forcePathStyle: true, // Required for MinIO and most S3-compatible providers
       requestHandler: {
         connectionTimeout: S3_CONNECTION_TIMEOUT_MS,
@@ -115,10 +152,11 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       },
       maxAttempts: S3_MAX_ATTEMPTS,
     });
+    this.credentialProvider = this.client.config.credentials;
     this.presignClient = new S3Client({
       region: config.region,
       endpoint: config.publicEndpoint ?? config.endpoint,
-      credentials,
+      credentials: this.credentialProvider,
       forcePathStyle: true,
     });
     this.versioningEnabled = config.versioningEnabled ?? false;
@@ -129,10 +167,44 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   }
 
   /**
-   * Run one SDK call. A call that fails to reach storage, or a read past its
-   * deadline, throws StorageUnavailableError (HTTP 503); S3's own 4xx answers
-   * (NoSuchKey, AccessDenied) pass through unchanged. `rearm` restarts the
-   * deadline, for a body whose size is known only from the headers.
+   * The signing credentials. Failing to get them, whatever the reason (none
+   * anywhere, STS refusing the role, a missing web identity token), leaves
+   * storage unavailable, and so do expired ones: after a failed renewal the
+   * SDK backs off and hands out what it has, expired or not. The provider's
+   * own message stays in `cause`: it can hold a credential_process command
+   * line. A renewal the SDK starts itself, while retrying a request S3 refused
+   * the credentials for, fails inside that request instead; the next call
+   * reports it here.
+   */
+  private async loadCredentials(options?: { forceRefresh: boolean }) {
+    const credentials = await this.credentialProvider(options).catch((err) => {
+      throw new StorageUnavailableError("Storage credentials could not be loaded", { cause: err });
+    });
+    if (credentials.expiration && credentials.expiration.getTime() <= Date.now()) {
+      throw new StorageUnavailableError(
+        `The storage credentials expired at ${credentials.expiration.toISOString()} and could not be renewed`,
+      );
+    }
+    return credentials;
+  }
+
+  /**
+   * Force a renewal of the signing credentials, waiting at most `renewalWaitMs`.
+   * If it fails or is slower, return a plain load instead: that is what the
+   * signer will get (the SDK's cached credentials, or its error).
+   */
+  private async renewCredentials() {
+    const late = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), this.renewalWaitMs).unref());
+    const renewed = await Promise.race([this.loadCredentials({ forceRefresh: true }), late]).catch(() => undefined);
+    return renewed ?? this.loadCredentials();
+  }
+
+  /**
+   * Run one SDK call with the credentials it will be signed with. A call that
+   * gets no credentials or fails to reach storage, or a read past its deadline,
+   * throws StorageUnavailableError (HTTP 503); S3's own 4xx answers (NoSuchKey,
+   * AccessDenied) pass through unchanged. `rearm` restarts the deadline, for a
+   * body whose size is known only from the headers.
    *
    * Writes get no deadline here (`deadlineMs: null`): closing a socket that
    * still holds a PUT lets the kernel deliver it later, after a newer write to
@@ -141,7 +213,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
    */
   private async call<T>(
     deadlineMs: number | null,
-    fn: (signal: AbortSignal, rearm: (ms: number) => void) => Promise<T>,
+    fn: (signal: AbortSignal, rearm: (ms: number) => void, credentials: { expiration?: Date }) => Promise<T>,
     callerSignal?: AbortSignal,
   ): Promise<T> {
     // An abort that already happened never fires its event, so check it before any work.
@@ -165,13 +237,13 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     };
     callerSignal?.addEventListener("abort", forward, { once: true });
     if (deadlineMs !== null) arm(deadlineMs);
-    const work = fn(ac.signal, arm);
+    const work = this.loadCredentials().then((credentials) => fn(ac.signal, arm, credentials));
     work.catch(() => {}); // the loser of the race below must not surface as unhandled
     try {
       return await Promise.race([work, deadline]);
     } catch (err) {
-      if (err instanceof StorageUnavailableError) throw err;
-      if (!callerSignal?.aborted && isStorageUnavailable(err)) {
+      if (err instanceof StorageUnavailableError || callerSignal?.aborted) throw err;
+      if (isStorageUnavailable(err)) {
         throw new StorageUnavailableError("Storage is unreachable", { cause: err });
       }
       throw err;
@@ -390,8 +462,37 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       ...(responseContentType && { ResponseContentType: responseContentType }),
       ...(responseContentDisposition && { ResponseContentDisposition: responseContentDisposition }),
     });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- AWS SDK type mismatch between client-s3 and s3-request-presigner
-    return getSignedUrl(this.presignClient as any, command, { expiresIn, ...(signingDate && { signingDate }) });
+    return this.presign(command, expiresIn, signingDate);
+  }
+
+  /**
+   * Sign `command` for `expiresIn` seconds, or until the signing credentials
+   * expire if that is sooner: S3 refuses a presigned URL once the temporary
+   * credentials that signed it have expired, whatever its X-Amz-Expires says.
+   * A fixed key pair has no expiry and keeps the asked lifetime. Callers report
+   * the lifetime the URL got (ops/share.ts, `presignedUrlLifetime`).
+   */
+  private presign(command: GetObjectCommand | UploadPartCommand, expiresIn: number, signingDate = new Date()): Promise<string> {
+    const secondsLeft = (expiration: Date) => Math.floor((expiration.getTime() - signingDate.getTime()) / 1000);
+    const renewBelow = Math.min(expiresIn, PRESIGN_RENEWAL_WINDOW_S);
+    const dueForRenewal = (expiration?: Date) => !!expiration && secondsLeft(expiration) < renewBelow;
+    return this.call(this.deadlineMs, async (_signal, _rearm, { expiration }) => {
+      if (dueForRenewal(expiration) && Date.now() >= this.renewalPausedUntil) {
+        ({ expiration } = await this.renewCredentials());
+        if (dueForRenewal(expiration)) this.renewalPausedUntil = Date.now() + PRESIGN_RENEWAL_PAUSE_MS;
+      }
+      if (expiration) {
+        const left = secondsLeft(expiration);
+        if (left < 1) {
+          throw new StorageUnavailableError(
+            `The storage credentials expire at ${expiration.toISOString()}; no presigned URL can be signed with them`,
+          );
+        }
+        expiresIn = Math.min(expiresIn, left);
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- AWS SDK type mismatch between client-s3 and s3-request-presigner, which also infers nothing from a union of commands
+      return getSignedUrl(this.presignClient as any, command as any, { expiresIn, signingDate });
+    });
   }
 
   async createMultipartUpload(key: string, contentType?: string): Promise<string> {
@@ -407,8 +508,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   async getPresignedUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresIn: number): Promise<string> {
     assertKeyInsideDrive(key);
     const command = new UploadPartCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId, PartNumber: partNumber });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- AWS SDK type mismatch between client-s3 and s3-request-presigner
-    return getSignedUrl(this.presignClient as any, command, { expiresIn });
+    return this.presign(command, expiresIn);
   }
 
   async listUploadedParts(key: string, uploadId: string): Promise<UploadedPart[]> {

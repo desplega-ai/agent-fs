@@ -70,6 +70,8 @@ agent-fs cat docs/readme.txt
 
 For custom S3 (AWS, R2, etc.), use flags: `agent-fs onboard --s3-endpoint <url> --s3-bucket <name> --s3-access-key <key> --s3-secret-key <key>`.
 
+On AWS with an IAM role (EKS Pod Identity, IRSA, ECS, EC2) or an SSO profile, leave out both key flags: `agent-fs onboard --s3-endpoint <url> --s3-bucket <name> --s3-region <region>`. agent-fs then uses the AWS SDK's default credential chain. `AWS_ACCESS_KEY_ID` with `AWS_SESSION_TOKEN` goes to that chain too, over any saved or `S3_*` keys; the chain reads those variables first unless `AWS_PROFILE` is set. Otherwise a key pair wins: saved keys (`agent-fs init --local` saves MinIO's), `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY`, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`. To drop it, run `agent-fs config set s3.accessKeyId ""` and `agent-fs config set s3.secretAccessKey ""`, unset those variables, and restart the daemon (`agent-fs daemon stop`, then `agent-fs daemon start`), which reads both at start. Presigned URLs then live at most until the temporary credentials expire; `expiresAt` says when, unless the credentials carry no expiry: `AWS_*` keys without `AWS_CREDENTIAL_EXPIRATION`, session keys saved in a profile, `credential_process` output without `Expiration`.
+
 The local-filesystem backend (`--filesystem`, equivalently `--storage local`) needs no Docker and no S3 — bytes are stored under `--storage-root` (default `~/.agent-fs/storage`), with every version content-addressed so `revert` and historical `diff` work the same as on S3.
 
 ## just-bash Adapter

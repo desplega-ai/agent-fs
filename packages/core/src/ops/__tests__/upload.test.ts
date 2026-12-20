@@ -6,6 +6,7 @@ import { createTestContext } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import { getS3Key } from "../versioning.js";
 import { MAX_MULTIPART_UPLOAD_BYTES } from "../upload.js";
+import { presignedUrlDeadline } from "../share.js";
 
 const MiB = 1024 * 1024;
 
@@ -188,5 +189,19 @@ describe("multipart upload ops", () => {
   test("a backend without presigned uploads answers UNSUPPORTED_OPERATION", async () => {
     const { ctx } = createTestContext({ capabilities: { presignedUploads: false } });
     await expect(start(ctx, "/g.bin", 1)).rejects.toMatchObject({ code: "UNSUPPORTED_OPERATION" });
+  });
+
+  test("upload-part-url reports the lifetime the part URL was signed for, not the one asked", async () => {
+    const { ctx, s3 } = createTestContext();
+    const { uploadId } = await start(ctx, "/short.bin", 12);
+    // Storage signing for less than asked, as with temporary credentials about to expire.
+    const sign = s3.getPresignedUploadPartUrl.bind(s3);
+    const presign = spyOn(s3, "getPresignedUploadPartUrl").mockImplementation((key, id, part) => sign(key, id, part, 300));
+    try {
+      const url = (await dispatchOp(ctx, "upload-part-url", { path: "/short.bin", uploadId, partNumber: 1 })) as { url: string };
+      expect(url).toMatchObject({ expiresIn: 300, expiresAt: presignedUrlDeadline(url.url)!.toISOString() });
+    } finally {
+      presign.mockRestore();
+    }
   });
 });

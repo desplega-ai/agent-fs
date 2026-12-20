@@ -60,6 +60,25 @@ agent-fs config set s3.secretAccessKey "<your-secret-key>"
 agent-fs config set s3.region "auto"
 ```
 
+### AWS without a key pair
+
+With no key pair, agent-fs takes credentials from the AWS SDK's default chain: an IAM role through EKS Pod Identity, IRSA, ECS or EC2, an SSO profile, or temporary credentials in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. When `AWS_SESSION_TOKEN` is set with `AWS_ACCESS_KEY_ID`, agent-fs drops saved and `S3_*` keys and leaves the credentials to that chain, which reads those variables first unless `AWS_PROFILE` is set. The SDK renews role and SSO credentials before they expire. Set up a fresh install without the key flags:
+
+```bash
+agent-fs onboard --s3-endpoint "https://s3.<region>.amazonaws.com" --s3-bucket "<bucket>" --s3-region "<region>"
+```
+
+Otherwise a key pair wins over the chain: saved keys (`agent-fs init --local` saves the local MinIO's), or `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` without `AWS_SESSION_TOKEN`, in the environment the server or daemon was started from. Clear both saved keys, unset those variables, and restart the daemon or server, which read both at start:
+
+```bash
+agent-fs config set s3.accessKeyId ""
+agent-fs config set s3.secretAccessKey ""
+agent-fs daemon stop
+agent-fs daemon start
+```
+
+`agent-fs config validate` then reports the S3 config with "(AWS default credentials)". When the chain gets no credentials, for instance because STS refuses the role, or only expired ones, storage calls fail with `STORAGE_UNAVAILABLE` (503), `/ready` answers 503 and `config validate` shows the reason. A presigned URL stops working when the temporary credentials that signed it expire, so `signed-url` and upload part URLs can live shorter than asked; their `expiresIn` and `expiresAt` give the real lifetime when the credentials carry an expiry. Role, SSO and web identity credentials do, and so does `credential_process` output with an `Expiration`. Temporary keys in `AWS_*` variables do only with `AWS_CREDENTIAL_EXPIRATION` set, and session keys saved in a profile never do. Credentials with less than 5 minutes left are renewed before signing.
+
 ### S3 Provider Notes
 
 | Provider | `endpoint` | `region` | `forcePathStyle` |

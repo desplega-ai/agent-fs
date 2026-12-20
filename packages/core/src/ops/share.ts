@@ -311,11 +311,11 @@ export function capUrlTtlSeconds(
 }
 
 /**
- * When a SigV4 presigned URL stops working: the signing time plus the lifetime,
- * both read off its query. Null when the URL carries either in a form that
- * cannot be read, so the deadline cannot be proven.
+ * The lifetime a SigV4 presigned URL was signed for and when it stops working
+ * (the signing time plus that lifetime), both read off its query. Null when the
+ * URL carries either in a form that cannot be read, so they cannot be proven.
  */
-export function presignedUrlDeadline(url: string): Date | null {
+export function presignedUrlExpiry(url: string): { expiresIn: number; expiresAt: Date } | null {
   let params: URLSearchParams;
   try {
     params = new URL(url).searchParams;
@@ -326,7 +326,25 @@ export function presignedUrlDeadline(url: string): Date | null {
   const lifetime = params.get("X-Amz-Expires");
   if (!signed || lifetime === null || !/^\d+$/.test(lifetime)) return null;
   const [year, month, day, hour, minute, second] = signed.slice(1).map(Number);
-  return new Date(Date.UTC(year, month - 1, day, hour, minute, second) + Number(lifetime) * 1000);
+  const expiresIn = Number(lifetime);
+  return { expiresIn, expiresAt: new Date(Date.UTC(year, month - 1, day, hour, minute, second) + expiresIn * 1000) };
+}
+
+/** When a SigV4 presigned URL stops working; null when that cannot be proven (see `presignedUrlExpiry`). */
+export function presignedUrlDeadline(url: string): Date | null {
+  return presignedUrlExpiry(url)?.expiresAt ?? null;
+}
+
+/**
+ * The lifetime to report for a presigned URL: its own, since storage may sign
+ * for less than asked (AgentS3Client caps a URL at its credentials' expiry),
+ * or `askedSeconds` from now for a URL that carries none.
+ */
+export function presignedUrlLifetime(url: string, askedSeconds: number): { expiresIn: number; expiresAt: string } {
+  const own = presignedUrlExpiry(url);
+  return own
+    ? { expiresIn: own.expiresIn, expiresAt: own.expiresAt.toISOString() }
+    : { expiresIn: askedSeconds, expiresAt: new Date(Date.now() + askedSeconds * 1000).toISOString() };
 }
 
 /**

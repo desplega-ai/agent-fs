@@ -4,6 +4,7 @@ import { buildAppUrl } from "./urls.js";
 import { normalizePath } from "./paths.js";
 import { NotFoundError, UnsupportedOperation } from "../errors.js";
 import { detectMimeType, encodeRFC5987ValueChars, withUtf8Charset } from "./mime.js";
+import { presignedUrlLifetime } from "./share.js";
 
 /**
  * How the presigned response asks the browser to handle the bytes.
@@ -87,8 +88,7 @@ export async function signedUrl(
   return {
     url,
     path: normalizedPath,
-    expiresIn,
-    expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+    ...presignedUrlLifetime(url, expiresIn),
     kind: "presigned",
   };
 }
