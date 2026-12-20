@@ -13,6 +13,7 @@ import {
   NOMIC_MODEL,
   EMBEDDINGGEMMA_MODEL,
 } from "@/core";
+import type { StorageAdapter } from "@/core";
 
 import { API_HEADERS_CONFIG, parseApiHeaders } from "../lib/api-headers.js";
 
@@ -130,31 +131,37 @@ export function configCommands() {
         // callback since config.s3 is a property access).
         const s3cfg = config.s3;
         const s3Fields = ["endpoint", "bucket"] as const;
-        const missingS3: string[] = s3Fields.filter((f) => !s3cfg[f]);
-        // No key pair means the AWS SDK's default credential chain; half a pair is a mistake.
-        if (!s3cfg.accessKeyId !== !s3cfg.secretAccessKey) {
-          missingS3.push(s3cfg.accessKeyId ? "secretAccessKey" : "accessKeyId");
+        const missingS3 = s3Fields.filter((f) => !s3cfg[f]);
+        let problem: string | undefined;
+        let s3: StorageAdapter | undefined;
+        if (missingS3.length > 0) {
+          problem = `Missing: ${missingS3.join(", ")}`;
+        } else {
+          try {
+            s3 = createStorageAdapter(s3cfg); // refuses half a key pair
+          } catch (err: any) {
+            problem = err.message;
+          }
         }
+        // No key pair means the AWS SDK's default credential chain.
         const keyless = !s3cfg.accessKeyId && !s3cfg.secretAccessKey;
         results.push({
           name: "S3 config",
-          ok: missingS3.length === 0,
-          message:
-            missingS3.length === 0
-              ? `${s3cfg.provider} → ${s3cfg.endpoint}/${s3cfg.bucket}${keyless ? " (AWS default credentials)" : ""}`
-              : `Missing: ${missingS3.join(", ")}`,
+          ok: !problem,
+          message: problem ?? `${s3cfg.provider} → ${s3cfg.endpoint}/${s3cfg.bucket}${keyless ? " (AWS default credentials)" : ""}`,
         });
 
-        if (missingS3.length === 0) {
+        if (s3) {
           try {
-            const s3 = createStorageAdapter(s3cfg);
             await s3.listObjects("");
             results.push({ name: "S3 connectivity", ok: true, message: "Connected" });
           } catch (err: any) {
+            // The cause says why, e.g. which credential source failed; this runs on the operator's own machine.
+            const message = [err.message, err.cause?.message].filter(Boolean).join(": ");
             results.push({
               name: "S3 connectivity",
               ok: false,
-              message: err.message || "Connection failed",
+              message: message || "Connection failed",
             });
           }
         }

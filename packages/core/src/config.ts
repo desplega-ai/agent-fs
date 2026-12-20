@@ -321,10 +321,17 @@ function applyEnvOverrides(config: AgentFSConfig): AgentFSConfig {
     // S3 overrides (AWS_* takes precedence over S3_*)
     if (env.AWS_ENDPOINT_URL_S3 || env.S3_ENDPOINT)
       s3.endpoint = (env.AWS_ENDPOINT_URL_S3 || env.S3_ENDPOINT)!;
-    if (env.AWS_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID)
-      s3.accessKeyId = (env.AWS_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID)!;
-    if (env.AWS_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY)
-      s3.secretAccessKey = (env.AWS_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY)!;
+    if (env.AWS_ACCESS_KEY_ID && env.AWS_SESSION_TOKEN) {
+      // Temporary credentials go to the AWS SDK's default chain, which reads
+      // all three AWS_* variables: a fixed pair would drop the token.
+      s3.accessKeyId = "";
+      s3.secretAccessKey = "";
+    } else {
+      if (env.AWS_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID)
+        s3.accessKeyId = (env.AWS_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID)!;
+      if (env.AWS_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY)
+        s3.secretAccessKey = (env.AWS_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY)!;
+    }
     if (env.BUCKET_NAME || env.S3_BUCKET)
       s3.bucket = (env.BUCKET_NAME || env.S3_BUCKET)!;
     if (env.AWS_REGION || env.S3_REGION)

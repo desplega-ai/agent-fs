@@ -10,6 +10,7 @@ import { clearSearchData, indexBytesForSearch } from "./search-index.js";
 import { getMaxUploadBytes } from "../config.js";
 import { NotFoundError, PermissionDeniedError, UnsupportedOperation, ValidationError } from "../errors.js";
 import { supportsMultipartUpload } from "../storage/adapter.js";
+import { presignedUrlLifetime } from "./share.js";
 import type { MultipartUploadAdapter, StorageAdapter } from "../storage/adapter.js";
 
 /**
@@ -104,8 +105,7 @@ export async function uploadPartUrl(ctx: OpContext, params: { path: string; uplo
     url,
     method: "PUT",
     partNumber: params.partNumber,
-    expiresIn: PART_URL_EXPIRES_IN,
-    expiresAt: new Date(Date.now() + PART_URL_EXPIRES_IN * 1000).toISOString(),
+    ...presignedUrlLifetime(url, PART_URL_EXPIRES_IN),
   };
 }
 

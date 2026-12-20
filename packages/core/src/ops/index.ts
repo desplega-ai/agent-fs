@@ -278,7 +278,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   "signed-url": {
-    description: "Generate a temporary presigned URL for direct file download. Default expiry is 24 hours (86400 seconds). The URL requires no authentication. Set disposition to \"inline\" when the URL will be rendered in the browser (PDF in an iframe, image in a tab); the default \"attachment\" forces a download. Returns { url, path, expiresIn, expiresAt, kind }.",
+    description: "Generate a temporary presigned URL for direct file download. Default expiry is 24 hours (86400 seconds), shorter when temporary storage credentials expire first. expiresIn and expiresAt give the lifetime the URL was signed for; credentials that report no expiry can still end it sooner. The URL requires no authentication. Set disposition to \"inline\" when the URL will be rendered in the browser (PDF in an iframe, image in a tab); the default \"attachment\" forces a download. Returns { url, path, expiresIn, expiresAt, kind }.",
     handler: signedUrl,
     schema: z.object({
       path: z.string(),
@@ -295,7 +295,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   "upload-part-url": {
-    description: "Get a presigned PUT url for one part of an upload from upload-start. The url needs no auth and expires in 15 minutes; ask again for each retry. Returns { url, method, partNumber, expiresIn, expiresAt }.",
+    description: "Get a presigned PUT url for one part of an upload from upload-start. The url needs no auth and expires in 15 minutes, or sooner when temporary storage credentials expire first (expiresAt counts that only when they report their expiry); ask again for each retry. Returns { url, method, partNumber, expiresIn, expiresAt }.",
     handler: uploadPartUrl,
     schema: z.object({
       path: z.string(),

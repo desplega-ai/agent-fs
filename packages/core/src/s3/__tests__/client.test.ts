@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, setSystemTime, spyOn } from "bun:test";
 import {
   GetObjectCommand,
   ListObjectsV2Command,
@@ -8,12 +8,15 @@ import { glob } from "../../ops/glob.js";
 import { ls } from "../../ops/ls.js";
 import { tree } from "../../ops/tree.js";
 import { getS3Key } from "../../ops/versioning.js";
+import { presignedUrlExpiry } from "../../ops/share.js";
 import { createTestContext } from "../../test-utils.js";
 import { AgentS3Client } from "../client.js";
+import type { S3StorageConfig } from "../../config.js";
+import { StorageUnavailableError } from "../../errors.js";
 
 type ListObjectsV2Response = Omit<ListObjectsV2CommandOutput, "$metadata">;
 
-function createClient() {
+function createClient(overrides: Partial<S3StorageConfig> = {}) {
   return new AgentS3Client({
     provider: "minio",
     bucket: "test-bucket",
@@ -21,8 +24,55 @@ function createClient() {
     endpoint: "http://localhost:9000",
     accessKeyId: "minioadmin",
     secretAccessKey: "minioadmin",
+    ...overrides,
   });
 }
+
+const keyless = { accessKeyId: "", secretAccessKey: "" };
+
+/** Temporary credentials in the environment, the default chain's first source; AWS_PROFILE would make it skip them. */
+const temporaryCredentialsEnv = {
+  AWS_ACCESS_KEY_ID: "ASIAEXAMPLE",
+  AWS_SECRET_ACCESS_KEY: "example-secret",
+  AWS_SESSION_TOKEN: "example-token",
+  AWS_CREDENTIAL_EXPIRATION: undefined,
+  AWS_PROFILE: undefined,
+};
+
+/** Every source of the default chain empty or unreachable. */
+const noCredentialsEnv = {
+  AWS_ACCESS_KEY_ID: undefined,
+  AWS_SECRET_ACCESS_KEY: undefined,
+  AWS_SESSION_TOKEN: undefined,
+  AWS_PROFILE: undefined,
+  AWS_CONFIG_FILE: "/nonexistent/aws-config",
+  AWS_SHARED_CREDENTIALS_FILE: "/nonexistent/aws-credentials",
+  AWS_ROLE_ARN: undefined,
+  AWS_WEB_IDENTITY_TOKEN_FILE: undefined,
+  AWS_ENDPOINT_URL_STS: undefined,
+  AWS_CONTAINER_CREDENTIALS_FULL_URI: undefined,
+  AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: undefined,
+  AWS_EC2_METADATA_DISABLED: "true",
+};
+
+/** Run `fn` against a stand-in for the EKS Pod Identity agent: its n-th credentials request gets `answer(n)`. */
+async function withPodIdentityAgent(answer: (n: number) => Response | Promise<Response>, fn: () => Promise<void>) {
+  let n = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => answer(++n) });
+  try {
+    await withEnv({ ...noCredentialsEnv, AWS_CONTAINER_CREDENTIALS_FULL_URI: `http://127.0.0.1:${server.port}/` }, fn);
+  } finally {
+    await server.stop();
+  }
+}
+
+const containerCredentials = (accessKeyId: string, lifetimeMs: number) =>
+  Response.json({
+    AccessKeyId: accessKeyId,
+    SecretAccessKey: "secret",
+    Token: "token",
+    Expiration: new Date(Date.now() + lifetimeMs).toISOString(),
+  });
 
 type SdkClients = Record<
   "client" | "presignClient",
@@ -81,45 +131,163 @@ describe("S3 Client", () => {
   });
 
   test("without a key pair, takes temporary credentials from the AWS SDK's default chain", async () => {
-    // Environment variables are the chain's first source; AWS_PROFILE would make it skip them.
-    await withEnv(
-      {
-        AWS_ACCESS_KEY_ID: "ASIAEXAMPLE",
-        AWS_SECRET_ACCESS_KEY: "example-secret",
-        AWS_SESSION_TOKEN: "example-token",
-        AWS_PROFILE: undefined,
-      },
-      async () => {
-        const s3 = new AgentS3Client({
-          provider: "s3",
-          bucket: "test-bucket",
-          region: "us-east-1",
-          endpoint: "https://s3.us-east-1.amazonaws.com",
-          accessKeyId: "",
-          secretAccessKey: "",
-        });
-        const { client, presignClient } = s3 as unknown as SdkClients;
-        for (const sdk of [client, presignClient]) {
-          await expect(sdk.config.credentials()).resolves.toMatchObject({
-            accessKeyId: "ASIAEXAMPLE",
-            secretAccessKey: "example-secret",
-            sessionToken: "example-token",
-          });
-        }
-        const url = new URL(await s3.getPresignedUrl("some/key.txt", 60));
-        expect(url.searchParams.get("X-Amz-Security-Token")).toBe("example-token");
-      },
-    );
+    await withEnv(temporaryCredentialsEnv, async () => {
+      const s3 = createClient(keyless);
+      const { client, presignClient } = s3 as unknown as SdkClients;
+      const credentials = await client.config.credentials();
+      expect(credentials).toMatchObject({
+        accessKeyId: "ASIAEXAMPLE",
+        secretAccessKey: "example-secret",
+        sessionToken: "example-token",
+      });
+      // One provider for both clients: the presign client gets the same cached credentials.
+      expect(await presignClient.config.credentials()).toBe(credentials);
+      const url = new URL(await s3.getPresignedUrl("some/key.txt", 60));
+      expect(url.searchParams.get("X-Amz-Security-Token")).toBe("example-token");
+    });
   });
 
   test("rejects half a key pair", () => {
-    const base = { provider: "s3", bucket: "test-bucket", region: "us-east-1", endpoint: "http://localhost:9000" };
-    expect(() => new AgentS3Client({ ...base, accessKeyId: "minioadmin", secretAccessKey: "" })).toThrow(
-      "S3 accessKeyId is set but secretAccessKey is not",
-    );
-    expect(() => new AgentS3Client({ ...base, accessKeyId: "", secretAccessKey: "minioadmin" })).toThrow(
-      "S3 secretAccessKey is set but accessKeyId is not",
-    );
+    expect(() => createClient({ secretAccessKey: "" })).toThrow("S3 accessKeyId is set but secretAccessKey is not");
+    expect(() => createClient({ accessKeyId: "" })).toThrow("S3 secretAccessKey is set but accessKeyId is not");
+  });
+
+  test("caps presigned URLs at the expiry of the temporary credentials that sign them", async () => {
+    const credentialsExpire = new Date(Date.now() + 10 * 60_000);
+    await withEnv({ ...temporaryCredentialsEnv, AWS_CREDENTIAL_EXPIRATION: credentialsExpire.toISOString() }, async () => {
+      const s3 = createClient(keyless);
+      for (const url of [
+        await s3.getPresignedUrl("some/key.txt", 86400),
+        await s3.getPresignedUploadPartUrl("some/key.txt", "upload-id", 1, 900),
+      ]) {
+        const expiry = presignedUrlExpiry(url)!;
+        expect(expiry.expiresIn).toBeGreaterThan(590);
+        expect(expiry.expiresIn).toBeLessThanOrEqual(600);
+        expect(expiry.expiresAt.getTime()).toBeLessThanOrEqual(credentialsExpire.getTime());
+      }
+      const afterExpiry = new Date(credentialsExpire.getTime() + 60_000);
+      const expired = await s3.getPresignedUrl("some/key.txt", 60, undefined, undefined, afterExpiry).catch((err) => err);
+      expect(expired).toBeInstanceOf(StorageUnavailableError);
+      expect(expired.message).toContain("no presigned URL can be signed with them");
+    });
+  });
+
+  test("renews credentials about to expire before signing, so the URL gets the new ones' lifetime", async () => {
+    const soon = new Date(Date.now() + 2 * 60_000).toISOString();
+    await withEnv({ ...temporaryCredentialsEnv, AWS_CREDENTIAL_EXPIRATION: soon }, async () => {
+      const s3 = createClient(keyless);
+      await s3.getPresignedUrl("some/key.txt", 60);
+      // The source now has new credentials; the SDK's cache still holds the ones expiring in 2 minutes.
+      process.env.AWS_ACCESS_KEY_ID = "ASIARENEWED";
+      process.env.AWS_CREDENTIAL_EXPIRATION = new Date(Date.now() + 3_600_000).toISOString();
+      const url = new URL(await s3.getPresignedUrl("some/key.txt", 900));
+      expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
+      expect(url.searchParams.get("X-Amz-Credential")).toStartWith("ASIARENEWED/");
+    });
+  });
+
+  test("renews Pod Identity credentials about to expire before signing", async () => {
+    const answer = (n: number) => (n === 1 ? containerCredentials("ASIAOLD", 2 * 60_000) : containerCredentials("ASIANEW", 3_600_000));
+    await withPodIdentityAgent(answer, async () => {
+      const url = new URL(await createClient(keyless).getPresignedUrl("some/key.txt", 900));
+      expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
+      expect(url.searchParams.get("X-Amz-Credential")).toStartWith("ASIANEW/");
+    });
+  });
+
+  test("a renewal slower than the wait signs with the credentials at hand", async () => {
+    // The renewal is answered after 500 ms: past the 50 ms wait, within the SDK's 1 s timeout for the agent.
+    const answer = (n: number) =>
+      n === 1 ? containerCredentials("ASIAOLD", 2 * 60_000) : Bun.sleep(500).then(() => containerCredentials("ASIANEW", 3_600_000));
+    await withPodIdentityAgent(answer, async () => {
+      const s3 = createClient(keyless);
+      (s3 as unknown as { renewalWaitMs: number }).renewalWaitMs = 50;
+      const url = await s3.getPresignedUrl("some/key.txt", 900);
+      expect(new URL(url).searchParams.get("X-Amz-Credential")).toStartWith("ASIAOLD/");
+      expect(presignedUrlExpiry(url)!.expiresIn).toBeLessThanOrEqual(120);
+    });
+  });
+
+  test("a failed renewal signs with the credentials at hand, and is not forced again for a minute", async () => {
+    const soon = new Date(Date.now() + 2 * 60_000).toISOString();
+    await withEnv({ ...temporaryCredentialsEnv, AWS_CREDENTIAL_EXPIRATION: soon }, async () => {
+      const s3 = createClient(keyless);
+      await s3.getPresignedUrl("some/key.txt", 60);
+      const provider = spyOn(
+        s3 as unknown as { credentialProvider: (options?: { forceRefresh?: boolean }) => Promise<unknown> },
+        "credentialProvider",
+      );
+      const forced = () => provider.mock.calls.filter(([options]) => options?.forceRefresh).length;
+      const signWithCached = async (maxSeconds: number) => {
+        const url = await s3.getPresignedUrl("some/key.txt", 900);
+        expect(new URL(url).searchParams.get("X-Amz-Credential")).toStartWith("ASIAEXAMPLE/");
+        expect(presignedUrlExpiry(url)!.expiresIn).toBeLessThanOrEqual(maxSeconds);
+      };
+      // The source loses its credentials: a renewal fails, the SDK still holds the ones expiring in 2 minutes.
+      await withEnv(noCredentialsEnv, async () => {
+        await signWithCached(120);
+        await signWithCached(120);
+        expect(forced()).toBe(1);
+        setSystemTime(new Date(Date.now() + 61_000));
+        try {
+          await signWithCached(59);
+          expect(forced()).toBe(2);
+        } finally {
+          setSystemTime();
+        }
+      });
+    });
+  });
+
+  test("expired credentials leave storage unavailable instead of reaching S3", async () => {
+    const past = new Date(Date.now() - 60_000).toISOString();
+    await withEnv({ ...temporaryCredentialsEnv, AWS_CREDENTIAL_EXPIRATION: past }, async () => {
+      const s3 = createClient(keyless);
+      for (const attempt of [() => s3.headObject("some/key.txt"), () => s3.getPresignedUrl("some/key.txt", 60)]) {
+        const error = await attempt().catch((err) => err);
+        expect(error).toBeInstanceOf(StorageUnavailableError);
+        expect(error.message).toBe(`The storage credentials expired at ${past} and could not be renewed`);
+      }
+    });
+  });
+
+  test("storage is unavailable, for requests and presigning alike, when the default chain gets no credentials", async () => {
+    // STS refusing the role, as when an IRSA trust policy does not match the service account.
+    const sts = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>",
+          { status: 403, headers: { "content-type": "text/xml" } },
+        ),
+    });
+    const webIdentity = { AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/agent-fs", AWS_ENDPOINT_URL_STS: `http://127.0.0.1:${sts.port}` };
+    try {
+      for (const env of [
+        {}, // no credentials anywhere
+        { ...webIdentity, AWS_WEB_IDENTITY_TOKEN_FILE: import.meta.path }, // STS refuses the role; any file serves as the token
+        { ...webIdentity, AWS_WEB_IDENTITY_TOKEN_FILE: "/nonexistent/token" }, // the token file is missing
+      ]) {
+        await withEnv({ ...noCredentialsEnv, ...env }, async () => {
+          const s3 = createClient(keyless);
+          for (const attempt of [() => s3.headObject("some/key.txt"), () => s3.getPresignedUrl("some/key.txt", 60)]) {
+            const error = await attempt().catch((err) => err);
+            expect(error).toBeInstanceOf(StorageUnavailableError);
+            expect(error.message).toBe("Storage credentials could not be loaded");
+            expect(error.cause).toBeInstanceOf(Error);
+          }
+        });
+      }
+    } finally {
+      sts.stop(true);
+    }
+  });
+
+  test("a fixed key pair keeps the lifetime a presigned URL was asked for", async () => {
+    const s3 = createClient();
+    expect(presignedUrlExpiry(await s3.getPresignedUrl("some/key.txt", 86400))?.expiresIn).toBe(86400);
+    expect(presignedUrlExpiry(await s3.getPresignedUploadPartUrl("some/key.txt", "upload-id", 1, 900))?.expiresIn).toBe(900);
   });
 
   test("sets bounded connection and idle socket timeouts", async () => {

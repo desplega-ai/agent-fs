@@ -2,6 +2,7 @@ import { describe, test, expect, spyOn } from "bun:test";
 import { getOpDefinition, dispatchOp } from "../index.js";
 import { createTestContext } from "../../test-utils.js";
 import { getS3Key } from "../versioning.js";
+import { presignedUrlDeadline } from "../share.js";
 
 describe("signed-url op", () => {
   const opDef = getOpDefinition("signed-url")!;
@@ -21,6 +22,21 @@ describe("signed-url op", () => {
       expect(presign).toHaveBeenCalledTimes(1);
     } finally {
       head.mockRestore();
+      presign.mockRestore();
+      db.$client.close();
+    }
+  });
+
+  test("reports the lifetime the URL was signed for, not the one asked", async () => {
+    const { ctx, db } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/short.txt", content: "content" });
+    // Storage signing for less than asked, as with temporary credentials about to expire.
+    const sign = ctx.s3.getPresignedUrl.bind(ctx.s3);
+    const presign = spyOn(ctx.s3, "getPresignedUrl").mockImplementation((key, _expiresIn, ...rest) => sign(key, 600, ...rest));
+    try {
+      const result = (await dispatchOp(ctx, "signed-url", { path: "/short.txt" })) as { url: string };
+      expect(result).toMatchObject({ expiresIn: 600, expiresAt: presignedUrlDeadline(result.url)!.toISOString() });
+    } finally {
       presign.mockRestore();
       db.$client.close();
     }

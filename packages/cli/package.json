@@ -40,7 +40,7 @@
     "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.55"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.750.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
     "@duckdb/node-api": "1.5.3-r.3",
     "@google/genai": "^1.45.0",
     "@modelcontextprotocol/sdk": "^1.27.1",

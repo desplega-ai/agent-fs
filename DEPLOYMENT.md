@@ -368,7 +368,7 @@ All environment variables supported by the server. Priority: env vars > config.j
 | `AGENT_FS_MAX_DRIVE_BYTES` | — | No limit | Storage limit per drive in bytes. Writes, copies, moves and reverts past it fail with `QUOTA_EXCEEDED`. With bucket versioning or local storage, every kept version counts, so deleting files does not free space. Unset or invalid means no limit. |
 | `AGENT_FS_HOME` | — | `~/.agent-fs` | Data directory (SQLite DB, logs, pid file) |
 | `AWS_ENDPOINT_URL_S3` / `S3_ENDPOINT` | `s3.endpoint` | `http://localhost:9000` | Tigris auto-injects `AWS_ENDPOINT_URL_S3` |
-| `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY_ID` | `s3.accessKeyId` | — | Tigris auto-injects `AWS_ACCESS_KEY_ID`. Leave both keys unset to use the AWS SDK's default credential chain (EKS Pod Identity, IRSA, ECS or EC2 role, SSO profile). |
+| `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY_ID` | `s3.accessKeyId` | — | Tigris auto-injects `AWS_ACCESS_KEY_ID`. Leave both keys unset to use the AWS SDK's default credential chain (EKS Pod Identity, IRSA, ECS or EC2 role, SSO profile). With `AWS_SESSION_TOKEN` set, the `AWS_*` pair also goes to that chain, as temporary credentials. |
 | `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_ACCESS_KEY` | `s3.secretAccessKey` | — | Tigris auto-injects `AWS_SECRET_ACCESS_KEY` |
 | `BUCKET_NAME` / `S3_BUCKET` | `s3.bucket` | `agentfs` | Tigris auto-injects `BUCKET_NAME` |
 | `AWS_REGION` / `S3_REGION` | `s3.region` | `us-east-1` | Tigris auto-injects `AWS_REGION` |

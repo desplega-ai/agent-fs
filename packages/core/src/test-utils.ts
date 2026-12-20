@@ -51,6 +51,11 @@ export function createTestDb(): DB {
   return drizzle(sqlite, { schema });
 }
 
+/** A SigV4 X-Amz-Date value, so callers can read a mock URL's deadline as they would a real one. */
+function amzDate(at: Date): string {
+  return at.toISOString().replace(/[-:]|\.\d{3}/g, "");
+}
+
 /**
  * In-memory mock of AgentS3Client for testing without MinIO.
  */
@@ -245,14 +250,13 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
     signingDate: Date = new Date(),
   ): Promise<string> {
     // Shaped like a SigV4 query so callers can read the deadline off the URL.
-    const amzDate = signingDate.toISOString().replace(/[-:]|\.\d{3}/g, "");
     const ct = responseContentType
       ? `&ct=${encodeURIComponent(responseContentType)}`
       : "";
     const cd = responseContentDisposition
       ? `&cd=${encodeURIComponent(responseContentDisposition)}`
       : "";
-    return `https://mock.local/${key}?e=${expiresIn}&X-Amz-Date=${amzDate}&X-Amz-Expires=${expiresIn}${ct}${cd}`;
+    return `https://mock.local/${key}?e=${expiresIn}&X-Amz-Date=${amzDate(signingDate)}&X-Amz-Expires=${expiresIn}${ct}${cd}`;
   }
 
   async createMultipartUpload(key: string, contentType?: string): Promise<string> {
@@ -262,7 +266,7 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
   }
 
   async getPresignedUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresIn: number): Promise<string> {
-    return `https://mock.local/${key}?uploadId=${uploadId}&partNumber=${partNumber}&X-Amz-Expires=${expiresIn}`;
+    return `https://mock.local/${key}?uploadId=${uploadId}&partNumber=${partNumber}&X-Amz-Date=${amzDate(new Date())}&X-Amz-Expires=${expiresIn}`;
   }
 
   private upload(key: string, uploadId: string) {
