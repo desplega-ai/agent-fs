@@ -1,8 +1,9 @@
 import type { OpContext, CatParams, CatResult } from "./types.js";
 import { getS3Key } from "./versioning.js";
-import { NotFoundError, ValidationError } from "../errors.js";
+import { ValidationError } from "../errors.js";
 import { decodeIndexableText, detectMimeType } from "./mime.js";
 import { normalizePath } from "./paths.js";
+import { missingFileError } from "./path-kind.js";
 
 const DEFAULT_LIMIT = 200;
 
@@ -47,9 +48,7 @@ export async function cat(
     };
   } catch (err: any) {
     if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
-      throw new NotFoundError(`File not found: ${path}`, {
-        path,
-      });
+      throw await missingFileError(ctx, path);
     }
     throw err;
   }
