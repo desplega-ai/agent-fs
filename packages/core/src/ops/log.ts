@@ -2,6 +2,7 @@ import { eq, and, desc } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, LogParams, LogResult } from "./types.js";
 import { normalizePath } from "./paths.js";
+import { NotFoundError } from "../errors.js";
 
 export async function log(
   ctx: OpContext,
@@ -22,6 +23,10 @@ export async function log(
     .orderBy(desc(schema.fileVersions.version))
     .limit(limit)
     .all();
+
+  if (rows.length === 0) {
+    throw new NotFoundError(`File not found: ${path}`, { path });
+  }
 
   return {
     versions: rows.map((r) => ({
