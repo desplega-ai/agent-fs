@@ -222,6 +222,29 @@ test("cat and download show the missing file path with extra headers", async () 
   }
 });
 
+test("cat and tail show the folder message and an ls hint with extra headers", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve(async (req) => {
+    const { path } = await req.json() as { path: string };
+    const dir = path.replace(/\/$/, "");
+    return Response.json({ error: "VALIDATION_ERROR", message: `Path is a directory: ${dir}`, suggestion: value }, { status: 400 });
+  });
+  for (const command of ["cat", "tail"]) {
+    expect(await runCli(...contextFlags, command, "/team notes/"))
+      .toMatchObject({
+        code: 1,
+        stderr: "Error: Path is a directory: /team notes\n  Suggestion: Use `agent-fs ls '/team notes'` to list its contents\n",
+      });
+  }
+});
+
+test("a validation message for another path stays hidden with extra headers", async () => {
+  process.env[headersEnv] = JSON.stringify({ [header]: value });
+  serve(() => Response.json({ error: "VALIDATION_ERROR", message: "Path is a directory: /other" }, { status: 400 }));
+  expect(await runCli(...contextFlags, "cat", "/notes"))
+    .toMatchObject({ code: 1, stderr: "Error: Agent FS API request failed (HTTP 400): VALIDATION_ERROR\n" });
+});
+
 test("write shows the version conflict and a safe suggestion with extra headers", async () => {
   process.env[headersEnv] = JSON.stringify({ [header]: value });
   serve(() => Response.json({

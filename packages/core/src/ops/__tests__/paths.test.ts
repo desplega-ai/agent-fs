@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 import {
   normalizePath,
   normalizePrefix,
+  shellQuote,
   stripLeadingSlash,
   withLeadingSlash,
 } from "../paths.js";
@@ -76,5 +77,24 @@ describe("stripLeadingSlash", () => {
 
   test("handles empty string", () => {
     expect(stripLeadingSlash("")).toBe("");
+  });
+});
+
+describe("shellQuote", () => {
+  test("leaves a plain path as is", () => {
+    expect(shellQuote("/notes/q1-plan_v2.md")).toBe("/notes/q1-plan_v2.md");
+  });
+
+  test("single-quotes a path with spaces", () => {
+    expect(shellQuote("/team notes")).toBe("'/team notes'");
+  });
+
+  test("closes and reopens the quotes around an embedded single quote", () => {
+    expect(shellQuote("/bob's notes")).toBe("'/bob'\\''s notes'");
+  });
+
+  test("quotes shell metacharacters", () => {
+    expect(shellQuote("/a$(b)")).toBe("'/a$(b)'");
+    expect(shellQuote("/a;b")).toBe("'/a;b'");
   });
 });

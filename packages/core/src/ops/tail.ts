@@ -1,7 +1,7 @@
 import type { OpContext, TailParams, CatResult } from "./types.js";
 import { getS3Key } from "./versioning.js";
-import { NotFoundError } from "../errors.js";
 import { normalizePath } from "./paths.js";
+import { missingFileError } from "./path-kind.js";
 
 const DEFAULT_LINES = 20;
 
@@ -19,9 +19,7 @@ export async function tail(
     body = result.body;
   } catch (err: any) {
     if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
-      throw new NotFoundError(`File not found: ${path}`, {
-        path,
-      });
+      throw await missingFileError(ctx, path);
     }
     throw err;
   }

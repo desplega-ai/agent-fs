@@ -139,10 +139,10 @@ symlinks are unsupported and throw `EPERM`.
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `write` | `agent-fs write <path> [--content <text>] [--file <local-path>] [-m <msg>] [--expected-version <n>]` | Write text or binary bytes. Above 100 MiB the CLI uploads straight to storage in retried parts (up to 5 GiB, S3/MinIO only) |
-| `cat` | `agent-fs cat <path> [--offset <n>] [--limit <n>] [--raw]` | Read text file content |
+| `cat` | `agent-fs cat <path> [--offset <n>] [--limit <n>] [--raw]` | Read text file content (`VALIDATION_ERROR` for a folder, with an `agent-fs ls` hint; `NOT_FOUND` for a missing path) |
 | `edit` | `agent-fs edit <path> --old <text> --new <text> [-m <msg>]` | Find-and-replace in file |
 | `append` | `agent-fs append <path> [--content <text>] [-m <msg>]` | Append to file (stdin or --content) |
-| `tail` | `agent-fs tail <path> [--lines <n>]` | Last N lines (default: 20) |
+| `tail` | `agent-fs tail <path> [--lines <n>]` | Last N lines (default: 20). Same folder and missing-path errors as `cat` |
 | `ls` | `agent-fs ls [path]` | List immediate directory contents (defaults to /) |
 | `stat` | `agent-fs stat <path>` | Show file metadata (size, version, timestamps, embedding status: `pending`, `indexed`, `failed`, or `skipped`, `etag` of the current bytes: compare for equality to tell whether content changed) |
 | `reveal` | `agent-fs reveal <path>` | Everything needed to show one file in a tree, in one call: the `ls` listing of every ancestor (root first, as `listings: [{ path, entries }]`) plus the file's `stat`. Same permissions as `ls`; `NOT_FOUND` for a missing file, `VALIDATION_ERROR` for a path over 4096 characters or 128 levels deep. Prefer `ls`/`stat` for ordinary reads. |
