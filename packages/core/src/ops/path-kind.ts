@@ -2,7 +2,7 @@ import { and, eq, gte, lt } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
-import { normalizePrefix } from "./paths.js";
+import { listFolderSuggestion, normalizePrefix } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 
 const FOLDER_CHECK_CONCURRENCY = 8;
@@ -52,7 +52,7 @@ export async function missingFileError(
   if ((await resolvePathKind(ctx, path)) === "directory") {
     return new ValidationError(`Path is a directory: ${path}`, {
       field: "path",
-      suggestion: `Use \`agent-fs ls ${path}\` to list its contents`,
+      suggestion: listFolderSuggestion(path),
     });
   }
   return new NotFoundError(`File not found: ${path}`, { path });

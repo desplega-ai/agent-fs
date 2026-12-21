@@ -1,5 +1,5 @@
 import { getConfig } from "@/core";
-import { normalizePath } from "@/core/ops/paths.js";
+import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
@@ -54,6 +54,20 @@ async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiH
     if (typeof drive === "string") {
       for (const prefix of ["Drive not found", "Drive not found in org"]) {
         if (body.message === `${prefix}: ${drive}`) return new ApiHeadersError(`${prefix}: ${drive}`, res.status, code);
+      }
+    }
+  }
+  if (code === "VALIDATION_ERROR" && res.status === 400) {
+    // cat and tail on a folder. The hint is rebuilt here from the caller's path.
+    const path = context?.path;
+    if (typeof path === "string") {
+      const dir = normalizePath(path);
+      if (body.message === `Path is a directory: ${dir}`) {
+        return new ApiHeadersError(
+          `Path is a directory: ${dir}\n  Suggestion: ${listFolderSuggestion(dir)}`,
+          res.status,
+          code,
+        );
       }
     }
   }

@@ -25,7 +25,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
     expect(err.code).toBe("VALIDATION_ERROR");
     expect(err.message).toBe("Path is a directory: /notes");
     expect(err.field).toBe("path");
-    expect(err.suggestion).toContain("agent-fs ls /notes");
+    expect(err.suggestion).toBe("Use `agent-fs ls /notes` to list its contents");
   });
 
   test("a folder with a trailing slash is normalized and named a directory", async () => {
@@ -35,6 +35,20 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
     const err = await read(ctx, "/notes/").catch((e) => e);
     expect(err).toBeInstanceOf(ValidationError);
     expect(err.message).toBe("Path is a directory: /notes");
+  });
+
+  test("the ls suggestion quotes a folder name with spaces or quotes", async () => {
+    const { ctx } = createTestContext();
+    await write(ctx, { path: "/team notes/plan.md", content: "hi\n" });
+    await write(ctx, { path: "/bob's notes/plan.md", content: "hi\n" });
+
+    const spaced = await read(ctx, "/team notes").catch((e) => e);
+    expect(spaced).toBeInstanceOf(ValidationError);
+    expect(spaced.message).toBe("Path is a directory: /team notes");
+    expect(spaced.suggestion).toBe("Use `agent-fs ls '/team notes'` to list its contents");
+
+    const quoted = await read(ctx, "/bob's notes").catch((e) => e);
+    expect(quoted.suggestion).toBe("Use `agent-fs ls '/bob'\\''s notes'` to list its contents");
   });
 
   test("a path that never existed throws NOT_FOUND", async () => {

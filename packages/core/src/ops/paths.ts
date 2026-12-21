@@ -25,6 +25,21 @@ export function normalizePrefix(path: string): string {
   return p;
 }
 
+/**
+ * `arg` as one POSIX shell word, for a command shown in an error suggestion:
+ * as is when no character needs quoting, otherwise in single quotes with each
+ * embedded `'` written as `'\\''`.
+ */
+export function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/** The suggestion for a read of a folder: list it instead. */
+export function listFolderSuggestion(path: string): string {
+  return `Use \`agent-fs ls ${shellQuote(path)}\` to list its contents`;
+}
+
 /** Escape a literal path prefix for SQL LIKE queries that use backslash as ESCAPE. */
 export function likePrefix(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (char) => "\\" + char) + "%";

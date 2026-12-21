@@ -1406,6 +1406,39 @@ async function runStandardTests(daemonUrl: string) {
     assert(byteCount, 0, `Expected 0 bytes for an empty file, got ${byteCount}`);
   });
 
+  // -- cat and tail on a folder (issue #311) --
+
+  await test("cat and tail on a folder name the directory and suggest ls; a missing path is still not found", () => {
+    runJson("write /cat-dir/notes/plan.md --content hi");
+    runJson("write '/cat-dir/team notes/plan.md' --content hi");
+    const failOutput = (args: string): string => {
+      try {
+        execSync(`${cmd} ${args}`, {
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            ...testEnv(),
+            AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`,
+            AGENT_FS_API_KEY: apiKey,
+          },
+          timeout: 30_000,
+        });
+      } catch (e: any) {
+        return `${e.stdout ?? ""}${e.stderr ?? ""}`;
+      }
+      throw new Error(`Expected \`${args}\` to fail`);
+    };
+    for (const command of ["cat", "tail"]) {
+      const dir = failOutput(`${command} /cat-dir/notes`);
+      assertIncludes(dir, "Path is a directory: /cat-dir/notes");
+      assertIncludes(dir, "agent-fs ls /cat-dir/notes");
+      const spaced = failOutput(`${command} '/cat-dir/team notes'`);
+      assertIncludes(spaced, "agent-fs ls '/cat-dir/team notes'");
+      const missing = failOutput(`${command} /cat-dir/missing.md`);
+      assertIncludes(missing, "File not found: /cat-dir/missing.md");
+    }
+  });
+
   // -- ls --
 
   await test("ls", () => {
