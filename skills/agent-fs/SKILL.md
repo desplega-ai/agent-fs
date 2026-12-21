@@ -165,7 +165,7 @@ symlinks are unsupported and throw `EPERM`.
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `log` | `agent-fs log <path> [--limit <n>]` | Show version history |
+| `log` | `agent-fs log <path> [--limit <n>]` | Show version history (`NOT_FOUND` if the path never had a version; a deleted file keeps its history) |
 | `diff` | `agent-fs diff <path> --v1 <n> --v2 <n>` | Diff between versions |
 | `revert` | `agent-fs revert <path> --version <n>` | Revert to a previous version |
 
