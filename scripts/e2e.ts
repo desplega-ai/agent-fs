@@ -1510,6 +1510,18 @@ async function runStandardTests(daemonUrl: string) {
     assert(result.versions.length >= 3, true, `Expected >= 3 versions, got ${result.versions.length}`);
   });
 
+  await test("log on a path that never existed fails with File not found", () => {
+    let failed = false;
+    try {
+      run("log /notes/plna.md");
+    } catch (e: any) {
+      failed = true;
+      assert(e.status, 1, "log on a missing path should exit 1");
+      assertIncludes(`${e.stderr ?? ""}${e.message}`, "File not found: /notes/plna.md");
+    }
+    assert(failed, true, "log on a missing path should fail");
+  });
+
   // -- tree --
 
   await test("tree", () => {
