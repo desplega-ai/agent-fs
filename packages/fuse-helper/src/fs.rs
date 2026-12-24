@@ -745,6 +745,24 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         }
     }
 
+    /// Delete kept copies of failed saves (see `keep_unsaved`) after 30 days.
+    pub fn gc_unsaved(home: &std::path::Path) {
+        const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
+        for ent in std::fs::read_dir(home.join("unsaved"))
+            .into_iter()
+            .flatten()
+        {
+            let Ok(ent) = ent else { continue };
+            let written = ent.metadata().and_then(|m| m.modified()).ok();
+            if written
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > KEEP)
+            {
+                let _ = std::fs::remove_file(ent.path());
+            }
+        }
+    }
+
     /// Per-pid temp-dir GC. Call on startup to clean dead-PID dirs in
     /// `${AGENT_FS_HOME}/mount/`. Best-effort; failures are logged not
     /// fatal. Skips our own PID (so we never wipe the workdir we're

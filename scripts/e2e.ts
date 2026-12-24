@@ -5772,8 +5772,8 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
-  // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
-  await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
+  // 4. Conflict: two parallel writers → exactly one wins, and the bytes of the other are kept.
+  await fuseTest("conflict: parallel writers → 1 winner + 1 kept copy", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
     inFs(`mount /mnt/agent-fs`);
     await Bun.sleep(500);
@@ -5785,10 +5785,8 @@ async function runFuseTests() {
       { allowFailure: true, timeoutMs: 15_000 },
     );
     await Bun.sleep(500);
-    const conflicts = runFuseCmd(`cat /mnt/agent-fs/.agent-fs/conflicts.ndjson 2>/dev/null || echo ''`, { allowFailure: true });
-    const conflictLines = conflicts.split("\n").filter((l) => l.trim().length > 0).length;
-    // We expect at least 1 conflict record. Implementation may emit 1 or many depending on close ordering.
-    assert(conflictLines >= 1, true, `expected ≥1 conflict record, got ${conflictLines} (${conflicts.slice(0, 200)})`);
+    const kept = runFuseCmd(`ls /root/.agent-fs/unsaved | grep -c -- '-race.md$' || true`).trim();
+    assert(kept, "1", "the refused writer's bytes must be kept");
     // The on-disk file is one of the two contents (not empty).
     const head = runFuseCmd(`cat /mnt/agent-fs/current/race.md`, { allowFailure: true });
     assert(head === "A" || head === "B" || head === "seed", true, `expected winner content, got ${JSON.stringify(head)}`);

@@ -352,3 +352,19 @@ async fn a_new_empty_file_is_saved() {
     assert_eq!(fs.release_close(fh).await.unwrap().unwrap().0, 1);
     assert_eq!(ipc.log.lock().await.len(), 1);
 }
+
+#[test]
+fn kept_copies_go_away_after_30_days() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("unsaved");
+    std::fs::create_dir(&dir).unwrap();
+    let day = std::time::Duration::from_secs(24 * 3600);
+    for days in [29, 31] {
+        let file = std::fs::File::create(dir.join(format!("{days}.md"))).unwrap();
+        file.set_modified(std::time::SystemTime::now() - day * days)
+            .unwrap();
+    }
+    AgentFsFs::<MockIpc>::gc_unsaved(home.path());
+    assert!(dir.join("29.md").exists());
+    assert!(!dir.join("31.md").exists());
+}

@@ -79,14 +79,14 @@ The mount does **not** stream byte-by-byte to S3. Instead:
    - Computes the SHA-256 of the buffer.
    - If the hash matches the current head version, **no new version is written** (idempotent dedup — `touch` and `echo > same-content` are free).
    - Otherwise, PUT `/raw` to the daemon with `If-Match: <expected-version>` for optimistic concurrency.
-   - On 409, the helper records a conflict in `<mount>/.agent-fs/conflicts.ndjson` and returns `EIO` to the caller.
-   - When the save fails for any reason, `close()` returns the error to the process that opened the file, and the bytes stay on this machine in `~/.agent-fs/unsaved/`. `mount.log` names the file.
+   - On 409, another writer saved first. That version stays, and `close()` returns `EIO`.
+   - When the save fails for any reason, `close()` returns the error to the process that opened the file, and the bytes stay on this machine in `~/.agent-fs/unsaved/`. `mount.log` names the file. A mount deletes copies older than 30 days when it starts.
    - A child process that inherited the open file does not save when it exits. The save happens when the opener closes the file, or with the last close.
 
 This means:
 
 - A line-buffered `echo "x" > foo` produces **exactly one** version per `close()`.
-- Two concurrent writers produce **exactly one** new version + **exactly one** `conflicts.ndjson` record + **exactly one** `EIO` to the loser. No silent overwrites.
+- Two concurrent writers produce **exactly one** new version + **exactly one** `EIO` to the loser, whose bytes are kept in `~/.agent-fs/unsaved/`. No silent overwrites.
 - Programs that `fsync()` between writes still only get one version per `close()`. There's no per-byte commit.
 
 ## Feedback surfaces
@@ -95,8 +95,7 @@ agent-fs exposes operational signal at well-known paths so agents can self-diagn
 
 | Path | Contents |
 |---|---|
-| `<mount>/.agent-fs/conflicts.ndjson` | One JSON line per conflict: `{ ts, path, drive, op, head_version, your_version, outcome: "rejected" }` |
-| `<mount>/.agent-fs/conflicts.latest.json` | The most recent conflict record (for quick reads, no `tail -1` needed) |
+| `~/.agent-fs/unsaved/` | The bytes of each save that failed, as `<unix time>-<number>-<file name>` |
 | `<mount>/.agent-fs/errors.ndjson` | One JSON line per error surfaced as `EIO`/`EACCES` to the caller: `{ ts, path, op, http_status, error }` |
 | `<mount>/.agent-fs/status` | Current daemon-link status: `{ daemon: "ok" \| "down" \| "auth_error", last_seen, drive_count }` |
 | `~/.agent-fs/mount.log` | One line per FUSE callback (debug-only; rotated at 10 MB). Set via `--log-level=debug`. |
@@ -115,8 +114,6 @@ agent-fs exposes operational signal at well-known paths so agents can self-diagn
   team-docs/                    # other drives you have access to
     onboarding.md
   .agent-fs/                    # operational surfaces (read-only)
-    conflicts.ndjson
-    conflicts.latest.json
     errors.ndjson
     status
 ```
