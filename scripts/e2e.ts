@@ -5780,7 +5780,7 @@ async function runFuseTests() {
     const dir = "/mnt/agent-fs/current";
     runFuseCmd(`echo old > ${dir}/lost.md`);
     const out = runFuseCmd(
-      `perl -e 'open(F, ">>", "${dir}/lost.md") or die; print F "mine\\n"; system("echo other > ${dir}/lost.md"); close(F) or exit 5'`,
+      `perl -e 'open(F, ">>", "${dir}/lost.md") or die; print F "mine\\n"; system("echo other >> ${dir}/lost.md"); close(F) or exit 5'`,
       { allowFailure: true },
     );
     assertIncludes(out, "EXIT=5", "close must report the conflict");
