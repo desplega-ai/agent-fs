@@ -3,7 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { getStoredConfig, VERSION } from "@/core";
+import { fetchWithTrace, getStoredConfig, VERSION } from "@/core";
 
 // Bun also loads a .env from the directory the MCP host spawns us in, so env
 // overrides may not come from the user. The stored key only goes to the server
@@ -31,7 +31,7 @@ if (!apiKey) {
 // HTTP client → daemon's /mcp endpoint
 const httpTransport = new StreamableHTTPClientTransport(
   new URL(`${apiUrl}/mcp`),
-  { requestInit: { headers: { Authorization: `Bearer ${apiKey}` } } }
+  { requestInit: { headers: { Authorization: `Bearer ${apiKey}` } }, fetch: fetchWithTrace }
 );
 
 const client = new Client({ name: "agent-fs-proxy", version: VERSION });

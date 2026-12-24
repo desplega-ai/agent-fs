@@ -33,6 +33,7 @@ import { shareCreate, shareRevoke } from "./share.js";
 import { shareList, SHARE_LIST_MAX_LIMIT } from "./share-list.js";
 import { buildAppUrl } from "./urls.js";
 import { recordOp } from "../telemetry.js";
+import { setActiveSpanAttributes, withSpan } from "../otel.js";
 import {
   commentAdd,
   commentList,
@@ -540,7 +541,21 @@ export async function dispatchOp(
   if (!op) {
     throw new ValidationError(`Unknown operation: ${opName}`, { field: "op" });
   }
+  // Past the registry check, so a caller cannot invent span names. The first
+  // call names the op on the request's own span: /ops and /mcp serve them all.
+  setActiveSpanAttributes({ "agentfs.op": opName });
+  return withSpan(`op ${opName}`, () => runOp(ctx, op, opName, params, opts), {
+    attributes: { "agentfs.op": opName },
+  });
+}
 
+async function runOp(
+  ctx: OpContext,
+  op: OpDefinition,
+  opName: string,
+  params: unknown,
+  opts?: { skipAuth?: boolean }
+): Promise<unknown> {
   // RBAC check — enforced at the core dispatcher level
   if (!opts?.skipAuth) {
     const requiredRole = getRequiredRole(opName);

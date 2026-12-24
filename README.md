@@ -57,6 +57,10 @@ agent-fs --help
 
 Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
 
+### Join a distributed trace
+
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace. See [observability](docs/observability.md).
+
 ### Extra API request headers
 
 Set `AGENT_FS_API_HEADERS` to a JSON object of HTTP header names and string values when the API needs additional credentials or other headers.

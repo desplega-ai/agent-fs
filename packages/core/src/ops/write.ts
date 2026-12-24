@@ -12,6 +12,7 @@ import { detectMimeType } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
+import { setActiveSpanAttributes, withSpan } from "../otel.js";
 import { indexBytesForSearch, indexContentForSearch } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
@@ -53,7 +54,12 @@ export async function writeRaw(
     driveId: ctx.driveId,
     requiredRole: "editor",
   });
-  const result = await answerWithin(writeInternal(ctx, params, { maxSize: getMaxUploadBytes() }), params.bytes.byteLength);
+  setActiveSpanAttributes({ "agentfs.op": "write-raw" });
+  const result = await withSpan(
+    "op write-raw",
+    () => answerWithin(writeInternal(ctx, params, { maxSize: getMaxUploadBytes() }), params.bytes.byteLength),
+    { attributes: { "agentfs.op": "write-raw" } }
+  );
   recordOp("write-raw");
   return result;
 }
