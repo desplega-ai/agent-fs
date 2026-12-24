@@ -15,6 +15,8 @@ export interface WorkerScope {
 }
 
 export function imageSize(data: Uint8Array): { width: number; height: number } | null;
+export function int8Graph(model: Buffer): Buffer<ArrayBuffer>;
+export function int8ModelName(modelDir: string): "model_int8" | "model";
 export function embeddingGemmaSource(cacheDir: string, vision: boolean): string;
 export class EmbeddingGemmaRuntime {
   readonly name: string;
@@ -27,6 +29,11 @@ export class EmbeddingGemmaRuntime {
   embedQuery(text: string, cancelled: Int32Array): Promise<number[] | undefined>;
   embedDocuments: EmbeddingProvider["embedDocuments"];
   embedParts: NonNullable<EmbeddingProvider["embedParts"]>;
+  loadModel(
+    AutoModel: { from_pretrained(source: string, options: any): Promise<any> },
+    source: string,
+    options: Record<string, unknown>,
+  ): Promise<any>;
   renderPdfPages(bytes: Uint8Array, n: number): Promise<{ page: number; data: Uint8Array }[]>;
   dispose(): Promise<void>;
 }
