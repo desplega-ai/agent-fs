@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
-import { getConfig, getOpDefinition } from "@/core";
+import { getConfig } from "@/core/config.js";
+import opDescriptions from "../op-descriptions.json";
 import { diffSourceWarning, outputResult, writeLinkWarnings } from "../formatters.js";
 import { stdio } from "../stdio.js";
 import { MULTIPART_THRESHOLD_BYTES, uploadMultipart } from "../lib/multipart-upload.js";
@@ -131,6 +132,9 @@ export function numericOption(flag: string): (value: string) => number {
   return (value: string) => parseNumericFlagOrExit(value, flag);
 }
 
+/** Copy of the registry's descriptions, written by scripts/sync-openapi.ts: importing the registry loads all of core. */
+export const OP_DESCRIPTIONS: Record<string, string> = opDescriptions;
+
 const OP_COMMANDS: OpCommandDef[] = [
   { name: "write", args: [{ name: "path", required: true }], options: [{ flag: "--content <text>", description: "File content (reads stdin if omitted)" }, { flag: "--file <path>", description: "Read bytes from a local file and upload without text decoding" }, { flag: "-m, --message <msg>", description: "Version message" }, { flag: "--expected-version <n>", description: "Fail if file is not at this version (optimistic concurrency)" }] },
   { name: "cat", args: [{ name: "path", required: true }], options: [{ flag: "--offset <n>", description: "Line offset" }, { flag: "--limit <n>", description: "Max lines (default: 200 when stdout is a TTY, unlimited when piped/redirected)" }, { flag: "--raw", description: "Exact stored bytes: no line-number gutter" }] },
@@ -205,8 +209,7 @@ export function registerOpCommands(
   getDriveId?: (orgId?: string) => string | Promise<string>
 ) {
   for (const def of OP_COMMANDS) {
-    const opDef = getOpDefinition(def.name);
-    const cmd = new Command(def.name).description(opDef?.description ?? def.name);
+    const cmd = new Command(def.name).description(OP_DESCRIPTIONS[def.name] ?? def.name);
 
     for (const arg of def.args) {
       if (arg.required) {

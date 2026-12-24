@@ -6,13 +6,8 @@ import {
   setConfigValue,
   getDbPath,
   getConfigPath,
-  createStorageAdapter,
   isLocalStorageConfig,
-  createEmbeddingProviderFromEnv,
-  loadTransformers,
-  NOMIC_MODEL,
-  EMBEDDINGGEMMA_MODEL,
-} from "@/core";
+} from "@/core/config.js";
 import type { StorageAdapter } from "@/core";
 
 import { API_HEADERS_CONFIG, parseApiHeaders } from "../lib/api-headers.js";
@@ -91,6 +86,8 @@ export function configCommands() {
     .command("validate")
     .description("Check that config, database, S3, and embeddings are healthy")
     .action(async () => {
+      const { createStorageAdapter, createEmbeddingProviderFromEnv, loadTransformers, NOMIC_MODEL, EMBEDDINGGEMMA_MODEL } =
+        await import("@/core");
       const results: { name: string; ok: boolean; message: string }[] = [];
       const config = getConfig();
 

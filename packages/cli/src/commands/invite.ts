@@ -1,5 +1,4 @@
 import { Command } from "commander";
-import { parseInviteToken } from "@/core";
 import type { ApiClient } from "../api-client.js";
 
 /** Accept an org invite sent as a link, for people who use the CLI only. */
@@ -18,6 +17,7 @@ export function inviteCommands(client: ApiClient) {
     .action(async (input: string) => {
       const json = cmd.parent?.opts().json;
       try {
+        const { parseInviteToken } = await import("@/core");
         const token = parseInviteToken(input);
         if (!token) {
           throw new Error("That is not an invite link or token. Paste the full link you were sent.");

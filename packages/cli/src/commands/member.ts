@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
-import { setConfigValue } from "@/core";
+import { setConfigValue } from "@/core/config.js";
 
 export function memberCommands(
   client: ApiClient,

@@ -5,7 +5,7 @@
     "outDir": "dist",
     "rootDir": "src"
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.json"],
   "exclude": ["node_modules", "dist"],
   "references": [{ "path": "../core" }, { "path": "../server" }, { "path": "../mcp" }]
 }

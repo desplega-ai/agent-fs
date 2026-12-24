@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { getHome } from "@/core";
+import { getHome } from "@/core/config.js";
 import { buildAppUrl } from "@/core/ops/urls.js";
 
 export const LAUNCH_AGENT_LABEL = "dev.agent-fs.mount";

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { Command } from "commander";
-import { VERSION, getConfig } from "@/core";
+import { getConfig } from "@/core/config.js";
+import { VERSION } from "@/core/version.js";
 import { ApiClient } from "./api-client.js";
 import { ApiHeadersError } from "./lib/api-headers.js";
 import { registerOpCommands } from "./commands/ops.js";

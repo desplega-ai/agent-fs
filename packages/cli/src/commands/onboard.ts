@@ -5,16 +5,10 @@ import {
   getConfig,
   setConfig,
   setConfigValue,
-  createDatabase,
-  getUserByApiKey,
-  listUserOrgs,
-  ensureLocalUser,
-  createUser,
   getConfigPath,
-  getDbPath,
   getHome,
   isLocalStorageConfig,
-} from "@/core";
+} from "@/core/config.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -106,6 +100,7 @@ export function onboardCommand() {
 
       // Step 3: Initialize database + user
       console.log("\nInitializing database...");
+      const { createDatabase, createUser, ensureLocalUser, getUserByApiKey, listUserOrgs } = await import("@/core");
       const db = createDatabase();
       console.log("Database ready.");
 

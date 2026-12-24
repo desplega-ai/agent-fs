@@ -57,6 +57,9 @@ beforeAll(() => {
 
   cliPath = join(installDir, "cli.js");
   copyFileSync(builtCli, cliPath);
+  for (const chunk of new Bun.Glob("chunk-*.js").scanSync(dirname(builtCli))) {
+    copyFileSync(join(dirname(builtCli), chunk), join(installDir, chunk));
+  }
 });
 
 afterAll(() => {
