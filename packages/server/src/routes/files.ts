@@ -22,7 +22,8 @@ export function fileRoutes(
   const router = new Hono<AppEnv>();
 
   // GET /orgs/:orgId/drives/:driveId/files/:path+/raw
-  // Streams raw file bytes with appropriate Content-Type header plus the
+  // Streams raw file bytes (a large file is never held in memory, see
+  // `getObjectStream`) with appropriate Content-Type header plus the
   // ETag / X-Agent-FS-* headers the FUSE mount needs to drive its
   // open-time conditional GET cache.
   router.get("/:orgId/drives/:driveId/files/*", async (c) => {
@@ -55,19 +56,19 @@ export function fileRoutes(
     try {
       // A `Range` header costs one HEAD for the size; a plain read stays one call.
       const rangeHeader = rangeToServe(c.req);
-      const read = rangeHeader === undefined ? null : await readRange(s3, key, rangeHeader);
+      const read = rangeHeader === undefined ? null : await readRange(s3, key, rangeHeader, (range) => s3.getObjectStream(key, range));
       if (read?.kind === "unsatisfiable") {
         return new Response(null, { status: 416, headers: unsatisfiableHeaders(read.size) });
       }
       const ranged = read?.kind === "partial" ? read : null;
-      const result = ranged ? ranged.result : await s3.getObject(key);
+      const result = ranged ? ranged.result : await s3.getObjectStream(key);
       const contentType = withUtf8Charset(
         result.contentType || "application/octet-stream"
       );
 
       const headers: Record<string, string> = {
         "Content-Type": contentType,
-        "Content-Length": String(result.body.length),
+        ...(result.size !== undefined && { "Content-Length": String(result.size) }),
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeRFC5987ValueChars(
           filePath.split("/").pop() ?? "download"
         )}`,
@@ -87,7 +88,7 @@ export function fileRoutes(
         }
       }
 
-      return new Response(result.body.slice(), {
+      return new Response(result.body as BodyInit, {
         status: ranged ? 206 : 200,
         headers,
       });

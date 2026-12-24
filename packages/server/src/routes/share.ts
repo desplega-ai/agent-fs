@@ -16,7 +16,7 @@ import {
 } from "@/core";
 import type { DB, StorageAdapter, ShareByteAccess, ShareRecord } from "@/core";
 import { decodeIndexableText, encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
-import { readSmallFile } from "../http-range.js";
+import { cancelBody, readSmallFile } from "../http-range.js";
 import { clientIp, ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { resolveApiUrl } from "../public-url.js";
 import { UnlockLimiter } from "../share/unlock-limit.js";
@@ -419,9 +419,9 @@ function deniedBytes(access: Extract<ShareByteAccess, { ok: false }>): Response 
  * a restrictive CSP, so a PDF gets only `frame-ancestors`; an HTML page gets
  * the `csp` it is given (a sandbox); every other type is locked down completely.
  *
- * `stillAllowed` is asked once the bytes are read, right before they are
- * released: reading storage takes time, and a link revoked or expired in the
- * meantime must not hand them over.
+ * `stillAllowed` is asked once storage has answered, right before the first byte
+ * is released: storage takes time, and a link revoked or expired in the
+ * meantime must not hand the bytes over.
  */
 async function streamObject(
   s3: StorageAdapter,
@@ -438,10 +438,14 @@ async function streamObject(
 ): Promise<Response> {
   const { embed } = opts;
   try {
-    const body = opts.bytes ?? (await s3.getObject(key)).body;
+    const bytes = opts.bytes ?? (opts.maxBytes === undefined ? null : (await s3.getObject(key)).body);
     // The object may have grown since its size was checked.
-    if (opts.maxBytes !== undefined && body.length > opts.maxBytes) return htmlTooLarge();
-    if (!opts.stillAllowed()) return plain(410, "This link has expired");
+    if (bytes && opts.maxBytes !== undefined && bytes.length > opts.maxBytes) return htmlTooLarge();
+    const { body, size } = bytes ? { body: bytes, size: bytes.length } : await s3.getObjectStream(key);
+    if (!opts.stillAllowed()) {
+      await cancelBody(body);
+      return plain(410, "This link has expired");
+    }
     const csp = !embed
       ? "default-src 'none'; sandbox"
       : embed.csp
@@ -449,11 +453,11 @@ async function streamObject(
         : embed.pdf
           ? "frame-ancestors 'self'"
           : "default-src 'none'; frame-ancestors 'self'; sandbox";
-    return new Response(body.slice(), {
+    return new Response(body as BodyInit, {
       status: 200,
       headers: shareSecurityHeaders({
         "Content-Type": contentType,
-        "Content-Length": String(body.length),
+        ...(size !== undefined && { "Content-Length": String(size) }),
         "Content-Disposition": disposition,
         "Content-Security-Policy": csp,
         "Cross-Origin-Resource-Policy": "same-origin",

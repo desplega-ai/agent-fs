@@ -13,6 +13,7 @@ import {
   legacyHead,
   legacyPut,
   readRangeUnderRoot,
+  streamUnderRoot,
 } from "./legacy-reserved-keys.js";
 import { listLocalObjects } from "./local-list.js";
 import type {
@@ -22,9 +23,11 @@ import type {
   S3ObjectVersion,
   PutObjectResult,
   GetObjectResult,
+  GetObjectStreamResult,
   HeadObjectResult,
   ByteRange,
 } from "./adapter.js";
+import { STREAM_ABOVE_BYTES } from "./adapter.js";
 
 /**
  * Local-filesystem `StorageAdapter` backed by the `files-sdk` `fs` adapter.
@@ -222,6 +225,16 @@ export class LocalStorageAdapter implements StorageAdapter {
     } catch (err) {
       throw translateError(err, key);
     }
+  }
+
+  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+    const { size, contentType, etag } = await this.headObject(key);
+    if ((range ? Math.min(range.end + 1, size) - range.start : size) <= STREAM_ABOVE_BYTES) {
+      return this.getObject(key, undefined, { range });
+    }
+    const file = await streamUnderRoot(this.root, key, range);
+    if (!file) throw noSuchKey(key);
+    return { body: file.body, contentType, size: file.size, ...(range && { totalSize: file.total }), etag };
   }
 
   async deleteObject(key: string): Promise<void> {

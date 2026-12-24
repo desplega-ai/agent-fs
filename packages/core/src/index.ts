@@ -38,6 +38,7 @@ export type {
 export type {
   StorageAdapter,
   StorageCapabilities,
+  GetObjectStreamResult,
   ByteRange,
 } from "./storage/adapter.js";
 export { LocalStorageAdapter } from "./storage/local-adapter.js";

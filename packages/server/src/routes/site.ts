@@ -203,7 +203,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
       } else {
         // A range of any file is cut to the cap (players ask for the rest). It is
         // re-read against the new size if the file shrinks during the read.
-        const read = await readRange(s3, key, wanted, SITE_MAX_OBJECT_BYTES);
+        const read = await readRange(s3, key, wanted, (range) => s3.getObject(key, undefined, { range }), SITE_MAX_OBJECT_BYTES);
         size = read.size;
         if (read.kind === "unsatisfiable") {
           if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
