@@ -1,9 +1,12 @@
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../types.js";
 
-/** The token is the credential for /share/:token, /site/:token and /invites/:token, so it never reaches the logs. */
+/**
+ * The token is the credential for /share/:token, /site/:token and /invites/:token, so it never reaches
+ * the logs. A mangled URL, such as `/site//<token>`, answers 404 but still holds a live token.
+ */
 export function redactShareToken(path: string): string {
-  return path.replace(/^\/(share|site|invites)\/[^/]+/, "/$1/<token>");
+  return path.replace(/^\/+(share|site|invites)(?:\/|%2f)+[^/]+/i, "/$1/<token>");
 }
 
 /**

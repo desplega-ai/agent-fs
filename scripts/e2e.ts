@@ -8,7 +8,7 @@
  *   bun run scripts/e2e.ts "./packages/cli/dist/cli.js"
  *   bun run scripts/e2e.ts "agent-fs"
  */
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -103,6 +103,15 @@ function findFreePort(): Promise<number> {
   });
 }
 
+/** A traced host shell must not export these runs or put them in its own trace. */
+const NO_TRACING = {
+  OTEL_EXPORTER_OTLP_ENDPOINT: "",
+  OTEL_SERVICE_NAME: "",
+  OTEL_RESOURCE_ATTRIBUTES: "",
+  TRACEPARENT: "",
+  TRACESTATE: "",
+};
+
 /** Env object that isolates the daemon/CLI from developer .env values. */
 const testEnv = (): NodeJS.ProcessEnv => {
   const base = {
@@ -138,6 +147,7 @@ const testEnv = (): NodeJS.ProcessEnv => {
     // empty string is not nullish and would short-circuit it.
     AGENT_FS_API_KEY: undefined,
     AGENT_FS_API_URL: undefined,
+    ...NO_TRACING,
   };
 
   if (localOnly) {
@@ -301,6 +311,7 @@ function localEnv(
     AGENT_FS_DEFAULT_ORG_ID: "",
     AGENT_FS_DEFAULT_DRIVE_ID: "",
     AGENT_FS_SHARED_ORG_ID: "",
+    ...NO_TRACING,
     ...extra,
   };
 }
@@ -998,6 +1009,9 @@ async function runTests() {
     // Outbound webhooks: real daemon + worker, local signed-request receiver.
     await webhookSuite();
 
+    // OpenTelemetry: a real daemon exports to a local OTLP receiver.
+    await tracingSuite();
+
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
   }
@@ -1217,6 +1231,21 @@ async function runStandardTests(daemonUrl: string) {
     assert(result.version, 1);
     const cat = runJson("cat /hello.txt");
     assert(cat.content, "Hello, agent-fs!");
+    assert(run("read /hello.txt"), run("cat /hello.txt"));
+  });
+
+  await test("upload names the write command and writes nothing", () => {
+    const local = join(mkdtempSync(join(tmpdir(), "agent-fs-e2e-upload-")), "guess.md");
+    writeFileSync(local, "guessed");
+    const result = spawnSync(`${cmd} upload ${local} /guessed/guess.md`, {
+      shell: true,
+      encoding: "utf-8",
+      env: { ...testEnv(), AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`, AGENT_FS_API_KEY: apiKey },
+      timeout: 30_000,
+    });
+    assert(result.status, 1);
+    assertIncludes(result.stderr, `agent-fs write /guessed/guess.md --file ${local}`);
+    assert(runJson("ls /").entries.some((e: any) => e.name === "guessed"), false, "upload must not write");
   });
 
   await test("bare write shares metadata with slash-form stat and log", () => {
@@ -1252,6 +1281,26 @@ async function runStandardTests(daemonUrl: string) {
     const intoDir = mkdtempSync(join(tmpdir(), "agent-fs-e2e-download-dir-"));
     run(`download /docs/gtm/outreach-queue/queue-ceos.csv ${intoDir}`);
     assert(readFileSync(join(intoDir, "queue-ceos.csv"), "utf-8"), content);
+  });
+
+  await test("cat, ls, stat and download take several paths", () => {
+    run(`write /many/a.md --content "alpha"`);
+    run(`write /many/b.md --content "beta"`);
+    assert(run("cat /many/a.md /many/b.md"), "==> /many/a.md <==\nalpha\n\n==> /many/b.md <==\nbeta");
+    assert(run("ls /many /many"), `==> /many <==\n${run("ls /many")}\n\n==> /many <==\n${run("ls /many")}`);
+    assert(JSON.stringify(runJson("stat /many/a.md /many/b.md")), JSON.stringify([runJson("stat /many/a.md"), runJson("stat /many/b.md")]));
+
+    const dir = mkdtempSync(join(tmpdir(), "agent-fs-e2e-many-"));
+    const missing = spawnSync(`${cmd} download /many/a.md /many/gone.md /many/b.md --to ${dir}`, {
+      shell: true,
+      encoding: "utf-8",
+      env: { ...testEnv(), AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`, AGENT_FS_API_KEY: apiKey },
+      timeout: 30_000,
+    });
+    assert(missing.status, 1);
+    assertIncludes(missing.stderr, "/many/gone.md");
+    assert(readdirSync(dir).sort().join(), "a.md,b.md");
+    assert(readFileSync(join(dir, "b.md"), "utf-8"), "beta");
   });
 
   // -- cat truncation regressions (issue #25) --
@@ -1445,6 +1494,7 @@ async function runStandardTests(daemonUrl: string) {
     const result = runJson("ls /");
     const names = result.entries.map((e: any) => e.name);
     assert(names.includes("hello.txt"), true, `Expected hello.txt in ls, got ${JSON.stringify(names)}`);
+    assert(run("list /"), run("ls /"));
   });
 
   // -- append --
@@ -1567,6 +1617,29 @@ async function runStandardTests(daemonUrl: string) {
     assert(names.includes("docs"), true, `Expected docs dir in tree, got ${JSON.stringify(names)}`);
   });
 
+  await test("tree --depth shows the folders at the limit without their contents", () => {
+    const top = runJson("tree / --depth 1").tree;
+    assert(JSON.stringify(top.find((e: any) => e.name === "docs")), '{"name":"docs","type":"directory","children":[]}');
+    assert(top.some((e: any) => e.name === "hello.txt" && e.type === "file"), true, "Files above the limit stay listed");
+    const docs = runJson("tree /docs --depth 1").tree;
+    assert(JSON.stringify(docs.find((e: any) => e.name === "gtm")), '{"name":"gtm","type":"directory","children":[]}');
+    assert(docs.some((e: any) => e.name === "readme.md" && e.type === "file"), true, "The path's own files stay listed");
+  });
+
+  await test("tree --depth lists one level at a time when the limit skips enough files", async () => {
+    // 20 files below the limit pay for one listing on local storage. A bucket needs 250, so only --local-only gets here.
+    await Promise.all(Array.from({ length: 25 }, async (_, i) => {
+      const response = await fetch(`${daemonUrl}/orgs/${personalOrgId}/ops`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "write", path: `/walk/sub/${i}.md`, content: "walk" }),
+      });
+      assert(response.ok, true, `write failed: ${response.status}`);
+    }));
+    assert(JSON.stringify(runJson("tree /walk --depth 1").tree), '[{"name":"sub","type":"directory","children":[]}]');
+    assert(runJson("tree /walk --depth 2").tree[0].children.length, 25);
+  });
+
   // -- glob --
 
   await test("glob", () => {
@@ -1680,9 +1753,12 @@ async function runStandardTests(daemonUrl: string) {
   // -- grep --
 
   await test("grep", () => {
-    // grep's path is a directory prefix, not a file path
     const result = runJson("grep Hello /");
     assert(result.matches.length > 0, true, "Expected grep matches");
+    const { path } = result.matches[0];
+    const paths = runJson(`grep Hello ${path}`).matches.map((match: any) => match.path);
+    assert(new Set(paths).size, 1, "Expected matches from the named file only");
+    assert(paths[0], path);
   });
 
   // -- fts --
@@ -5519,6 +5595,64 @@ async function webhookSuite() {
 }
 
 // ---------------------------------------------------------------------------
+// OpenTelemetry
+// ---------------------------------------------------------------------------
+
+async function tracingSuite() {
+  console.log(`\n-- OpenTelemetry (local OTLP receiver) --`);
+
+  type Span = { traceId: string; spanId: string; parentSpanId?: string; name: string; service: string };
+  const spans: Span[] = [];
+  let exported = "";
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = await req.text();
+      exported += body;
+      for (const { resource, scopeSpans } of JSON.parse(body).resourceSpans ?? []) {
+        const service = resource.attributes.find((a: any) => a.key === "service.name").value.stringValue;
+        for (const scope of scopeSpans) spans.push(...scope.spans.map((s: any) => ({ ...s, service })));
+      }
+      return Response.json({});
+    },
+  });
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const callerSpan = "00f067aa0ba902b7";
+
+  try {
+    const b = await setupLocalBackend({
+      label: "tracing",
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin, OTEL_BSP_SCHEDULE_DELAY: "100" },
+    });
+
+    await test("[tracing] TRACEPARENT on the CLI puts the server's request and op spans in the caller's trace", async () => {
+      await runAsync(`${cmd} write /traced.md --content e2e-traced-content`, {
+        ...b.env(),
+        // Telemetry is off in the CLI: passing the context on must not need it.
+        OTEL_EXPORTER_OTLP_ENDPOINT: "",
+        AGENT_FS_API_URL: `http://127.0.0.1:${b.daemonPort}`,
+        AGENT_FS_API_KEY: b.apiKey,
+        TRACEPARENT: `00-${traceId}-${callerSpan}-01`,
+      });
+      const op = await waitFor(() => spans.find((s) => s.name === "op write" && s.traceId === traceId), "the op span");
+      const request = await waitFor(() => spans.find((s) => s.spanId === op.parentSpanId), "the request span");
+      assert(request.name, "POST /orgs/{orgId}/ops");
+      assert(request.parentSpanId, callerSpan);
+      assert(request.service, "agent-fs-api");
+    });
+
+    await test("[tracing] neither content nor the API key is exported, and /health is not traced", async () => {
+      assert(exported.includes("e2e-traced-content"), false, "file content reached the collector");
+      assert(exported.includes(b.apiKey), false, "the API key reached the collector");
+      assert(spans.some((s) => s.name.includes("health")), false, "/health was traced");
+    });
+  } finally {
+    collector.stop(true);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // NFS --serve-only test suite (TCP RPC against the real daemon)
 // ---------------------------------------------------------------------------
 
@@ -5754,8 +5888,46 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
-  // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
-  await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
+  // 3b. Truncate: no old bytes stay behind the new ones, with and without a file handle.
+  await fuseTest("overwrite with shorter content, shrink and grow a file", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const file = "/mnt/agent-fs/current/truncate.md";
+    const stored = (change: string) => {
+      runFuseCmd(`echo aaaaaaaaaa > ${file}; ${change}`);
+      return inFs(`download /truncate.md | od -An -c | tr -s ' '`).trim();
+    };
+    assert(stored(`echo b > ${file}`), "b \\n");
+    assert(stored(`truncate -s 0 ${file}`), "");
+    assert(stored(`truncate -s 2 ${file}`), "a a");
+    assert(stored(`perl -e 'truncate("${file}", 2) or die $!'`), "a a");
+    assert(stored(`perl -e 'truncate("${file}", 12) or die $!'`), "a a a a a a a a a a \\n \\0");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
+  // 3d. A save that the server refuses is an error of close(), and the bytes stay on this machine.
+  await fuseTest("a refused save fails the close and keeps the bytes; an empty new file is stored", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const dir = "/mnt/agent-fs/current";
+    runFuseCmd(`echo old > ${dir}/lost.md`);
+    const out = runFuseCmd(
+      `perl -e 'open(F, ">>", "${dir}/lost.md") or die; print F "mine\\n"; system("echo other >> ${dir}/lost.md"); close(F) or exit 5'`,
+      { allowFailure: true },
+    );
+    assertIncludes(out, "EXIT=5", "close must report the conflict");
+    assert(runFuseCmd(`cat /root/.agent-fs/unsaved/*-lost.md | tr '\\n' ' '`).trim(), "old mine");
+    runFuseCmd(`bash -c 'for i in 1 2 3; do echo $i; echo warn >&2; done' > ${dir}/build.log 2>&1`);
+    assert(JSON.parse(inFs(`--json stat /build.log`)).currentVersion, 1);
+    runFuseCmd(`: > ${dir}/empty.md`);
+    assert(JSON.parse(inFs(`--json stat /empty.md`)).size, 0);
+    inFs(`umount /mnt/agent-fs`);
+  });
+
+  // 4. Conflict: two parallel writers → exactly one wins, and the bytes of the other are kept.
+  await fuseTest("conflict: parallel writers → 1 winner + 1 kept copy", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
     inFs(`mount /mnt/agent-fs`);
     await Bun.sleep(500);
@@ -5767,10 +5939,8 @@ async function runFuseTests() {
       { allowFailure: true, timeoutMs: 15_000 },
     );
     await Bun.sleep(500);
-    const conflicts = runFuseCmd(`cat /mnt/agent-fs/.agent-fs/conflicts.ndjson 2>/dev/null || echo ''`, { allowFailure: true });
-    const conflictLines = conflicts.split("\n").filter((l) => l.trim().length > 0).length;
-    // We expect at least 1 conflict record. Implementation may emit 1 or many depending on close ordering.
-    assert(conflictLines >= 1, true, `expected ≥1 conflict record, got ${conflictLines} (${conflicts.slice(0, 200)})`);
+    const kept = runFuseCmd(`ls /root/.agent-fs/unsaved | grep -c -- '-race.md$' || true`).trim();
+    assert(kept, "1", "the refused writer's bytes must be kept");
     // The on-disk file is one of the two contents (not empty).
     const head = runFuseCmd(`cat /mnt/agent-fs/current/race.md`, { allowFailure: true });
     assert(head === "A" || head === "B" || head === "seed", true, `expected winner content, got ${JSON.stringify(head)}`);

@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
+import { runMigrations } from "../../db/migrate.js";
 import { write, writeRaw } from "../../ops/write.js";
 import { rm } from "../../ops/rm.js";
 import { mv } from "../../ops/mv.js";
@@ -201,6 +202,50 @@ describe("image embedding job", () => {
     prepareEmbeddingMigration(raw(db), PROVIDER);
     await prepareImageEmbeddings(raw(db), PROVIDER);
     expect(status(db, "/picture.png")).toBe("pending");
+  });
+
+  test("a boot reads only the files that wait, and finds the ones that arrived since the last boot", async () => {
+    const { db, driveId } = createTestContext();
+    const sqlite = raw(db);
+    runMigrations(sqlite);
+    const insert = sqlite.prepare(
+      `INSERT INTO files (path, drive_id, size, content_type, author, created_at, modified_at, is_deleted, embedding_status, image_embedding_status)
+       VALUES (?, ?, 1, ?, 'u', 1, 1, ?, ?, ?)`
+    );
+    insert.run("/done.md", driveId, "text/markdown", 0, "indexed", null);
+    insert.run("/done.pdf", driveId, "application/pdf", 0, "indexed", "indexed");
+    const boot = async () => [prepareEmbeddingMigration(sqlite, PROVIDER), await prepareImageEmbeddings(sqlite, PROVIDER)];
+    await boot();
+    sqlite.exec("UPDATE files SET embedding_status = 'indexed'");
+    sqlite.exec("UPDATE files SET image_embedding_status = 'indexed' WHERE path = '/done.pdf'");
+
+    const prepare = sqlite.prepare.bind(sqlite);
+    const queries: string[] = [];
+    sqlite.prepare = ((sql: string) => {
+      if (/\b(FROM|UPDATE) files\b/.test(sql)) queries.push(sql);
+      return prepare(sql);
+    }) as typeof sqlite.prepare;
+    expect(await boot()).toEqual([false, false]);
+    sqlite.prepare = prepare;
+    const plans = queries.flatMap((sql) => {
+      using explain = prepare(`EXPLAIN QUERY PLAN ${sql}`);
+      return (explain.all() as { detail: string }[]).map((row) => row.detail);
+    });
+    expect(plans.filter((detail) => /^SCAN files(?! USING COVERING INDEX idx_files_\w+_(pending|unqueued)$)/.test(detail))).toEqual([]);
+    expect(queries.length).toBeGreaterThan(3);
+
+    insert.run("/new.md", driveId, "text/markdown", 0, "pending", null);
+    insert.run("/new.pdf", driveId, "application/pdf", 0, null, null);
+    insert.run("/new.png", driveId, "image/png", 0, null, null);
+    insert.run("/new.svg", driveId, "image/svg+xml", 0, null, null);
+    insert.run("/deleted.pdf", driveId, "application/pdf", 1, null, null);
+    insert.run("/deleted.png", driveId, "image/png", 1, "pending", null);
+    expect(await boot()).toEqual([true, true]);
+    expect(prepare("SELECT path FROM files WHERE embedding_status = 'pending' AND is_deleted = 0 ORDER BY path").all())
+      .toEqual([{ path: "/new.md" }, { path: "/new.pdf" }]);
+    // The test process can or cannot draw PDF pages. That decides only /new.pdf.
+    expect(prepare("SELECT path FROM files WHERE image_embedding_status = 'pending' AND path <> '/new.pdf'").all())
+      .toEqual([{ path: "/new.png" }]);
   });
 
   test("PDF text and image reruns replace only their own chunks", async () => {

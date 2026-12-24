@@ -6,7 +6,7 @@
 //! callback wiring itself is a thin block_on shim — covered by these tests
 //! by way of the helpers they call.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent_fs_fuse::fs::{sha256_hex, AgentFsFs};
 use agent_fs_fuse::ipc::{AttrInfo, DirEntry, DriveInfo, MockIpc, NodeKind, Request, Response};
@@ -18,7 +18,7 @@ fn build_fs(
     handler: impl Fn(Request) -> Response + Send + Sync + 'static,
 ) -> (AgentFsFs<MockIpc>, TempDir, Arc<MockIpc>) {
     let tmp = TempDir::new().unwrap();
-    let workdir = tmp.path().join("workdir");
+    let workdir = agent_fs_fuse::layout::working_copy_dir(tmp.path(), std::process::id());
     std::fs::create_dir_all(&workdir).unwrap();
     let ipc = Arc::new(MockIpc::new(handler));
     let handle = Handle::current();
@@ -148,6 +148,142 @@ async fn open_read_release_flow_round_trips() {
     let log = ipc.log.lock().await;
     assert!(log.iter().any(|r| matches!(r, Request::OpenRead { .. })));
     assert!(log.iter().any(|r| matches!(r, Request::OpenWrite { .. })));
+}
+
+/// Version and bytes of the file that `one_file` holds.
+type Stored = Arc<Mutex<(u64, Vec<u8>)>>;
+
+/// A daemon that holds one file, `/x.md`, and checks `base_version` as the real one does.
+fn one_file(bytes: &[u8]) -> (impl Fn(Request) -> Response, Stored) {
+    let stored = Arc::new(Mutex::new((3, bytes.to_vec())));
+    let file = stored.clone();
+    let handler = move |req| {
+        let mut file = file.lock().unwrap();
+        match req {
+            Request::GetAttr { .. } => Response::Attr(AttrInfo {
+                kind: NodeKind::File,
+                size: file.1.len() as u64,
+                mtime_unix: 0,
+                version: Some(file.0),
+                content_hash: None,
+            }),
+            Request::OpenRead { .. } => Response::OpenRead {
+                bytes: file.1.clone(),
+                version: file.0,
+                content_hash: sha256_hex(&file.1),
+                size: file.1.len() as u64,
+                mtime_unix: 0,
+            },
+            Request::OpenWrite { base_version, .. } if base_version != Some(file.0) => {
+                Response::Error {
+                    http_status: 409,
+                    code: Some("EDIT_CONFLICT".into()),
+                    message: "head moved".into(),
+                }
+            }
+            Request::OpenWrite {
+                bytes,
+                content_hash,
+                ..
+            } => {
+                *file = (file.0 + 1, bytes);
+                Response::OpenWrite {
+                    version: file.0,
+                    content_hash,
+                    deduped: false,
+                }
+            }
+            _ => Response::Ok,
+        }
+    };
+    (handler, stored)
+}
+
+/// `echo b > f` and `: > f`: only the new bytes are left, and the old ones are never fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_with_truncate_drops_the_old_bytes() {
+    for new in [&b"b\n"[..], b""] {
+        let (handler, stored) = one_file(b"aaaaaaaaaaaaaaaaaaaa\n");
+        let (fs, _tmp, ipc) = build_fs(handler);
+        let fh = fs.open_and_truncate("brain", "/x.md").await.unwrap();
+        // `> f` in a shell: `dup2`, then a close before the first write. Not a version.
+        fs.set_opener(fh, Some(7)).await;
+        fs.flush_close(fh, Some(7)).await.unwrap();
+        fs.write_local(fh, 0, new).await.unwrap();
+        fs.release_close(fh).await.unwrap();
+        assert_eq!(*stored.lock().unwrap(), (4, new.to_vec()));
+        let log = ipc.log.lock().await;
+        assert!(!log.iter().any(|r| matches!(r, Request::OpenRead { .. })));
+    }
+}
+
+/// `truncate(path)` with no open file: empty, shorter, longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncate_by_path_saves_the_new_length() {
+    for (size, want) in [(0, &b""[..]), (2, b"ab"), (6, b"abcd\0\0")] {
+        let (handler, stored) = one_file(b"abcd");
+        let (fs, _tmp, _ipc) = build_fs(handler);
+        fs.truncate_path("brain", "/x.md", size).await.unwrap();
+        assert_eq!(*stored.lock().unwrap(), (4, want.to_vec()));
+        assert!(fs.open_files.lock().await.is_empty());
+    }
+}
+
+/// A writer has the file open: the truncate cuts its copy too, and its close is no conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncate_by_path_shrinks_an_open_copy() {
+    let (handler, stored) = one_file(b"abcd");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.write_local(writer, 4, b"efgh").await.unwrap();
+    fs.truncate_path("brain", "/x.md", 2).await.unwrap();
+    assert_eq!(fs.read_local(writer, 0, 64).await.unwrap(), b"ab");
+
+    // `: > f` does the same through `open`.
+    let other = fs.open_and_truncate("brain", "/x.md").await.unwrap();
+    assert_eq!(fs.read_local(writer, 0, 64).await.unwrap(), b"");
+    fs.release_close(other).await.unwrap();
+    fs.write_local(writer, 0, b"z").await.unwrap();
+    fs.release_close(writer).await.unwrap();
+    assert_eq!(stored.lock().unwrap().1, b"z");
+}
+
+/// The file is new and still open, so the server does not have it yet: only the copy changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncate_by_path_of_a_new_open_file_sends_nothing() {
+    let (fs, _tmp, ipc) = build_fs(|_| Response::Ok);
+    let writer = fs.create_local("brain", "/new.md").await.unwrap();
+    fs.write_local(writer, 0, b"abcd").await.unwrap();
+    fs.truncate_path("brain", "/new.md", 2).await.unwrap();
+    assert_eq!(fs.read_local(writer, 0, 64).await.unwrap(), b"ab");
+    assert!(ipc.log.lock().await.is_empty());
+}
+
+/// An agent changed the file after the writer opened it: a truncate must not hide that conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncate_by_path_keeps_a_conflict() {
+    let (handler, stored) = one_file(b"abcd");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    *stored.lock().unwrap() = (4, b"agent".to_vec());
+    fs.truncate_path("brain", "/x.md", 2).await.unwrap();
+    fs.write_local(writer, 0, b"mine").await.unwrap();
+    assert_eq!(fs.release_close(writer).await.unwrap_err(), libc::EIO);
+    assert_eq!(*stored.lock().unwrap(), (5, b"ag".to_vec()));
+}
+
+/// The daemon refuses: the caller gets the error, not a success.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_truncate_is_an_error() {
+    let (fs, _tmp, _ipc) = build_fs(|_| Response::Error {
+        http_status: 403,
+        code: Some("PERMISSION_DENIED".into()),
+        message: "viewer".into(),
+    });
+    for size in [0, 2] {
+        let err = fs.truncate_path("brain", "/x.md", size).await.unwrap_err();
+        assert_eq!(err, libc::EACCES);
+    }
 }
 
 /// `create` + `write` + `release` for a brand-new file (no OpenRead).
@@ -283,4 +419,143 @@ async fn mkdir_at_root_returns_erofs() {
     let (fs, _tmp, _ipc) = build_fs(|_| Response::Ok);
     let err = fs.mkdir_path(ROOT_INODE, "new-drive").await.unwrap_err();
     assert_eq!(err, libc::EROFS);
+}
+
+/// The kernel never closes a file whose open failed, so its working copy must go at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_open_with_truncate_leaves_no_working_copy() {
+    let (daemon, _stored) = one_file(b"abcd");
+    let (fs, tmp, _ipc) = build_fs(move |req| match req {
+        Request::OpenWrite { .. } => Response::Error {
+            http_status: 403,
+            code: Some("PERMISSION_DENIED".into()),
+            message: "viewer".into(),
+        },
+        req => daemon(req),
+    });
+    fs.open_for_read("brain", "/x.md").await.unwrap();
+    let err = fs.open_and_truncate("brain", "/x.md").await.unwrap_err();
+    assert_eq!(err, libc::EACCES);
+    assert_eq!(fs.open_files.lock().await.len(), 1);
+    assert_eq!(std::fs::read_dir(&fs.mount_workdir).unwrap().count(), 1);
+    // The old bytes are still on the server: there is nothing to keep.
+    assert!(!tmp.path().join("unsaved").exists());
+}
+
+fn saved(version: u64) -> Response {
+    Response::OpenWrite {
+        version,
+        content_hash: String::new(),
+        deduped: false,
+    }
+}
+
+/// `close()` returns what `flush` returns, and nothing else. A refused save must show there, and
+/// its bytes must stay on this machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_save_fails_the_close_and_keeps_the_bytes() {
+    let (fs, tmp, ipc) = build_fs(|req| match req {
+        Request::OpenWrite { .. } => Response::Error {
+            http_status: 409,
+            code: Some("EDIT_CONFLICT".into()),
+            message: "head moved".into(),
+        },
+        _ => Response::Ok,
+    });
+    // With the time in front, this name would be too long for a file system.
+    let path = format!("/notes/{}-x.md", "é".repeat(120));
+    let fh = fs.create_local("brain", &path).await.unwrap();
+    fs.set_opener(fh, Some(7)).await;
+    fs.write_local(fh, 0, b"mine").await.unwrap();
+    assert_eq!(fs.flush_close(fh, Some(7)).await.unwrap_err(), libc::EIO);
+    assert_eq!(fs.release_close(fh).await.unwrap_err(), libc::EIO);
+    let is_write = |r: &&Request| matches!(r, Request::OpenWrite { .. });
+    let writes = ipc.log.lock().await.iter().filter(is_write).count();
+    assert_eq!(writes, 1, "the refused bytes are sent once");
+    let kept: Vec<_> = std::fs::read_dir(tmp.path().join("unsaved"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].to_str().unwrap().ends_with("-x.md"), "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"mine");
+}
+
+/// `{ a; b; } > f`: the shell opened the file, and each program closes it as well. One version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_opener_saves_on_flush() {
+    let (fs, tmp, ipc) = build_fs(|req| match req {
+        Request::OpenWrite { base_version, .. } => saved(base_version.unwrap_or(0) + 1),
+        _ => Response::Ok,
+    });
+    let fh = fs.create_local("brain", "/x.md").await.unwrap();
+    fs.set_opener(fh, Some(7)).await;
+    fs.flush_close(fh, Some(7)).await.unwrap(); // `dup2` in the shell: no bytes yet
+    fs.write_local(fh, 0, b"a").await.unwrap();
+    fs.flush_close(fh, Some(8)).await.unwrap(); // a child exits
+    fs.flush_close(fh, None).await.unwrap(); // a process that `/proc` does not show
+    assert!(ipc.log.lock().await.is_empty());
+    fs.flush_close(fh, Some(7)).await.unwrap();
+
+    // Another process still has it open: the rest is saved at the end, on top of version 1.
+    fs.write_local(fh, 1, b"b").await.unwrap();
+    assert_eq!(fs.release_close(fh).await.unwrap().unwrap().0, 2);
+    assert_eq!(ipc.log.lock().await.len(), 2);
+    assert!(fs.open_files.lock().await.is_empty());
+    assert_eq!(std::fs::read_dir(&fs.mount_workdir).unwrap().count(), 0);
+    assert!(!tmp.path().join("unsaved").exists());
+}
+
+/// A script with `> build.log` closes a copy of that descriptor for each `echo x >&2`. Only the
+/// last one of the process saves, or a long log is uploaded again for each line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_last_descriptor_of_the_opener_saves_on_flush() {
+    let (fs, tmp, ipc) = build_fs(|_| saved(1));
+    let me = Some(std::process::id());
+    let fh = fs.create_local("brain", "/build.log").await.unwrap();
+    fs.set_opener(fh, me).await;
+    fs.write_local(fh, 0, b"line 1").await.unwrap();
+
+    // Stands in for the same file on the mount.
+    let on_mount = tmp.path().join("brain/build.log");
+    std::fs::create_dir(tmp.path().join("brain")).unwrap();
+    let writer = std::fs::File::create(&on_mount).unwrap();
+    fs.flush_close(fh, me).await.unwrap();
+    assert!(ipc.log.lock().await.is_empty());
+
+    // A reader of the file has nothing to save, so it does not count.
+    drop(writer);
+    let _reader = std::fs::File::open(&on_mount).unwrap();
+    fs.flush_close(fh, me).await.unwrap();
+    assert_eq!(ipc.log.lock().await.len(), 1);
+}
+
+/// `touch new`: there are no bytes, but there is a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_empty_file_is_saved() {
+    let (fs, _tmp, ipc) = build_fs(|_| saved(1));
+    let fh = fs.create_local("brain", "/__init__.py").await.unwrap();
+    assert_eq!(fs.release_close(fh).await.unwrap().unwrap().0, 1);
+    assert_eq!(ipc.log.lock().await.len(), 1);
+}
+
+#[test]
+fn kept_copies_go_away_after_30_days() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("unsaved");
+    std::fs::create_dir(&dir).unwrap();
+    let now = std::time::SystemTime::now();
+    let unix = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let day = 24 * 3600;
+    // Each was last written long ago: what counts is when its save failed.
+    let kept = [format!("{}-1-a-b.md", unix - 29 * day), "notes.md".into()];
+    let gone = format!("{}-2-a.md", unix - 31 * day);
+    for name in kept.iter().chain([&gone]) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        file.set_modified(now - std::time::Duration::from_secs(90 * day))
+            .unwrap();
+    }
+    AgentFsFs::<MockIpc>::gc_unsaved(home.path());
+    assert!(kept.iter().all(|name| dir.join(name).exists()));
+    assert!(!dir.join(gone).exists());
 }

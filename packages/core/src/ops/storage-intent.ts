@@ -23,6 +23,9 @@ import { favoritesAfterRemove } from "./favorite.js";
  * is committed. A leftover row names a path to settle: reconcileStorageIntents
  * reads the object store, which is what readers see, and brings the version
  * row and search index in line with it.
+ *
+ * `fn` can call `settle` inside its last transaction to delete the intent rows
+ * in that same commit. Otherwise they go in a commit of their own afterwards.
  */
 export type IntentOp = (typeof schema.storageIntents.$inferInsert)["op"];
 
@@ -32,7 +35,7 @@ const inflight = new Set<number>();
 export async function withStorageIntent<T>(
   ctx: OpContext,
   entries: Array<{ path: string; op: IntentOp; message?: string }>,
-  fn: () => Promise<T>
+  fn: (settle: () => void) => Promise<T>
 ): Promise<T> {
   const createdAt = new Date();
   const ids = ctx.db.transaction((tx) =>
@@ -52,15 +55,30 @@ export async function withStorageIntent<T>(
     )
   );
   for (const id of ids) inflight.add(id);
-  try {
-    const result = await fn();
+  let settled = false;
+  const settle = () => {
     ctx.db.delete(schema.storageIntents).where(inArray(schema.storageIntents.id, ids)).run();
+    settled = true;
+  };
+  try {
+    const result = await fn(settle);
+    if (!settled) settle();
     return result;
   } finally {
     // A failed op keeps its rows: the storage call may have landed anyway (a
     // timeout after the store applied it), so the sweep settles them.
     for (const id of ids) inflight.delete(id);
   }
+}
+
+/** True when an op on `path` failed or crashed midway, so storage may hold other bytes than the head version row says. */
+export function hasStorageIntent(ctx: Pick<OpContext, "db" | "driveId">, path: string): boolean {
+  return ctx.db
+    .select({ id: schema.storageIntents.id })
+    .from(schema.storageIntents)
+    .where(and(eq(schema.storageIntents.driveId, ctx.driveId), eq(schema.storageIntents.path, path)))
+    .limit(1)
+    .get() !== undefined;
 }
 
 /** Resolves once no op in this process is between its storage call and its commit. */

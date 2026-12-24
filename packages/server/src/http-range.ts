@@ -1,4 +1,32 @@
-import type { ByteRange, GetObjectResult, StorageAdapter } from "@/core";
+import type { ByteRange, DB, GetObjectStreamResult, StorageAdapter } from "@/core";
+
+/**
+ * The whole file in one storage call when its row says it holds at most
+ * `maxBytes`, else `null`: ask storage for the size, as for any other file. The
+ * row can be behind storage, so the read stops one byte past `maxBytes`, and a
+ * file that reaches that byte is a `null` too.
+ *
+ * Throws what the read throws (a missing object included).
+ */
+export async function readSmallFile(
+  db: DB,
+  s3: StorageAdapter,
+  file: { driveId: string; path: string; key: string },
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const row = db.$client
+    .query<{ size: number }, [string, string]>("SELECT size FROM files WHERE path = ? AND drive_id = ? AND is_deleted = 0")
+    .get(file.path, file.driveId);
+  if (!row || row.size > maxBytes) return null;
+  try {
+    const { body } = await s3.getObject(file.key, undefined, { range: { start: 0, end: maxBytes } });
+    return body.length > maxBytes ? null : body;
+  } catch (err) {
+    // An empty object has no first byte to ask for.
+    if (isRangeNotSatisfiable(err)) return null;
+    throw err;
+  }
+}
 
 /**
  * Parses an RFC 9110 `Range` header against an object of `size` bytes.
@@ -10,15 +38,16 @@ import type { ByteRange, GetObjectResult, StorageAdapter } from "@/core";
  * - a range: the inclusive bytes to send in a 206, `end` clamped to the last byte.
  */
 export function parseRange(header: string | undefined, size: number): ByteRange | "unsatisfiable" | null {
-  const m = header && /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header);
-  if (!m || (m[1] === "" && m[2] === "")) return null;
-  if (m[1] === "") {
+  // The spaces after a number belong to it: with `\s*(\d*)\s*` a run of spaces costs quadratic time.
+  const m = header && /^\s*bytes\s*=\s*(?:(\d+)\s*)?-\s*(?:(\d+)\s*)?$/i.exec(header);
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) {
     // `bytes=-n`: the last n bytes.
     const n = Number(m[2]);
     return n === 0 || size === 0 ? "unsatisfiable" : { start: Math.max(0, size - n), end: size - 1 };
   }
   const start = Number(m[1]);
-  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  const end = !m[2] ? size - 1 : Math.min(Number(m[2]), size - 1);
   return start >= size || start > end ? "unsatisfiable" : { start, end };
 }
 
@@ -43,13 +72,18 @@ export const unsatisfiableHeaders = (size: number) => ({ "Content-Range": `bytes
 /** HEAD + ranged GET pairs one request may make while the object keeps shrinking under it. */
 export const RANGE_READ_ATTEMPTS = 3;
 
-export type RangedRead =
+export type RangedRead<T> =
   /** Exactly the bytes of `range`, read from an object of `size` bytes. */
-  | { kind: "partial"; result: GetObjectResult; range: ByteRange; size: number }
+  | { kind: "partial"; result: T; range: ByteRange; size: number }
   /** The range selects nothing in an object of `size` bytes: 416. */
   | { kind: "unsatisfiable"; size: number }
   /** Serve the whole file: no usable range, a read without its total size, or the object kept changing. `size` is the last HEAD. */
   | { kind: "whole"; size: number };
+
+/** End the storage read of a body nobody will read. */
+export async function cancelBody(body: GetObjectStreamResult["body"]): Promise<void> {
+  if (body instanceof ReadableStream) await body.cancel();
+}
 
 /** S3 answers a range that starts past the end with `416 InvalidRange`. */
 function isRangeNotSatisfiable(err: any): boolean {
@@ -64,7 +98,7 @@ function rangeFor(header: string | undefined, size: number, maxBytes: number): R
 }
 
 /**
- * HEAD for the size, parse `header` against it, then read that range, at most
+ * HEAD for the size, parse `header` against it, then `read` that range, at most
  * `maxBytes` of it. The HEAD and the read are two calls, so the object can be
  * replaced in between, by a bigger or a smaller one. The read reports the size
  * of the object its bytes came from (`totalSize`), and the header is parsed
@@ -78,21 +112,22 @@ function rangeFor(header: string | undefined, size: number, maxBytes: number): R
  *
  * Throws what the HEAD or the read throws (a missing object included).
  */
-export async function readRange(
+export async function readRange<T extends GetObjectStreamResult>(
   s3: StorageAdapter,
   key: string,
   header: string | undefined,
+  read: (range: ByteRange) => Promise<T>,
   maxBytes = Number.POSITIVE_INFINITY,
-): Promise<RangedRead> {
+): Promise<RangedRead<T>> {
   let size = 0;
   for (let attempt = 0; attempt < RANGE_READ_ATTEMPTS; attempt++) {
     size = (await s3.headObject(key)).size;
     const range = rangeFor(header, size, maxBytes);
     if (range === null) return { kind: "whole", size };
     if (range === "unsatisfiable") return { kind: "unsatisfiable", size };
-    let result: GetObjectResult;
+    let result: T;
     try {
-      result = await s3.getObject(key, undefined, { range });
+      result = await read(range);
     } catch (err) {
       if (isRangeNotSatisfiable(err)) continue;
       throw err;
@@ -100,16 +135,18 @@ export async function readRange(
     // A size from any other call (a HEAD before or after) can belong to another
     // version of the object, so a read that does not name its own gets no 206.
     const total = result.totalSize;
-    if (total === undefined) return { kind: "whole", size };
-    const served = rangeFor(header, total, maxBytes);
+    const served = total === undefined ? null : rangeFor(header, total, maxBytes);
     if (
+      total !== undefined &&
       served !== null &&
       served !== "unsatisfiable" &&
       served.start === range.start &&
-      served.end - served.start + 1 === result.body.length
+      served.end - served.start + 1 === (result.body instanceof Uint8Array ? result.body.length : result.size)
     ) {
       return { kind: "partial", result, range: served, size: total };
     }
+    await cancelBody(result.body);
+    if (total === undefined) return { kind: "whole", size };
   }
   return { kind: "whole", size };
 }

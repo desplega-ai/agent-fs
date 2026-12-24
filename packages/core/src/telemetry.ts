@@ -102,13 +102,14 @@ export function track(
   event: string,
   properties: Props = {},
   timeoutMs: number = TIMEOUT_MS,
+  occurredAt: Date = new Date(),
 ): Promise<void> {
   if (!isTelemetryEnabled()) return Promise.resolve();
   try {
     const payload = {
       product: PRODUCT,
       event,
-      occurred_at: new Date().toISOString(),
+      occurred_at: occurredAt.toISOString(),
       source: "api-server",
       actor_mode: "anonymous",
       actor_anonymous_id: installId,
@@ -149,8 +150,33 @@ function countRows(sqlite: Database, sql: string): number {
   }
 }
 
-/** Aggregate, non-identifying snapshot of this install. */
-export function collectServerStats(sqlite: Database): Props {
+const COUNT_ROWS = 1_000;
+const COUNT_PAUSE_MS = 10;
+
+/**
+ * Live files, in short steps with a pause after each: one count(*) reads the whole table, and
+ * every request waits for it. A file replaced meanwhile can be counted twice.
+ */
+async function countFiles(sqlite: Database): Promise<number> {
+  try {
+    let files = 0;
+    let after = 0;
+    for (;;) {
+      const rows = sqlite
+        .query("SELECT count(*) AS n, total(is_deleted = 0) AS live, max(id) AS last FROM (SELECT rowid AS id, is_deleted FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?)")
+        .get(after, COUNT_ROWS) as { n: number; live: number; last: number };
+      files += rows.live;
+      if (rows.n < COUNT_ROWS) return files;
+      after = rows.last;
+      await Bun.sleep(COUNT_PAUSE_MS);
+    }
+  } catch {
+    return -1;
+  }
+}
+
+/** Aggregate, non-identifying snapshot of this install, without the file count. */
+function collectServerStats(sqlite: Database): Props {
   const config = getConfig();
   const storage = config.s3.provider.toLowerCase();
   const embedding = config.embedding.provider;
@@ -158,7 +184,6 @@ export function collectServerStats(sqlite: Database): Props {
     users: countRows(sqlite, "SELECT count(*) AS n FROM users"),
     orgs: countRows(sqlite, "SELECT count(*) AS n FROM orgs"),
     drives: countRows(sqlite, "SELECT count(*) AS n FROM drives"),
-    files: countRows(sqlite, "SELECT count(*) AS n FROM files WHERE is_deleted = 0"),
     storage_provider: KNOWN_STORAGE_PROVIDERS.has(storage) ? storage : "other",
     embedding_provider: KNOWN_EMBEDDING_PROVIDERS.has(embedding) ? embedding : "other",
     os: process.platform,
@@ -167,11 +192,13 @@ export function collectServerStats(sqlite: Database): Props {
 }
 
 /**
- * Send `server.started` now and `server.heartbeat` every 24h.
+ * Send `server.started` once the files are counted, stamped with the start time, and
+ * `server.heartbeat` every 24h.
  * Returns a stop function. Stopping flushes ops counted since the last
  * heartbeat as a final `server.heartbeat` with `shutdown: true`; the returned
- * promise settles within SHUTDOWN_FLUSH_TIMEOUT_MS. A no-op when telemetry
- * is disabled at boot.
+ * promise settles within SHUTDOWN_FLUSH_TIMEOUT_MS. It sends the last file count,
+ * because a new one could outlast the shutdown. A no-op when telemetry is
+ * disabled at boot.
  */
 export function startServerTelemetry(sqlite: Database): () => Promise<void> {
   const noop = () => Promise.resolve();
@@ -183,17 +210,23 @@ export function startServerTelemetry(sqlite: Database): () => Promise<void> {
     return noop;
   }
 
+  let files: Props = {};
   const safeStats = (): Props => {
     try {
-      return collectServerStats(sqlite);
+      return { ...collectServerStats(sqlite), ...files };
     } catch {
       return {};
     }
   };
 
-  track(installId, "server.started", safeStats());
-  const timer = setInterval(() => {
-    track(installId, "server.heartbeat", { ...safeStats(), ...drainOpCounts() });
+  const startedAt = new Date();
+  let started: Promise<void> | undefined;
+  const sendStarted = () => (started ??= track(installId, "server.started", safeStats(), TIMEOUT_MS, startedAt));
+  const count = async () => void (files = { files: await countFiles(sqlite) });
+  void count().then(sendStarted);
+  const timer = setInterval(async () => {
+    await count();
+    if (!stopped) track(installId, "server.heartbeat", { ...safeStats(), ...drainOpCounts() });
   }, HEARTBEAT_INTERVAL_MS);
   timer.unref();
 
@@ -202,15 +235,17 @@ export function startServerTelemetry(sqlite: Database): () => Promise<void> {
     if (stopped) return Promise.resolve();
     stopped = true;
     clearInterval(timer);
-    if (!hasPendingOps()) return Promise.resolve();
-    const flush = track(
-      installId,
-      "server.heartbeat",
-      { ...safeStats(), ...drainOpCounts(), shutdown: true },
-      SHUTDOWN_FLUSH_TIMEOUT_MS,
-    );
+    const sends = [sendStarted()];
+    if (hasPendingOps()) {
+      sends.push(track(
+        installId,
+        "server.heartbeat",
+        { ...safeStats(), ...drainOpCounts(), shutdown: true },
+        SHUTDOWN_FLUSH_TIMEOUT_MS,
+      ));
+    }
     // Hard cap in case fetch ignores the abort signal.
     const cap = new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_FLUSH_TIMEOUT_MS).unref());
-    return Promise.race([flush, cap]);
+    return Promise.race([Promise.all(sends).then(() => {}), cap]);
   };
 }

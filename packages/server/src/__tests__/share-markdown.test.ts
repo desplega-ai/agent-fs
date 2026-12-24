@@ -25,6 +25,19 @@ describe("share markdown: structure", () => {
     ]);
   });
 
+  test("a repeated heading takes the first free suffix, also around headings that look like one", () => {
+    const ids = (titles: string[]) =>
+      [...render(titles.map((t) => `## ${t}\n`).join("\n")).html.matchAll(/<h2 id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids(["a", "a-1", "a", "a", "a-1", "a-2", "a"])).toEqual(["a", "a-1", "a-2", "a-3", "a-1-1", "a-2-1", "a-4"]);
+    expect(ids(["a-2", "a", "a", "a", "!", "?"])).toEqual(["a-2", "a", "a-1", "a-3", "section", "section-1"]);
+  });
+
+  test("thousands of equal headings do not block the server", () => {
+    // A search from suffix 1 for each heading took about 10 s here, over the 5 s limit of a test.
+    const doc = render("# a\n".repeat(4000));
+    expect(doc.html).toContain('<h1 id="a-3999">');
+  });
+
   test("frontmatter becomes a metadata card, not text", () => {
     const doc = render("---\ntitle: Plan\ntags: [a, b]\ndraft: true\nurl: https://x.example/p\n---\n# Body\n");
     expect(doc.frontmatter).toContain("<dt>title</dt><dd>Plan</dd>");

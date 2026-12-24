@@ -52,7 +52,7 @@ agent-fs umount /mnt/agent-fs
 |---|---|
 | `/mnt/agent-fs/<drive-slug>/` | Each drive you have access to, one directory per slug |
 | `/mnt/agent-fs/current` | Symlink to your default drive (re-resolved on every readlink) |
-| `/mnt/agent-fs/.agent-fs/` | Sidecar files: `conflicts.ndjson`, `conflicts.latest.json`, `errors.ndjson`, `status` |
+| `/mnt/agent-fs/.agent-fs/` | Sidecar files: `errors.ndjson`, `status` |
 
 ## What works
 
@@ -84,7 +84,7 @@ In priority order:
 
 1. `<mount>/.agent-fs/status` — last error in a single line
 2. `<mount>/.agent-fs/errors.ndjson` — append-only error log (with rotation)
-3. `<mount>/.agent-fs/conflicts.ndjson` — append-only conflict log
+3. `~/.agent-fs/unsaved/` — the bytes of each save that failed
 4. `~/.agent-fs/mount.log` — helper-side FUSE callback trace
 5. `~/.agent-fs/agent-fs.log` — daemon-side HTTP / IPC trace
 

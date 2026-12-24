@@ -203,7 +203,9 @@ export function assertDriveBudget(ctx: OpContext, addedBytes: number, replacedPa
  * like `write.ts`.
  *
  * The same transaction enqueues the `file.changed` webhook deliveries, so
- * they commit or roll back with the version row.
+ * they commit or roll back with the version row. So does the work of the
+ * optional `inSameCommit`, which must be synchronous. Every commit is an fsync
+ * that stops the event loop, so an op puts its other rows there.
  *
  * A `SQLITE_CONSTRAINT_UNIQUE` violation on `file_versions` is mapped
  * to `EditConflictError` so concurrent writers see the same conflict
@@ -221,7 +223,8 @@ export async function createVersion(
     etag?: string;
     contentType?: string;
     contentHash?: string;
-  }
+  },
+  inSameCommit?: () => void
 ): Promise<number> {
   // Invalidate after storage writes but before recording the version, so failed
   // SQLite writes cannot leave a stale listing cached.
@@ -297,6 +300,8 @@ export async function createVersion(
           })
           .run();
       }
+
+      inSameCommit?.();
 
       return enqueueFileWebhooks(
         { ...ctx, db: tx as unknown as typeof ctx.db },

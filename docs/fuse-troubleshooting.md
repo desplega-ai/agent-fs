@@ -24,9 +24,9 @@ This page maps the most common errors you'll see when running `agent-fs mount` t
    ```
    This is a JSON object with `{ ts, path, op, http_status, error }`. The `http_status` tells you whether it was a 4xx (auth / validation), a 409 (conflict), or a 5xx (server / S3).
 
-3. **For conflicts**, look at `conflicts.ndjson`:
+3. **For conflicts**, find the bytes that were not saved:
    ```bash
-   tail -1 /mnt/agent-fs/.agent-fs/conflicts.ndjson
+   ls -t ~/.agent-fs/unsaved/ | head
    ```
    `EIO` after a conflict is *expected* — exactly one of N concurrent writers gets it. The winner's bytes are on disk and a new version is recorded; the losers get `EIO`. Use `--expected-version` on the CLI for explicit OCC.
 

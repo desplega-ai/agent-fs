@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, getProfile, StorageUnavailableError } from "@/core";
+import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, getProfile, isOtelEnabled, StorageUnavailableError } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { createMcpServerFactory } from "@/mcp/server.js";
 import type { AppEnv } from "./types.js";
@@ -12,6 +12,7 @@ import { rateLimitMiddleware } from "./middleware/rate-limit.js";
 import { ipRateLimitMiddleware } from "./middleware/ip-rate-limit.js";
 import { normalizePublicUrl, resolveApiUrl } from "./public-url.js";
 import { requestLogMiddleware } from "./middleware/request-log.js";
+import { traceAuthenticated, traceRequest } from "./middleware/tracing.js";
 import { authRoutes } from "./routes/auth.js";
 import { opsRoutes } from "./routes/ops.js";
 import { orgRoutes, publicOrgRoutes } from "./routes/orgs.js";
@@ -56,7 +57,15 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
   const corsMiddleware = origins.length === 1 && origins[0] === "*" ? cors() : cors({ origin: origins });
   app.use("*", (c, next) => (isSitePath(c.req.path) ? next() : corsMiddleware(c, next)));
 
+  // initOtel() runs before createApp(), so without telemetry this costs nothing.
+  const traced = isOtelEnabled();
+  if (traced) app.use("*", traceRequest);
   app.use("*", requestLogMiddleware());
+  // Hono answers HEAD with the GET handler and drops the body: end the storage read behind it.
+  app.use("*", async (c, next) => {
+    await next();
+    if (c.req.method === "HEAD") await c.res.body?.cancel();
+  });
   app.use("*", (c, next) => {
     // Only raw PUTs need the configurable cap; other routes keep the default.
     const isRawUpload = c.req.method === "PUT"
@@ -98,6 +107,7 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
   if (registerRpm > 0) app.use("/auth/register", ipRateLimitMiddleware(registerRpm));
 
   app.use("*", authMiddleware(db));
+  if (traced) app.use("*", traceAuthenticated);
 
   // Rate limiting (default 3000 rpm per API key, override via AGENT_FS_RATE_LIMIT) — skip /health
   const rpm = config.server?.rateLimit?.requestsPerMinute ?? 3000;

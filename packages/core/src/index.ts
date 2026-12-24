@@ -21,6 +21,7 @@ export {
 } from "./config.js";
 export { isLocalStorageConfig } from "./config.js";
 export { startServerTelemetry } from "./telemetry.js";
+export { bootStep } from "./boot-log.js";
 export type {
   AgentFSConfig,
   AgentFSStorageConfig,
@@ -38,6 +39,7 @@ export type {
 export type {
   StorageAdapter,
   StorageCapabilities,
+  GetObjectStreamResult,
   ByteRange,
 } from "./storage/adapter.js";
 export { LocalStorageAdapter } from "./storage/local-adapter.js";
@@ -214,6 +216,15 @@ export type {
   AcceptInviteResult,
 } from "./identity/index.js";
 export { VERSION } from "./version.js";
+export {
+  fetchWithTrace,
+  initOtel,
+  isOtelEnabled,
+  setActiveSpanAttributes,
+  shutdownOtel,
+  withSpan,
+} from "./otel.js";
+export type { OtelSpan, SpanOptions } from "./otel.js";
 export { publishDriveEvent, subscribeDrive } from "./events/bus.js";
 export type { DriveEvent } from "./events/bus.js";
 export { loadTransformers } from "./search/embeddings/embeddinggemma.js";

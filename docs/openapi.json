@@ -2885,7 +2885,7 @@
                   {
                     "type": "object",
                     "title": "reindex",
-                    "description": "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a path prefix. Use after bulk writes or provider changes.",
+                    "description": "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a file or folder. Use after bulk writes or provider changes.",
                     "required": [
                       "op"
                     ],
@@ -2907,7 +2907,7 @@
                   {
                     "type": "object",
                     "title": "tree",
-                    "description": "Recursively list all files and directories. Use depth to limit recursion. Returns a nested tree structure with name, type, size, and children.",
+                    "description": "Recursively list all files and directories. Use depth to limit recursion: folders at the limit are returned with empty children. Returns a nested tree structure with name, type, size, and children.",
                     "required": [
                       "op"
                     ],

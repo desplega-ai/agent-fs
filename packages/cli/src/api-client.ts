@@ -1,15 +1,21 @@
 import { getConfig } from "@/core/config.js";
 import { parseSource, SOURCE_HEADER } from "@/core/webhooks/source.js";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
+import { fetchWithTrace } from "@/core/otel.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
-const READ_ONLY_OPS = new Set([
+/** Bun's codes for a request that never left this machine, so any request can be repeated. Bun 1.4.0 has its own names. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "ENETUNREACH", "EHOSTUNREACH", "FailedToOpenSocket"]);
+const MAYBE_SAVED = "The change may have been saved: check before you repeat it.";
+/** Ops that can be sent again: they read, or a second one changes nothing. */
+const REPEATABLE_OPS = new Set([
   "cat", "ls", "stat", "reveal", "tail", "log", "diff", "recent",
   "grep", "fts", "search", "vec-search", "tree", "glob", "find", "sql",
   "signed-url", "comment-list", "comment-get", "comment-notification-list",
-  "drive-members",
+  "drive-members", "favorite-list", "share-list", "webhook-list", "webhook-deliveries",
+  "upload-part-url", "upload-abort",
 ]);
 
 const API_ERROR_CODES = new Set([
@@ -22,6 +28,48 @@ const API_ERROR_CODES = new Set([
 
 type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
 
+/** A proxy answered for a server that is down or restarting. */
+class ServerUnavailableError extends ApiHeadersError {}
+
+function isJson(res: Response): boolean {
+  return res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/json";
+}
+
+async function unavailableError(res: Response): Promise<ServerUnavailableError | null> {
+  if (res.status < 502) return null;
+  // The API's own 502 and 503 have one of its error codes. The caller still reads that body.
+  const body: any = isJson(res) ? await res.clone().json().catch(() => null) : null;
+  if (API_ERROR_CODES.has(body?.error)) return null;
+  await res.body?.cancel().catch(() => {});
+  return new ServerUnavailableError(
+    `agent-fs is unavailable (HTTP ${res.status}). The server may be restarting: try again in a minute.`,
+    res.status,
+  );
+}
+
+/** The error in an answer that is not 2xx. `status` is set only when the API itself answered, not a proxy. */
+async function responseError(res: Response): Promise<Error> {
+  const text = await res.text().catch(() => "");
+  let body: any;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  if (!body) return new Error(`Unexpected response from daemon (${res.status}): ${text.slice(0, 500) || "empty"}`);
+  const suggestion = body.suggestion ? `\n  Suggestion: ${body.suggestion}` : "";
+  return Object.assign(new Error(`${body.message ?? body.error ?? `Request failed (${res.status})`}${suggestion}`), {
+    code: body.error,
+    status: res.status,
+  });
+}
+
+/** The JSON in a 2xx answer. Bun reads an empty body as null. When a write's answer is lost, the write still happened. */
+async function readJson(res: Response, repeatable: boolean): Promise<any> {
+  const body = await res.json().catch(() => null);
+  if (body !== null) return body;
+  const problem = `Unexpected response from daemon (${res.status}): no readable JSON`;
+  throw repeatable ? new Error(problem) : new ApiHeadersError(`${problem}. ${MAYBE_SAVED}`);
+}
+
 async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiHeadersError> {
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel().catch(() => {});
@@ -30,8 +78,10 @@ async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiH
       res.status,
     );
   }
+  const unavailable = await unavailableError(res);
+  if (unavailable) return unavailable;
   const fallback = `Agent FS API request failed (HTTP ${res.status})`;
-  if (res.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+  if (!isJson(res)) {
     await res.body?.cancel().catch(() => {});
     return new ApiHeadersError(fallback, res.status);
   }
@@ -130,17 +180,19 @@ export class ApiClient {
       // A redirect could forward custom credentials. Turn off Bun's wire log too.
       opts = { ...opts, headers, redirect: "manual", verbose: false };
     }
-    const res = await fetch(url, opts);
+    const res = await fetchWithTrace(url, opts);
     if (extra && !res.ok) {
       throw await safeApiError(res, context);
     }
+    const unavailable = await unavailableError(res);
+    if (unavailable) throw unavailable;
     return res;
   }
 
   private async request(
     path: string,
     opts?: RequestInit,
-    retryTimeout = (opts?.method ?? "GET").toUpperCase() === "GET",
+    repeatable = (opts?.method ?? "GET").toUpperCase() === "GET",
     timeoutMs = this.timeoutMs,
     context?: ErrorContext
   ): Promise<any> {
@@ -150,21 +202,9 @@ export class ApiClient {
     }
     headers.set("Content-Type", "application/json");
 
-    const res = await this.fetchWithTimeout(path, { ...opts, headers }, retryTimeout, timeoutMs, context);
-
-    let body: any;
-    try {
-      body = await res.json();
-    } catch {
-      const text = this.getExtraHeaders() ? "" : await res.text().catch(() => "");
-      throw new Error(`Unexpected response from daemon (${res.status}): ${text || "empty"}`);
-    }
-    if (!res.ok) {
-      const msg = body.message ?? body.error ?? "Request failed";
-      const suggestion = body.suggestion ? `\n  Suggestion: ${body.suggestion}` : "";
-      throw Object.assign(new Error(`${msg}${suggestion}`), { code: body.error, status: res.status });
-    }
-    return body;
+    const res = await this.fetchWithTimeout(path, { ...opts, headers }, repeatable, timeoutMs, context);
+    if (!res.ok) throw await responseError(res);
+    return readJson(res, repeatable);
   }
 
   async get(path: string): Promise<any> {
@@ -193,7 +233,7 @@ export class ApiClient {
     return this.request(
       `/orgs/${orgId}/ops`,
       { method: "POST", body: JSON.stringify({ op, ...params }) },
-      READ_ONLY_OPS.has(op),
+      REPEATABLE_OPS.has(op),
       opts.timeoutMs,
       params
     );
@@ -216,20 +256,7 @@ export class ApiClient {
         `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
       );
     }
-    if (!res.ok) {
-      let body: any;
-      const text = await res.text().catch(() => "");
-      try {
-        body = JSON.parse(text);
-      } catch {
-        throw new Error(
-          `Unexpected response from daemon (${res.status}): ${text || "empty"}`
-        );
-      }
-      const message = body.message ?? body.error ?? `Request failed (${res.status})`;
-      const suggestion = body.suggestion ? `\n  Suggestion: ${body.suggestion}` : "";
-      throw new Error(`${message}${suggestion}`);
-    }
+    if (!res.ok) throw await responseError(res);
     return res;
   }
 
@@ -291,22 +318,9 @@ export class ApiClient {
       { path: decodeURIComponent(encoded), driveId }
     );
 
-    let body: any;
-    const text = await res.text();
-    try {
-      body = JSON.parse(text);
-    } catch {
-      // Bun answers an over-limit Content-Length with a bare 413 before the app sees it.
-      const detail = this.getExtraHeaders() ? "" : text;
-      throw Object.assign(new Error(
-        `Unexpected response from daemon (${res.status}): ${detail || "empty"}`
-      ), { status: res.status });
-    }
-    if (!res.ok) {
-      const msg = body.message ?? body.error ?? "Request failed";
-      const suggestion = body.suggestion ? `\n  Suggestion: ${body.suggestion}` : "";
-      throw Object.assign(new Error(`${msg}${suggestion}`), { code: body.error, status: res.status });
-    }
+    // Bun answers an over-limit Content-Length with a bare 413 before the app sees it: callers need that status.
+    if (!res.ok) throw Object.assign(await responseError(res), { status: res.status });
+    const body = await readJson(res, false);
     return {
       version: body.version,
       path: body.path ?? path,
@@ -336,20 +350,7 @@ export class ApiClient {
 
     const res = await this.fetchWithTimeout(endpoint, { method: "GET", headers }, true, undefined, { path: decodeURIComponent(encoded), driveId });
 
-    if (!res.ok) {
-      let body: any;
-      const text = await res.text().catch(() => "");
-      try {
-        body = JSON.parse(text);
-      } catch {
-        throw new Error(
-          `Unexpected response from daemon (${res.status}): ${text || "empty"}`
-        );
-      }
-      const msg = body.message ?? body.error ?? "Request failed";
-      const suggestion = body.suggestion ? `\n  Suggestion: ${body.suggestion}` : "";
-      throw Object.assign(new Error(`${msg}${suggestion}`), { code: body.error, status: res.status });
-    }
+    if (!res.ok) throw await responseError(res);
 
     return {
       bytes: new Uint8Array(await res.arrayBuffer()),
@@ -362,7 +363,7 @@ export class ApiClient {
   private async fetchWithTimeout(
     path: string,
     opts: RequestInit,
-    retryTimeout: boolean,
+    repeatable: boolean,
     timeoutMs = this.timeoutMs,
     context?: ErrorContext
   ): Promise<Response> {
@@ -373,17 +374,23 @@ export class ApiClient {
           signal: AbortSignal.timeout(timeoutMs),
         }, context);
       } catch (err) {
-        if (err instanceof ApiHeadersError) throw err;
-        const timedOut = (err as { name?: string }).name === "TimeoutError";
-        if ((timedOut && !retryTimeout) || attempt === MAX_RETRIES) {
-          if (timedOut) {
-            throw new Error(`agent-fs did not answer within ${formatSeconds(timeoutMs)} s`);
-          }
+        const unavailable = err instanceof ServerUnavailableError;
+        if (err instanceof ApiHeadersError && !unavailable) throw err;
+        const { name, code } = err as { name?: string; code?: string };
+        const again = repeatable || NOT_SENT.has(code ?? "");
+        if (again && attempt < MAX_RETRIES) {
+          await Bun.sleep((unavailable ? 1_000 : 100) * 2 ** attempt);
+          continue;
+        }
+        if (unavailable && again) throw err;
+        const timedOut = name === "TimeoutError" && `agent-fs did not answer within ${formatSeconds(timeoutMs)} s`;
+        if (again) {
           throw new Error(
-            `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
+            timedOut || `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
           );
         }
-        await Bun.sleep(100 * 2 ** attempt);
+        const problem = unavailable ? err.message : `${timedOut || "The connection to agent-fs closed before it answered"}.`;
+        throw new ApiHeadersError(`${problem} ${MAYBE_SAVED}`, unavailable ? err.status : undefined);
       }
     }
     throw new Error("Unreachable");

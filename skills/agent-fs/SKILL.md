@@ -136,17 +136,19 @@ symlinks are unsupported and throw `EPERM`.
 
 ### File Operations
 
+`read` is another name for `cat`, and `list` for `ls`. There is no `upload` or `put` command: use `agent-fs write <path> --file <local-path>`.
+
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `write` | `agent-fs write <path> [--content <text>] [--file <local-path>] [-m <msg>] [--expected-version <n>]` | Write text or binary bytes. Above 100 MiB the CLI uploads straight to storage in retried parts (up to 5 GiB, S3/MinIO only) |
-| `cat` | `agent-fs cat <path> [--offset <n>] [--limit <n>] [--raw]` | Read text file content (`VALIDATION_ERROR` for a folder, with an `agent-fs ls` hint; `NOT_FOUND` for a missing path) |
+| `cat` | `agent-fs cat <path...> [--offset <n>] [--limit <n>] [--raw]` | Read text file content (`VALIDATION_ERROR` for a folder, with an `agent-fs ls` hint; `NOT_FOUND` for a missing path) |
 | `edit` | `agent-fs edit <path> --old <text> --new <text> [-m <msg>]` | Find-and-replace in file |
 | `append` | `agent-fs append <path> [--content <text>] [-m <msg>]` | Append to file (stdin or --content) |
 | `tail` | `agent-fs tail <path> [--lines <n>]` | Last N lines (default: 20). Same folder and missing-path errors as `cat` |
-| `ls` | `agent-fs ls [path]` | List immediate directory contents (defaults to /) |
-| `stat` | `agent-fs stat <path>` | Show file metadata (size, version, timestamps, embedding status: `pending`, `indexed`, `failed`, or `skipped`, `etag` of the current bytes: compare for equality to tell whether content changed) |
+| `ls` | `agent-fs ls [path...]` | List immediate directory contents (defaults to /) |
+| `stat` | `agent-fs stat <path...>` | Show file metadata (size, version, timestamps, embedding status: `pending`, `indexed`, `failed`, or `skipped`, `etag` of the current bytes: compare for equality to tell whether content changed) |
 | `reveal` | `agent-fs reveal <path>` | Everything needed to show one file in a tree, in one call: the `ls` listing of every ancestor (root first, as `listings: [{ path, entries }]`) plus the file's `stat`. Same permissions as `ls`; `NOT_FOUND` for a missing file, `VALIDATION_ERROR` for a path over 4096 characters or 128 levels deep. Prefer `ls`/`stat` for ordinary reads. |
-| `tree` | `agent-fs tree [path] [--depth <n>]` | Recursive directory listing |
+| `tree` | `agent-fs tree [path] [--depth <n>]` | Recursive directory listing. With `--depth`, folders at the limit show without their contents |
 | `glob` | `agent-fs glob <pattern> [--path <prefix>]` | Find files by pattern (`*.md`, `**/*.md`) across all storage pages. Case-sensitive |
 | `find` | `agent-fs find <query> [--path <prefix>] [--limit <n>]` | Find files by approximate name. Ignores case and accents and takes words in any order (query up to 256 characters). When no file has every word as typed, letters can be skipped (`zphr` finds `Zephyr.pdf`). Best match first: file-name hits rank above folder hits. Default limit 50. Returns `{ matches, total }` |
 | `rm` | `agent-fs rm <path>` | Delete a file (`NOT_FOUND` if no live file is at the path) |
@@ -155,11 +157,22 @@ symlinks are unsupported and throw `EPERM`.
 | `signed-url` | `agent-fs signed-url <path> [--expires-in <seconds>] [--inline]` | Generate a download URL. On S3/MinIO: a presigned URL (default 24h, max 7 days, `kind: "presigned"`). On local-FS: an authenticated in-app link (`kind: "app"`, requires sign-in, non-expiring). By default the URL forces a download; `--inline` makes the browser render the file instead (PDF, image). |
 | `share-create` | `agent-fs share-create <path> [--expires-in <seconds\|never>] [--max-views <n>] [--one-off] [--generate-password \| --password-stdin \| --password <pw>]` | Create a public link for a file or folder. A file gets a `/share/<token>` page on the API host: a read-only preview (markdown, text/code, image, PDF, audio, video, and HTML rendered in a sandbox) and a Download button. A folder becomes an HTML site at `/site/<token>/` (`kind: "site"`, no view limits). Default 24h, max 7 days; `--expires-in never` (API: `expiresIn: null`) makes a link with no time limit (a revoke or a view limit still ends it); `--one-off` (= `--max-views 1`) makes a file link single-use. `--generate-password` (API: `generatePassword: true`) or `--password-stdin`/`--password` (API: `password`, 8-256 chars) makes a file link ask for a password; a generated one is returned once as `password`. Folders reject a password. Returns `{ id, kind, url, urlSource, sharePath, expiresIn, expiresAt, maxViews, protected, password? }` (both expiry fields `null` for a link that never expires); `urlSource` is `configured` when `url` is built on `AGENT_FS_PUBLIC_URL`. |
 | `share-revoke` | `agent-fs share-revoke [<id>] [--token <token-or-url>] [--path <path>]` | Kill share links immediately. Exactly one selector: the `id` from `share-create`, the token/URL, or a file or folder path (every link to it). Creator or drive admin only. |
-| `share-list` | `agent-fs share-list [<path>] [--mine] [--include-inactive] [--limit <n>] [--offset <n>]` | List share links with `id`, `drive`, `path`, `kind`, `status` (`active`, `expired`, `exhausted`, `revoked`), `expiresAt` (`null` = never), `views`/`maxViews`, `protected` (has a password; CLI column `PW`), creator, `revokedAt`/`revokedBy` (who revoked it; `null` for links revoked before that was recorded or ended by their creator's removal from the drive or org) and `canRevoke`. Default: active links in the current drive; drive admins see every member's links, others only their own (`visibility`). With a path: that file or folder's links plus folder links that also publish it (`relation: "covering"`). `--mine`: your links in every drive of the current org. Never returns the URL or token (a link is shown only once, by `share-create`); revoke a row with `share-revoke <id>` on its drive. |
+| `share-list` | `agent-fs share-list [<path>] [--mine] [--include-inactive] [--limit <n>] [--offset <n>]` | List share links with `id`, `drive`, `path`, `kind`, `status` (`active`, `expired`, `exhausted`, `revoked`), `expiresAt` (`null` = never), `views`/`maxViews`, `protected` (has a password; CLI column `PW`), creator, `revokedAt`/`revokedBy` (who revoked it; `null` for links revoked before that was recorded or ended by their creator's removal from the drive or org) and `canRevoke`. Default: active links in the current drive; drive admins see every member's links, others only their own (`visibility`). With a path: that file or folder's links plus folder links that also publish it (`relation: "covering"`). The path is at most 1,024 bytes. `--mine`: your links in every drive of the current org. Never returns the URL or token (a link is shown only once, by `share-create`); revoke a row with `share-revoke <id>` on its drive. |
 | `download` | `agent-fs download <path> [<local-path>]` | Download raw bytes: to stdout, or to `<local-path>` (also accepted as `-o <local-path>`). A local path that is an existing directory gets the file under its own name |
+| `download --to` | `agent-fs download <path...> --to <dir>` | Write every given file into one local directory, created when needed |
 | `watch` | `agent-fs watch [--json]` | Stream active-drive changes until Ctrl+C. Bearer endpoint: `GET /orgs/:orgId/drives/:driveId/events` emits `ready`, `file.changed`, and `comment.changed`. |
 
 `cat` is a paginated viewer, not a raw file reader: without `--limit`, it defaults to the first 200 lines at a TTY, but returns the **whole file** when stdout is piped or redirected (a pipe/redirect almost always means "give me everything"). Any time `cat` returns fewer lines than requested, a `truncated: showing N of M lines (use --limit)` note goes to **stderr** — never stdout, so it never corrupts piped/redirected output. The default (non-`--raw`, TTY) view also prefixes each line with a line number for readability; that prefix is **not** part of the stored bytes. For a complete, byte-exact read — required before parsing as CSV/JSON, or any time line numbers or a partial read would corrupt the data — use `agent-fs cat <path> --raw` or, better, `agent-fs download <path> -o <file>`.
+
+**Several files: one command, not a loop.** `cat`, `ls`, `stat` and `download --to` take many paths in one process, which is several times faster than one command per file:
+
+```bash
+agent-fs cat docs/a.md docs/b.md docs/c.md
+agent-fs stat docs/a.md docs/b.md --json
+agent-fs download docs/a.md docs/b.md --to ./docs
+```
+
+With two or more paths, each result follows a `==> <path> <==` line and ends its last line. `--json` prints one array with a row for each path, in your order (`download --to` also for one path). A path that fails goes to stderr and gets an `error` field in the array, the others still print, and the exit code is 1. For exact bytes use `download` or `--json`.
 
 ### Versioning
 
@@ -179,12 +192,12 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `grep` | `agent-fs grep <pattern> <path>` | Regex search in indexed file content (the extracted text for PDF and HTML) |
+| `grep` | `agent-fs grep <pattern> <path>` | Regex search in the indexed content of one file or a folder (the extracted text for PDF and HTML) |
 | `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive. The path prefix is case-sensitive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
 | `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity. `--since` accepts `<integer><s\|m\|h\|d\|w>` (`90m`, `24h`, `2w`) or an ISO-8601 date; malformed or out-of-range values fail locally. |
-| `reindex` | `agent-fs reindex [path]` | Re-index files with failed/missing embeddings. Skip `indexed` and `skipped` files |
+| `reindex` | `agent-fs reindex [--path <path>]` | Re-index files with failed/missing embeddings, in the whole drive, one folder or one file. Skip `indexed` and `skipped` files |
 
 **When to use which:**
 - `find`: you know roughly what the file is called (`agent-fs find "zephyr deck"`)
@@ -205,8 +218,8 @@ Search uses the active organization and drive. Check `org current` and `drive cu
 `ls` reads metadata only for immediate file objects, in bounded queries using exact paths.
 Objects without live metadata remain visible with storage size and modification time.
 Folder validation limits concurrent storage checks when live metadata is absent.
-`tree` reads metadata only for files within the requested depth. Local storage also stops traversal at that depth.
-S3 still reads descendant pages to preserve directory marker behavior. Use `ls` for immediate children of a large S3 folder.
+`tree --depth` lists one level at a time, so it does not read the files below the limit, and it reads metadata only for the files it returns.
+When that would need more listings than the files below the limit are worth, it reads one flat listing instead.
 Local listings skip unrelated directories and stop when their object limit is satisfied.
 `recent` uses a drive and timestamp index. Existing databases receive that index and the live-file summary index at startup.
 `search` and `vec-search` select semantic candidates within the active drive and count distinct files toward the limit.
@@ -400,7 +413,7 @@ Two topologies are supported:
 - **Local mode** (default): helper talks to a local daemon over a Unix socket. Daemon must be running and have an S3 backend configured.
 - **Remote mode** (`--remote`): helper talks directly to a remote agent-fs HTTP API. No local daemon required — ideal for sandboxes (sprite, E2B, Hetzner VMs, GitHub Actions runners) that can reach a hosted agent-fs but can't run the full daemon stack.
 
-FUSE writes require the `editor` role or better on the drive — on drives where you're a `viewer`, the mount is read-only for file writes (writes fail with `EACCES`; check `<mount>/.agent-fs/errors.ndjson` for the `PERMISSION_DENIED` record).
+FUSE writes require the `editor` role or better on the drive — on drives where you're a `viewer`, the mount is read-only for file writes (writes fail with `EACCES`; check `<mount>/.agent-fs/errors.ndjson` for the `PERMISSION_DENIED` record). A save that fails returns its error from `close()`, and the bytes stay on this machine in `~/.agent-fs/unsaved/`.
 
 | Command | Usage | Description |
 |---------|-------|-------------|
@@ -775,6 +788,14 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 ### Name what makes a change
 
 Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
+
+### Join a distributed trace
+
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace.
+
+### When the server does not answer
+
+While a server restarts, the CLI repeats reads for about 3 seconds and then says `agent-fs is unavailable (HTTP 502)`. It sends a write only once. If the error says `The change may have been saved`, check with `agent-fs stat <path>` or `agent-fs log <path>` before you repeat the command: a repeated `append` adds the text twice.
 
 ### Extra API request headers
 

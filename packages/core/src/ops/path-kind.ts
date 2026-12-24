@@ -5,7 +5,15 @@ import { getS3Key } from "./versioning.js";
 import { listFolderSuggestion, normalizePrefix } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 
-const FOLDER_CHECK_CONCURRENCY = 8;
+/**
+ * Folder checks at one time, over all calls in this process. The S3 client opens
+ * at most 50 connections, and the rest stay free for other requests.
+ */
+const FOLDER_CHECK_CONCURRENCY = 32;
+let freeChecks = FOLDER_CHECK_CONCURRENCY;
+const waitingChecks: Array<() => void> = [];
+/** A listing can bring 1,000 keys, and parsing them blocks the server. */
+const FOLDER_LIST_CONCURRENCY = 8;
 
 /**
  * What a normalized path names in storage right now: `file`, `directory`, or
@@ -70,25 +78,44 @@ export async function missingFileError(
  */
 export async function liveFolderPrefixes(
   ctx: OpContext,
-  prefixes: string[]
+  prefixes: string[],
+  unproven = foldersWithoutLiveRow(ctx, prefixes)
 ): Promise<string[]> {
-  const driveKey = getS3Key(ctx.orgId, ctx.driveId, "/");
-  const livePrefixes: string[] = [];
-  // Limit storage reads when many prefixes lack live metadata.
-  for (let offset = 0; offset < prefixes.length; offset += FOLDER_CHECK_CONCURRENCY) {
-    const batch = prefixes.slice(offset, offset + FOLDER_CHECK_CONCURRENCY);
-    const live = await Promise.all(
-      batch.map(async (s3Prefix) => {
-        if (hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length))) return true;
-        const { objects } = await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 });
-        return objects.length > 0;
-      })
-    );
-    for (let i = 0; i < batch.length; i++) {
-      if (live[i]) livePrefixes.push(batch[i]);
-    }
+  const found = await readFolders(unproven, (s3Prefix) => hasObject(ctx, s3Prefix), FOLDER_CHECK_CONCURRENCY);
+  const empty = new Set(unproven.filter((_, i) => !found[i]));
+  return prefixes.filter((s3Prefix) => !empty.has(s3Prefix));
+}
+
+/** Whether storage holds an object under the prefix. */
+async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
+  if (freeChecks > 0) freeChecks--;
+  else await new Promise<void>((resolve) => waitingChecks.push(resolve));
+  try {
+    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0;
+  } finally {
+    const next = waitingChecks.shift();
+    if (next) next();
+    else freeChecks++;
   }
-  return livePrefixes;
+}
+
+/** The folder prefixes no live `files` row proves. Each one costs `liveFolderPrefixes` a storage read. */
+export function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): string[] {
+  const driveKey = getS3Key(ctx.orgId, ctx.driveId, "/");
+  return prefixes.filter((s3Prefix) => !hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)));
+}
+
+/** One storage read per folder, at most `concurrency` at a time. Results keep the input order. */
+export async function readFolders<T>(
+  prefixes: string[],
+  read: (s3Prefix: string) => Promise<T>,
+  concurrency = FOLDER_LIST_CONCURRENCY
+): Promise<T[]> {
+  const results: T[] = [];
+  for (let offset = 0; offset < prefixes.length; offset += concurrency) {
+    results.push(...await Promise.all(prefixes.slice(offset, offset + concurrency).map(read)));
+  }
+  return results;
 }
 
 /** Whether a non-deleted file exists under the directory prefix `dir` (ends in `/`). */

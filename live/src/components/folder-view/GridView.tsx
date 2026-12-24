@@ -1,31 +1,39 @@
+import type { RefObject } from "react"
 import { Folder } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { glyphFor } from "@/lib/file-glyphs"
 import type { LsEntry } from "@/api/types"
 import { FavoriteToggle } from "@/components/FavoriteToggle"
 import { useFavorites } from "@/hooks/use-favorites"
+import { RENDER_ALL_ENTRIES, remToPx, VirtualEntries } from "./VirtualEntries"
 
 interface GridViewProps {
   entries: LsEntry[]
+  scrollRef: RefObject<HTMLElement | null>
   /** The folder path the entries live in (no trailing slash). */
   currentPath: string
   onEntryClick: (entry: LsEntry) => void
 }
 
-export function GridView({ entries, currentPath, onEntryClick }: GridViewProps) {
+export function GridView({ entries, scrollRef, currentPath, onEntryClick }: GridViewProps) {
   const favorites = useFavorites()
+  const tile = (entry: LsEntry) => (
+    <GridTile
+      key={entry.name}
+      entry={entry}
+      currentPath={currentPath}
+      onClick={() => onEntryClick(entry)}
+      favorites={favorites}
+    />
+  )
+  if (entries.length <= RENDER_ALL_ENTRIES) {
+    return <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">{entries.map(tile)}</div>
+  }
   return (
-    <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
-      {entries.map((entry) => (
-        <GridTile
-          key={entry.name}
-          entry={entry}
-          currentPath={currentPath}
-          onClick={() => onEntryClick(entry)}
-          favorites={favorites}
-        />
-      ))}
-    </div>
+    // A tile with a two-line name: 6.875rem of icon, text and padding, plus its border.
+    <VirtualEntries entries={entries} rowHeight={remToPx(6.875) + 2} gap={12} minColumnWidth={160} scrollRef={scrollRef}>
+      {tile}
+    </VirtualEntries>
   )
 }
 

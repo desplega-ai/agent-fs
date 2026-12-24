@@ -82,7 +82,9 @@ function markedToHtml(marked) {
 function queryTerms(pattern) {
   const terms = [];
   const seen = new Set();
-  const stripped = pattern.replace(/\\{[^}]*\\}\\s*:|\\b\\w+\\s*:/g, " ");
+  const stripped = pattern.replace(/\\{[^}]*(\\}\\s*:)?|\\b\\w+\\s*:/g, (match, close) =>
+    match[0] === "{" && !close ? match.replace(/\\b\\w+\\s*:/g, " ") : " "
+  );
   for (const m of stripped.matchAll(/[\\p{L}\\p{N}]+(\\*)?/gu)) {
     const text = m[0].replace(/\\*$/, "");
     if (["AND", "OR", "NOT", "NEAR"].includes(text)) continue;
@@ -158,11 +160,11 @@ function rankCandidates(msg) {
   const rank = prepare(msg.sql);
   const rare = withoutCommonTerms(msg.pattern);
   if (rare !== msg.pattern) {
-    const top = rank.all(rare, ...msg.binds.slice(1));
+    const top = rank.all(rare, ...msg.binds.slice(1)).map((row) => ({ ...row, snippet: null }));
     // A shorter list would lose the documents that hold only common terms.
     if (top.length === maxResults || (msg.cancelled && Atomics.load(msg.cancelled, 0))) return top;
   }
-  return rank.all(...msg.binds);
+  return rank.iterate(...msg.binds);
 }
 
 // Ranking and snippets read one snapshot. Outside a transaction each statement
@@ -176,11 +178,14 @@ function runQuery(msg) {
 }
 
 function rankAndSnippet(msg) {
+  // Each step builds one snippet, so a cancelled search stops between rows.
   const out = [];
   for (const row of rankCandidates(msg)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
-    if (row.bytes <= snippetMaxBytes) {
+    if (row.snippet !== null) {
+      snippet = markedToHtml(row.snippet);
+    } else if (row.bytes <= snippetMaxBytes) {
       const hit = prepare(snippetSql).get(msg.pattern, row.id);
       snippet = markedToHtml(hit ? hit.snippet : "");
     } else {

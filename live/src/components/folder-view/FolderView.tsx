@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react"
+import { useCallback, useMemo, useRef } from "react"
 import { useNavigate } from "react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useDropzone } from "react-dropzone"
@@ -44,6 +44,7 @@ export function FolderView({ path }: FolderViewProps) {
   const queryClient = useQueryClient()
   const [mode] = useFolderViewMode()
   const canMutate = !!orgId && !!driveId
+  const scrollRef = useRef<HTMLDivElement>(null)
 
   // Normalize: strip trailing/leading slashes so we have a canonical path.
   const currentPath = useMemo(() => cleanPath(path ?? ""), [path])
@@ -130,7 +131,7 @@ export function FolderView({ path }: FolderViewProps) {
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3">
+      <div ref={scrollRef} className="relative flex-1 overflow-y-auto p-3">
         {currentPath === "" && <RecentActivity />}
 
         {isLoading ? (
@@ -158,6 +159,7 @@ export function FolderView({ path }: FolderViewProps) {
             {currentPath === "" && <AllFilesHeading />}
             <GridView
               entries={sorted}
+              scrollRef={scrollRef}
               currentPath={currentPath}
               onEntryClick={handleEntryClick}
             />
@@ -167,6 +169,7 @@ export function FolderView({ path }: FolderViewProps) {
             {currentPath === "" && <AllFilesHeading />}
             <ListView
               entries={sorted}
+              scrollRef={scrollRef}
               currentPath={currentPath}
               onEntryClick={handleEntryClick}
             />

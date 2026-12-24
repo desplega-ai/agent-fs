@@ -1,0 +1,53 @@
+// `get_attr` of a folder: the mount asks for each part of a path, about once a second.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createTestDb, MockS3Client } from "../../../../core/src/test-utils.js";
+import { createUser, getS3Key, listDrives, listUserOrgs } from "../../../../core/src/index.js";
+import { dispatchIpc, type IpcContext } from "../handlers.js";
+
+let ctx: IpcContext & { s3: any };
+let drive: string;
+let orgId: string;
+
+beforeEach(async () => {
+  const db = createTestDb();
+  const { user, apiKey } = createUser(db, { email: "attr@example.com" });
+  orgId = listUserOrgs(db, user.id)[0].id;
+  drive = listDrives(db, orgId)[0].id;
+  ctx = { db, s3: new MockS3Client(), embeddingProvider: null, resolveApiKey: () => apiKey };
+  for (const path of ["/docs/deep/a.md", "/docs/b.md", "/docs/c.md"]) {
+    const res: any = await dispatchIpc(ctx, { op: "open_write", drive, path, base_version: 0, bytes: Buffer.from("x") });
+    expect(res.open_write.version).toBe(1);
+  }
+});
+afterEach(() => ctx.db.$client.close());
+
+const kind = async (path: string) => {
+  const res: any = await dispatchIpc(ctx, { op: "get_attr", drive, path });
+  return res.attr?.kind ?? res.error.http_status;
+};
+
+test("a folder is a Dir and costs no listing of its entries", async () => {
+  const lists: unknown[] = [];
+  const listObjects = ctx.s3.listObjects.bind(ctx.s3);
+  ctx.s3.listObjects = (...args: unknown[]) => (lists.push(args), listObjects(...args));
+  expect(await kind("/docs")).toBe("Dir");
+  expect(await kind("/docs/deep")).toBe("Dir");
+  expect(await kind("/")).toBe("Dir");
+  expect(await kind("/docs/b.md")).toBe("File");
+  expect(lists).toEqual([]);
+});
+
+test("the start of a folder name, a missing name and a name below a file are not found", async () => {
+  expect([await kind("/doc"), await kind("/none"), await kind("/docs/b.md/x")]).toEqual([404, 404, 404]);
+});
+
+test("a folder goes away with its last file", async () => {
+  await dispatchIpc(ctx, { op: "unlink", drive, path: "/docs/deep/a.md" });
+  expect(await kind("/docs/deep")).toBe(404);
+  expect(await kind("/docs")).toBe("Dir");
+});
+
+test("a folder that only storage knows is still a Dir", async () => {
+  await ctx.s3.putObject(getS3Key(orgId, drive, "/copied-in/x.md"), Buffer.from("x"));
+  expect(await kind("/copied-in")).toBe("Dir");
+});
