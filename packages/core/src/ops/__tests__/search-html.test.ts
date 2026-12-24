@@ -4,7 +4,7 @@ import type { DB } from "../../db/index.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
 import { prepareEmbeddingMigration, prepareHtmlTextRefresh, runPendingEmbeddings } from "../../search/embedding-migration.js";
 import { indexFile, indexedContent } from "../../search/fts.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, type MockS3Client } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import type { OpContext } from "../types.js";
 import { getS3Key } from "../versioning.js";
@@ -136,7 +136,15 @@ describe("HTML pages in search", () => {
     revert: (ctx) => dispatchOp(ctx, "revert", { path: "/a.html", version: 1 }),
     cp: (ctx) => dispatchOp(ctx, "cp", { from: "/long.html", to: "/a.html" }),
     mv: (ctx) => dispatchOp(ctx, "mv", { from: "/long.html", to: "/a.html" }),
+    "upload-finish": async (ctx) => {
+      const size = LONG.length;
+      const { uploadId } = (await dispatchOp(ctx, "upload-start", { path: "/a.html", size })) as { uploadId: string };
+      (ctx.s3 as MockS3Client).uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/a.html"), uploadId, 1, LONG);
+      await dispatchOp(ctx, "upload-finish", { path: "/a.html", uploadId, size });
+    },
   };
+  // cp, mv and upload-finish store the object first: they read the page back from storage.
+  const readsBeforeStoring = ["write", "raw write", "edit", "append", "revert"];
   test.each(Object.keys(changes))("%s of a long page: others see its version and its text at the same time", async (name) => {
     const { ctx } = createTestContext({ versioningEnabled: true });
     for (const path of ["/a.html", "/long.html"]) await dispatchOp(ctx, "write", { path, content: LONG });
@@ -146,8 +154,12 @@ describe("HTML pages in search", () => {
     const seen = new Set<string>();
     let turns = 0;
     let done = false;
+    let storedAhead = 0;
+    const key = getS3Key(ctx.orgId, ctx.driveId, "/a.html");
     const change = changes[name](ctx).finally(() => { done = true; });
     for (; !done; turns++) {
+      const stored = new TextDecoder().decode((await ctx.s3.getObject(key)).body);
+      if (stored.includes("jetty") && (versions.get() as { n: number }).n === 2) storedAhead++;
       const text = indexedContent(ctx.db, { path: "/a.html", driveId: ctx.driveId }) ?? "";
       seen.add(`${(versions.get() as { n: number }).n} versions, ${text.includes("jetty") ? "new" : "old"} text`);
       await Bun.sleep(0);
@@ -156,6 +168,7 @@ describe("HTML pages in search", () => {
     expect(turns).toBeGreaterThan(3);
     seen.delete("3 versions, new text");
     expect([...seen]).toEqual(["2 versions, old text"]);
+    if (readsBeforeStoring.includes(name)) expect(storedAhead).toBe(0);
     expect(await ftsPaths(ctx, "jetty")).toContain("/a.html");
   });
 
