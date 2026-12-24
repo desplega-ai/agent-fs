@@ -427,12 +427,20 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         }
     }
 
-    /// Attributes of a path below a drive root.
+    /// Attributes of a path below a drive root. Unsaved bytes answer, unless the
+    /// stored file that they belong to is gone: another client removed or renamed it.
     async fn attr(&self, drive: &str, path: &str) -> std::result::Result<AttrInfo, i32> {
-        if let Some(attr) = self.unsaved(drive, path).await {
-            return Ok(attr);
+        // The copy first: a new file that is saved while we ask is not "gone".
+        let Some(unsaved) = self.unsaved(drive, path).await else {
+            return self.stored_attr(drive, path).await;
+        };
+        match self.stored_attr(drive, path).await {
+            Err(libc::ENOENT) if unsaved.version.is_some() => {
+                self.detach(drive, path).await;
+                Err(libc::ENOENT)
+            }
+            _ => Ok(unsaved),
         }
-        self.stored_attr(drive, path).await
     }
 
     /// Attributes of a path as the server has it.

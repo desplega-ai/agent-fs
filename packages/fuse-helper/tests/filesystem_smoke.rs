@@ -773,3 +773,47 @@ async fn a_name_that_left_an_open_dirty_file_is_free_again() {
         );
     }
 }
+
+/// Another client removes or renames a file that is held here with unsaved bytes: `>>` and `>`
+/// make a new file, and the held bytes are still sent on close. Any other error changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_another_client_removed_is_free_again() {
+    for status in [404u16, 500] {
+        let (handler, _stored) = one_file(b"old\n");
+        let fail = Arc::new(Mutex::new(false));
+        let failing = fail.clone();
+        let (fs, _tmp, ipc) = build_fs(move |req| match req {
+            Request::GetAttr { .. } if *failing.lock().unwrap() => Response::Error {
+                http_status: status,
+                code: None,
+                message: "no".into(),
+            },
+            req => handler(req),
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let holder = fs.open_for_read("brain", "/x.md").await.unwrap();
+        fs.append_local(holder, b"one\n").await.unwrap();
+        *fail.lock().unwrap() = true;
+
+        let found = fs.resolve_child(drive, "x.md").await.map(|n| n.size);
+        if status == 500 {
+            assert_eq!(found, Ok(8));
+            *fail.lock().unwrap() = false;
+            assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 8);
+            continue;
+        }
+        assert_eq!(found, Err(libc::ENOENT));
+        // The name is free, so the kernel creates. The new file answers for it.
+        let new = fs.create_local("brain", "/x.md").await.unwrap();
+        fs.write_local(new, 0, b"n\n").await.unwrap();
+        assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 2);
+        let (_, size, ..) = fs.stat_inode(drive, Some(holder)).await.unwrap();
+        assert_eq!(size, 8, "the holder keeps its own bytes");
+        fs.release_close(holder).await.unwrap();
+        let log = ipc.log.lock().await;
+        assert!(log.iter().any(|r| matches!(
+            r,
+            Request::OpenWrite { base_version: Some(3), bytes, .. } if bytes == b"old\none\n"
+        )));
+    }
+}
