@@ -6,7 +6,8 @@
 //! callback wiring itself is a thin block_on shim — covered by these tests
 //! by way of the helpers they call.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_fs_fuse::fs::{sha256_hex, AgentFsFs};
 use agent_fs_fuse::ipc::{AttrInfo, DirEntry, DriveInfo, MockIpc, NodeKind, Request, Response};
@@ -283,4 +284,124 @@ async fn mkdir_at_root_returns_erofs() {
     let (fs, _tmp, _ipc) = build_fs(|_| Response::Ok);
     let err = fs.mkdir_path(ROOT_INODE, "new-drive").await.unwrap_err();
     assert_eq!(err, libc::EROFS);
+}
+
+/// A daemon that holds one file, `/x.md`. Its bytes can change behind an open handle.
+fn one_file(bytes: &[u8]) -> (impl Fn(Request) -> Response, Arc<Mutex<Vec<u8>>>) {
+    let stored = Arc::new(Mutex::new(bytes.to_vec()));
+    let file = stored.clone();
+    let handler = move |req| {
+        let mut file = file.lock().unwrap();
+        match req {
+            Request::ListDrives => Response::Drives(vec![DriveInfo {
+                slug: "brain".into(),
+                id: "drive-1".into(),
+                org_id: "org-1".into(),
+            }]),
+            Request::GetAttr { path, .. } if path == "/x.md" => Response::Attr(AttrInfo {
+                kind: NodeKind::File,
+                size: file.len() as u64,
+                mtime_unix: 100,
+                version: Some(3),
+                content_hash: None,
+            }),
+            Request::OpenRead { .. } => Response::OpenRead {
+                bytes: file.clone(),
+                version: 3,
+                content_hash: sha256_hex(&file),
+                size: file.len() as u64,
+                mtime_unix: 100,
+            },
+            Request::OpenWrite {
+                bytes,
+                content_hash,
+                ..
+            } => {
+                *file = bytes;
+                Response::OpenWrite {
+                    version: 4,
+                    content_hash,
+                    deduped: false,
+                }
+            }
+            _ => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: "no such file".into(),
+            },
+        }
+    };
+    (handler, stored)
+}
+
+/// A log writer keeps the file open. A stat that hides its unsaved bytes puts its next append on
+/// top of them, because the kernel appends at the size that the stat gave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_by_path_shows_unsaved_bytes() {
+    let (handler, stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(writer, b"one\n").await.unwrap();
+    assert_eq!(fs.stat_inode(ino, None).await.unwrap().1, 8);
+    assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 8);
+    fs.append_local(writer, b"two\n").await.unwrap();
+    fs.release_close(writer).await.unwrap();
+    assert_eq!(*stored.lock().unwrap(), b"old\none\ntwo\n");
+    assert_eq!(fs.stat_inode(ino, None).await.unwrap().2, 100); // from the server again
+}
+
+/// `touch new`, `cp -p`: the server does not know the file until it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_finds_a_new_file_that_is_still_open() {
+    let (handler, _stored) = one_file(b"");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let missing = fs.resolve_child(drive, "new.md").await.unwrap_err();
+    assert_eq!(missing, libc::ENOENT);
+    let fh = fs.create_local("brain", "/new.md").await.unwrap();
+    fs.write_local(fh, 0, b"abc").await.unwrap();
+    let node = fs.resolve_child(drive, "new.md").await.unwrap();
+    assert_eq!((node.kind, node.size), (NodeKind::File, 3));
+    assert_eq!(fs.stat_inode(node.inode, None).await.unwrap().1, 3);
+}
+
+/// The same file open twice: a handle gets its own copy, a path gets the unsaved one, and the size
+/// that only one handle has is not kept by the kernel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_with_a_handle_shows_the_copy_of_that_handle() {
+    let (handler, stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+    let reader = fs.open_for_read("brain", "/x.md").await.unwrap();
+
+    // Changed elsewhere: the clean handle still reads its 4 bytes, a stat by path sees all 6.
+    *stored.lock().unwrap() = b"newer\n".to_vec();
+    let (_, size, mtime, _, ttl) = fs.stat_inode(ino, Some(reader)).await.unwrap();
+    assert_eq!((size, mtime, ttl), (4, 100, Duration::ZERO));
+    let (_, size, _, _, ttl) = fs.stat_inode(ino, None).await.unwrap();
+    assert_eq!((size, ttl), (6, Duration::from_secs(1)));
+
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(writer, b"one\n").await.unwrap();
+    let fs = &fs;
+    let size = |fh| async move { fs.stat_inode(ino, fh).await.unwrap().1 };
+    assert_eq!(size(Some(reader)).await, 4);
+    assert_eq!(size(Some(writer)).await, 10);
+    assert_eq!(size(None).await, 10);
+}
+
+/// The kernel's offset for an append can be the size of another version. The bytes still go to the
+/// end of the working copy, also after a truncate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_goes_to_the_end_of_the_working_copy() {
+    let (handler, _stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let fh = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(fh, b"one\n").await.unwrap();
+    fs.truncate_local(fh, 2).await.unwrap();
+    fs.append_local(fh, b"two\n").await.unwrap();
+    assert_eq!(fs.read_local(fh, 0, 64).await.unwrap(), b"oltwo\n");
 }

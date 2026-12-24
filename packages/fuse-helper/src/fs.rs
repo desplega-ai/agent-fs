@@ -234,6 +234,60 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         Ok(data.len() as u32)
     }
 
+    /// A write with `O_APPEND` goes to the end of the working copy. The kernel's
+    /// offset is the size that it knows, which can be another version's.
+    pub async fn append_local(&self, fh: u64, data: &[u8]) -> std::result::Result<u32, i32> {
+        let end = self.copy_len(fh).await.ok_or(libc::EBADF)?;
+        self.write_local(fh, end, data).await
+    }
+
+    async fn copy_len(&self, fh: u64) -> Option<u64> {
+        let files = self.open_files.lock().await;
+        let meta = std::fs::metadata(&files.get(&fh)?.tmp_path).ok()?;
+        Some(meta.len())
+    }
+
+    /// Size and mtime of a file with bytes that the server does not have yet.
+    /// The kernel takes its file size from our answers. With the server's size
+    /// it would cut a read, and put the next append on top of the unsaved bytes.
+    async fn unsaved(&self, drive: &str, path: &str) -> Option<AttrInfo> {
+        let files = self.open_files.lock().await;
+        let copy = files
+            .values()
+            .filter(|f| f.dirty && f.drive == drive && f.path == path)
+            .max_by_key(|f| f.fh)?;
+        let meta = std::fs::metadata(&copy.tmp_path).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(AttrInfo {
+            kind: NodeKind::File,
+            size: meta.len(),
+            mtime_unix: mtime.as_secs() as i64,
+            version: copy.base_version,
+            content_hash: None,
+        })
+    }
+
+    /// Attributes of a path below a drive root.
+    async fn attr(&self, drive: &str, path: &str) -> std::result::Result<AttrInfo, i32> {
+        if let Some(attr) = self.unsaved(drive, path).await {
+            return Ok(attr);
+        }
+        let req = Request::GetAttr {
+            drive: drive.to_string(),
+            path: path.to_string(),
+        };
+        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+            Response::Attr(a) => Ok(a),
+            Response::Error {
+                http_status, code, ..
+            } => {
+                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
+                Err(crate::errno::map(http_status, c))
+            }
+            _ => Err(libc::EIO),
+        }
+    }
+
     /// `truncate(fh, size)` — local ftruncate.
     pub async fn truncate_local(&self, fh: u64, size: u64) -> std::result::Result<(), i32> {
         let path = {
@@ -372,20 +426,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         // Below the root we live inside a drive — join the parent's path
         // and ask the daemon for the child's attrs.
         let child_path = join_path(&parent.path, name);
-        let req = Request::GetAttr {
-            drive: parent.drive.clone(),
-            path: child_path.clone(),
-        };
-        let attr = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => a,
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
-            }
-            _ => return Err(libc::EIO),
-        };
+        let attr = self.attr(&parent.drive, &child_path).await?;
 
         let node = FsNode {
             inode: 0,
@@ -494,43 +535,39 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         }
     }
 
-    /// Stat a node by inode. Falls back to IPC `GetAttr` on cache miss.
+    /// Stat a node by inode: its attributes, its mode, and how long the kernel
+    /// may keep them. Unsaved bytes count. With a handle, the size is that of
+    /// its own working copy.
     pub async fn stat_inode(
         &self,
         ino: u64,
-    ) -> std::result::Result<(NodeKind, u64, i64, u32), i32> {
+        fh: Option<u64>,
+    ) -> std::result::Result<(NodeKind, u64, i64, u32, Duration), i32> {
         let node = self.get_inode(ino).await.ok_or(libc::ENOENT)?;
 
         // Root + drive roots are virtual directories — no IPC needed.
         if ino == ROOT_INODE || node.path == "/" {
-            return Ok((NodeKind::Dir, 0, 0, 0o755));
+            return Ok((NodeKind::Dir, 0, 0, 0o755, TTL));
         }
         if matches!(node.kind, NodeKind::Symlink) {
             // Just the synthetic "current" symlink for now.
-            return Ok((NodeKind::Symlink, 0, 0, 0o777));
+            return Ok((NodeKind::Symlink, 0, 0, 0o777, TTL));
         }
         // Re-fetch attrs to keep size + mtime fresh.
-        let req = Request::GetAttr {
-            drive: node.drive.clone(),
-            path: node.path.clone(),
+        let a = self.attr(&node.drive, &node.path).await?;
+        let mode = match a.kind {
+            NodeKind::Dir => 0o755,
+            NodeKind::File => 0o644,
+            NodeKind::Symlink => 0o777,
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => {
-                let mode = match a.kind {
-                    NodeKind::Dir => 0o755,
-                    NodeKind::File => 0o644,
-                    NodeKind::Symlink => 0o777,
-                };
-                Ok((a.kind, a.size, a.mtime_unix, mode))
-            }
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                Err(crate::errno::map(http_status, c))
-            }
-            _ => Err(libc::EIO),
-        }
+        let size = match fh {
+            Some(fh) => self.copy_len(fh).await.unwrap_or(a.size),
+            None => a.size,
+        };
+        // The kernel keeps one size per file, not per handle. A size that only
+        // this handle has must not answer the next stat by path.
+        let ttl = if size == a.size { TTL } else { Duration::ZERO };
+        Ok((a.kind, size, a.mtime_unix, mode, ttl))
     }
 
     pub async fn unlink_path(&self, parent_ino: u64, name: &str) -> std::result::Result<(), i32> {
@@ -841,15 +878,15 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         &self,
         _req: &fuser::Request,
         ino: fuser::INodeNo,
-        _fh: Option<fuser::FileHandle>,
+        fh: Option<fuser::FileHandle>,
         reply: fuser::ReplyAttr,
     ) {
         let inner = self.inner.clone();
         let handle = inner.handle.clone();
-        match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, size, mtime, mode)) => {
+        match handle.block_on(inner.stat_inode(ino.0, fh.map(|fh| fh.0))) {
+            Ok((kind, size, mtime, mode, ttl)) => {
                 let attr = make_file_attr(ino.0, kind, size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -884,12 +921,12 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
             }
         }
         let handle = inner.handle.clone();
-        match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, cur_size, mtime, mode)) => {
+        match handle.block_on(inner.stat_inode(ino.0, fh.map(|fh| fh.0))) {
+            Ok((kind, cur_size, mtime, mode, ttl)) => {
                 let final_size = size.unwrap_or(cur_size);
                 let attr =
                     make_file_attr(ino.0, kind, final_size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1073,13 +1110,20 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         offset: u64,
         data: &[u8],
         _write_flags: fuser::WriteFlags,
-        _flags: fuser::OpenFlags,
+        flags: fuser::OpenFlags,
         _lock_owner: Option<fuser::LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
         let inner = self.inner.clone();
         let handle = inner.handle.clone();
-        match handle.block_on(inner.write_local(fh.0, offset, data)) {
+        let written = handle.block_on(async {
+            if flags.0 & libc::O_APPEND != 0 {
+                inner.append_local(fh.0, data).await
+            } else {
+                inner.write_local(fh.0, offset, data).await
+            }
+        });
+        match written {
             Ok(n) => reply.written(n),
             Err(e) => reply.error(map_errno(e)),
         }

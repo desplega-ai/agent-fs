@@ -5754,6 +5754,18 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 3c. A log writer keeps its file open. A stat of that file must not send the next append back to the old end.
+  await fuseTest("append to an open file, with a stat in between", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const dir = "/mnt/agent-fs/current";
+    runFuseCmd(`echo old > ${dir}/log.md; exec 3>>${dir}/log.md; for i in 1 2 3; do echo l$i >&3; sleep 1.2; ls -l ${dir} > /dev/null; done`);
+    assert(inFs(`download /log.md | tr '\\n' ' '`).trim(), "old l1 l2 l3");
+    assert(runFuseCmd(`exec 3>${dir}/new.md; echo one >&3; sleep 1.2; stat -c %s ${dir}/new.md`).trim(), "4");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
   await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
