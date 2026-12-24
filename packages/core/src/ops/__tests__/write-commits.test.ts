@@ -86,7 +86,9 @@ describe("commits per write", () => {
   });
 
   test("an overwrite with an embedding provider commits twice, and the job once more", async () => {
-    const { ctx, commits } = setup();
+    const { ctx, raw, commits } = setup();
+    // With the column indexed, writing the same status again is a commit of its own.
+    raw.exec("CREATE INDEX test_files_status ON files(embedding_status)");
     let hold = Promise.resolve();
     ctx.embeddingProvider = fakeProvider(() => hold);
     await write(ctx, { path: "/a.md", content: "one" });
