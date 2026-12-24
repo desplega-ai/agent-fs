@@ -2184,6 +2184,48 @@ describe("a read while the Mac has the size of an older version", () => {
     expect(conflictCopy(drive)).toBeUndefined();
   });
 
+  // A large file takes several READs, and the first reply tells the Mac the new size. The later ones
+  // belong to the same cut read.
+  for (const change of ["the longer text of an agent", "agent"]) {
+    test(`a save after a cut read of two READs does not replace "${change}"`, async () => {
+      const { drive, client } = setup({ "/a.md": "0123456789" }, 60_000, { listTtlMs: 60_000 });
+      const fh = (await client.lookup(await client.mnt(), "a.md")).fh!;
+      drive.agentWrite("/a.md", change);
+      await client.readAt(fh, 0, 4);
+      await client.readAt(fh, 4, 4);
+
+      await save(client, fh, "a cut or padded text");
+      expect(drive.text("/a.md")).toBe(change);
+      expect(conflictCopy(drive)).toBe("a cut or padded text");
+    });
+  }
+
+  // READs that run at the same time share one download, and they can arrive in any order.
+  test("a READ from the start counts when a later one asked the drive first", async () => {
+    const { drive, client } = setup({ "/a.md": "0123456789" }, 60_000, { listTtlMs: 0 });
+    const root = await client.mnt();
+    const fh = (await client.lookup(root, "a.md")).fh!;
+    await client.readAll(fh);
+    drive.agentWrite("/a.md", "9876543210");
+    await client.lookup(root, "a.md");
+
+    await Promise.all([client.readAt(fh, 4, 4), client.readAt(fh, 0, 4)]);
+    expect(drive.calls.filter((c) => c === "read /a.md")).toHaveLength(2);
+    await save(client, fh, "the text of the Mac");
+    expect(drive.text("/a.md")).toBe("the text of the Mac");
+    expect(conflictCopy(drive)).toBeUndefined();
+  });
+
+  test("a save after a READ of the middle of an unchanged file is a plain save", async () => {
+    const { drive, client } = setup({ "/a.md": "0123456789" }, 60_000, { listTtlMs: 60_000 });
+    const fh = (await client.lookup(await client.mnt(), "a.md")).fh!;
+    await client.readAt(fh, 4, 4);
+
+    await save(client, fh, "the text of the Mac");
+    expect(drive.text("/a.md")).toBe("the text of the Mac");
+    expect(conflictCopy(drive)).toBeUndefined();
+  });
+
   test("a file that did not fit into a folder reply keeps the size that the Mac has", async () => {
     const { drive, client } = setup({ "/a.md": "a", "/b.md": "0123456789" }, 60_000, { listTtlMs: 0 });
     const root = await client.mnt();

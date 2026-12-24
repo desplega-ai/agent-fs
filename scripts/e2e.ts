@@ -5782,7 +5782,8 @@ async function nfsServeOnlySuite() {
       const fh = await waitFor(async () => (await rpc!.lookup(root, "cut.md")).fh, "cut.md on the mount");
       runJson(`--drive ${nfsDriveId} write /cut.md --content "${agentText}"`);
       // The Mac knows 10 bytes since the LOOKUP, so an app gets the first 10 bytes of this reply.
-      const cut = (await rpc!.readAll(fh)).slice(0, 10);
+      // Two READs, as for a large file: the second one comes after the reply that told the new size.
+      const cut = ((await rpc!.readAt(fh, 0, 4)) + (await rpc!.readAt(fh, 4, 1024))).slice(0, 10);
       assert(cut, agentText.slice(0, 10));
 
       assert(await rpc!.rename(root, "cut.md", root, "moved-cut.md"), 5, "RENAME after a cut read must fail with NFS3ERR_IO");
