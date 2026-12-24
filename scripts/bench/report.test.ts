@@ -43,6 +43,7 @@ test("the report lists confirmed changes, and names what was too noisy to judge"
   expect(report(["slow daemon up"])).toContain("1 of 2 ops differ");
   expect(report(["slow daemon up"])).toContain("**+100%**");
   expect(report([])).toMatch(/Too noisy to judge: noisy \((over )?\+\d+%\)/);
+  expect(report(["noisy daemon up"])).not.toContain("Too noisy to judge");
   expect(report([])).toMatch(/Smaller differences can hide in the noise: up to \+\d+% for half/);
   expect(report([])).toContain("No difference beyond the noise in 2 ops.");
 });

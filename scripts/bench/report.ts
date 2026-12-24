@@ -87,7 +87,6 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed:
     const { daemon } = compareOp(base.ops[name], change.ops[name], level);
     return { name, ratio: daemon.high / daemon.ratio };
   });
-  const unclear = blind.filter(({ ratio }) => ratio > UNCLEAR);
   const ratios = blind.map(({ ratio }) => ratio);
   const rows = names.flatMap((name) => {
     const [a, b] = [base.ops[name], change.ops[name]];
@@ -101,6 +100,8 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed:
     }
     return [];
   });
+  const reported = new Set(rows.map(([name]) => name));
+  const unclear = blind.filter(({ name, ratio }) => ratio > UNCLEAR && !reported.has(name));
   return [
     `Base: ${describe(base)}`,
     `Change: ${describe(change)}`,
