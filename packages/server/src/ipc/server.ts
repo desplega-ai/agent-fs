@@ -31,7 +31,13 @@ const packr = new Packr({ useRecords: false });
 const unpackr = new Unpackr({ useRecords: false });
 
 interface ConnState {
-  buf: Buffer;
+  /** Received bytes that do not make a complete frame yet. */
+  chunks: Buffer[];
+  received: number;
+  /** Bytes to collect before the next frame is complete. */
+  needed: number;
+  /** Response frames that the socket has not taken yet, oldest first. */
+  out: Buffer[];
 }
 
 /**
@@ -58,18 +64,21 @@ export function startIpcServer(
     unix: socketPath,
     socket: {
       open(socket) {
-        socket.data = { buf: Buffer.alloc(0) };
+        socket.data = { chunks: [], received: 0, needed: 4, out: [] };
       },
       data(socket, chunk) {
-        socket.data.buf = Buffer.concat([socket.data.buf, chunk]);
-        drainFrames(socket, ctx).catch((err) => {
-          // Catastrophic decode error — log and close.
-          console.error("[agent-fs ipc] frame drain failed:", err);
-          socket.end();
-        });
+        const state = socket.data;
+        state.chunks.push(chunk);
+        state.received += chunk.length;
+        // Join once per frame: a join per chunk copies a large write again for each 64 KB of it.
+        if (state.received >= state.needed) drainFrames(socket, ctx);
+      },
+      drain(socket) {
+        flushOut(socket);
       },
       close(socket) {
-        socket.data.buf = Buffer.alloc(0);
+        socket.data.chunks = [];
+        socket.data.out = [];
       },
       error(_socket, err) {
         console.error("[agent-fs ipc] socket error:", err);
@@ -97,19 +106,19 @@ export function startIpcServer(
   };
 }
 
-async function drainFrames(socket: Socket<ConnState>, ctx: IpcContext): Promise<void> {
-  while (true) {
-    const state = socket.data;
-    if (state.buf.length < 4) return;
-    const len = state.buf.readUInt32BE(0);
+function drainFrames(socket: Socket<ConnState>, ctx: IpcContext): void {
+  const state = socket.data;
+  let buf = Buffer.concat(state.chunks);
+  while (buf.length >= 4) {
+    const len = buf.readUInt32BE(0);
     if (len === 0 || len > MAX_FRAME_BYTES) {
       console.error(`[agent-fs ipc] implausible frame length ${len}; closing`);
       socket.end();
       return;
     }
-    if (state.buf.length < 4 + len) return;
-    const body = state.buf.subarray(4, 4 + len);
-    state.buf = state.buf.subarray(4 + len);
+    if (buf.length < 4 + len) break;
+    const body = buf.subarray(4, 4 + len);
+    buf = buf.subarray(4 + len);
 
     let env: Envelope;
     try {
@@ -123,6 +132,22 @@ async function drainFrames(socket: Socket<ConnState>, ctx: IpcContext): Promise<
     // Run the handler concurrently — don't block the drain loop on slow ops.
     // Errors are caught inside dispatchIpc and wrapped as Response::Error.
     void handleEnvelope(socket, ctx, env);
+  }
+  state.chunks = [buf];
+  state.received = buf.length;
+  state.needed = buf.length < 4 ? 4 : 4 + buf.readUInt32BE(0);
+}
+
+/** Bun does not buffer: `write` takes what fits in the socket, and `drain` fires when there is room again. */
+function flushOut(socket: Socket<ConnState>): void {
+  const { out } = socket.data;
+  while (out.length > 0) {
+    const written = socket.write(out[0]);
+    if (written < out[0].length) {
+      if (written > 0) out[0] = out[0].subarray(written);
+      return;
+    }
+    out.shift();
   }
 }
 
@@ -149,7 +174,7 @@ async function handleEnvelope(
   const buf = packr.pack(respEnv);
   const lenBuf = Buffer.alloc(4);
   lenBuf.writeUInt32BE(buf.length, 0);
-  // Concatenate then write once — multiple writes can interleave with other
-  // pending responses on the same socket if a handler ran concurrently.
-  socket.write(Buffer.concat([lenBuf, buf as unknown as Buffer]));
+  // The queue keeps frames whole and in order when handlers finish concurrently.
+  socket.data.out.push(lenBuf, buf as unknown as Buffer);
+  flushOut(socket);
 }
