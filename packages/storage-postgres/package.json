@@ -1,6 +1,6 @@
 {
   "name": "@desplega.ai/agent-fs-storage-postgres",
-  "version": "0.18.58",
+  "version": "0.18.59",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
