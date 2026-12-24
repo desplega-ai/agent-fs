@@ -91,9 +91,9 @@ const NESTED_PATTERN = /[(^]/;
  * costs far less than a lookup by rowid, which runs the whole MATCH again.
  * `snippet` is NULL when step 2 must build it.
  */
-function ftsTopRowsSql(pattern: string, pathPrefix?: string): string {
+function ftsTopRowsSql(pattern: string, pathPrefix?: string, rankOnly = false): string {
   const pathFilter = pathPrefix ? " AND instr(d.path, ?) = 1" : "";
-  const snippet = NESTED_PATTERN.test(pattern)
+  const snippet = rankOnly || NESTED_PATTERN.test(pattern)
     ? "NULL"
     : `CASE WHEN octet_length(d.content) <= ${FTS_SNIPPET_MAX_BYTES} THEN ${FTS5_SNIPPET_SQL("files_fts")} END`;
   return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes, ${snippet} AS snippet
@@ -125,11 +125,12 @@ interface FtsCandidateRow {
 export function ftsCandidateQuery(
   pattern: string,
   driveId: string,
-  pathPrefix?: string
+  pathPrefix?: string,
+  rankOnly?: boolean
 ): { sql: string; binds: unknown[] } {
-  if (!pathPrefix) return { sql: ftsTopRowsSql(pattern), binds: [pattern, driveId] };
+  if (!pathPrefix) return { sql: ftsTopRowsSql(pattern, undefined, rankOnly), binds: [pattern, driveId] };
   return {
-    sql: ftsTopRowsSql(pattern, pathPrefix),
+    sql: ftsTopRowsSql(pattern, pathPrefix, rankOnly),
     binds: [pattern, driveId, pathPrefix],
   };
 }

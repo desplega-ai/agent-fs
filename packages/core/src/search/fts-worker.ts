@@ -342,7 +342,7 @@ export function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): P
  * the rows arrive complete: only that path can merge the legacy table.
  */
 export function runFtsRanking(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<RankedFtsMatch[]> {
-  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
+  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix, true);
   return onWorker<RankedFtsMatch[]>(db, () => ftsQuery(db, params), { sql, binds, rankOnly: true, ...params }, signal);
 }
 
