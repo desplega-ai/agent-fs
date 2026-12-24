@@ -33,7 +33,7 @@ describe("CLI start-up graph", () => {
     if (!existsSync(builtCli)) throw new Error("dist/cli.js not found. Run `bun run build` first.");
     const { packages, bytes } = staticImports(builtCli);
     expect(packages).toEqual(["commander"]);
-    // 250 KB today. The core chunk alone is 610 KB, so a jump past this is a leak.
-    expect(bytes).toBeLessThan(400_000);
+    // 110 KB today. mount, onboard and docs load on demand: together 120 KB.
+    expect(bytes).toBeLessThan(180_000);
   });
 });

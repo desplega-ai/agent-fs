@@ -206,9 +206,11 @@ export function registerOpCommands(
   program: Command,
   client: ApiClient,
   getOrgId: () => string | Promise<string>,
-  getDriveId?: (orgId?: string) => string | Promise<string>
+  getDriveId?: (orgId?: string) => string | Promise<string>,
+  only?: string
 ) {
   for (const def of OP_COMMANDS) {
+    if (only && only !== def.name) continue;
     const cmd = new Command(def.name).description(OP_DESCRIPTIONS[def.name] ?? def.name);
 
     for (const arg of def.args) {
