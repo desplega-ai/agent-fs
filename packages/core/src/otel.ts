@@ -1,5 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 // OpenTelemetry facade. It has no OpenTelemetry import, so any module can use it:
 // the SDK lives in ./otel-impl and loads only when OTEL_EXPORTER_OTLP_ENDPOINT is
 // set. Without it every function here is one variable check. docs/observability.md
@@ -61,17 +59,6 @@ export async function withSpan<T>(
 /** Add attributes to the span that is active now, if there is one. */
 export function setActiveSpanAttributes(attributes: Attributes): void {
   impl?.setActiveSpanAttributes(attributes);
-}
-
-// Taken at module load, where no request or span is active.
-const runContextFree = AsyncLocalStorage.snapshot();
-
-/**
- * Run `fn` outside the caller's async context. Wrap the call that arms background
- * work from a request, so its spans open their own trace instead of joining that request's.
- */
-export function runDetached<T>(fn: () => T): T {
-  return runContextFree(fn);
 }
 
 const TRACEPARENT = /^(?!ff)[0-9a-f]{2}-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$/;

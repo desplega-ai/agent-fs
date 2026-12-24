@@ -218,7 +218,6 @@ export {
   fetchWithTrace,
   initOtel,
   isOtelEnabled,
-  runDetached,
   setActiveSpanAttributes,
   shutdownOtel,
   withSpan,

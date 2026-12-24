@@ -1,7 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
-import { fetchWithTrace, runDetached, withSpan } from "../otel.js";
+import { fetchWithTrace, withSpan } from "../otel.js";
 import { scrubSecrets } from "../secret-scrubber.js";
 
 const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
@@ -89,14 +88,6 @@ test("without telemetry withSpan just runs the work", async () => {
     return 42;
   })).toBe(42);
   await expect(withSpan("x", async () => { throw new Error("kept"); })).rejects.toThrow("kept");
-});
-
-test("runDetached leaves the caller's async context", () => {
-  const als = new AsyncLocalStorage<string>();
-  als.run("request", () => {
-    expect(als.getStore()).toBe("request");
-    expect(runDetached(() => als.getStore())).toBeUndefined();
-  });
 });
 
 test("scrubSecrets removes token shapes and leaves ordinary text", () => {
