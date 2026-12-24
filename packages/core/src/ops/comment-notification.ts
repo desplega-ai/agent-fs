@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import { ValidationError } from "../errors.js";
 import type {
@@ -37,48 +37,9 @@ export async function commentNotificationList(
   ctx: OpContext,
   params: CommentNotificationListParams
 ): Promise<CommentNotificationListResult> {
-  const types = (params.kinds ?? ["comment"]).map(
+  const types = [...new Set(params.kinds ?? ["comment" as const])].map(
     (kind) => NOTIFICATION_TYPES[kind]
   );
-  const conditions = [
-    ...notificationScope(ctx, types),
-    ne(schema.events.status, "deleted"),
-  ];
-
-  if (params.unreadOnly) {
-    conditions.push(eq(schema.events.status, "created"));
-  }
-
-  const rows = ctx.db
-    .select({
-      id: schema.events.id,
-      type: schema.events.type,
-      commentId: schema.comments.id,
-      parentId: schema.comments.parentId,
-      path: schema.comments.path,
-      body: schema.comments.body,
-      actor: schema.events.actor,
-      createdAt: schema.events.createdAt,
-      status: schema.events.status,
-    })
-    .from(schema.events)
-    .innerJoin(
-      schema.comments,
-      and(
-        eq(schema.events.resourceId, schema.comments.id),
-        eq(schema.events.resourceType, "comment")
-      )
-    )
-    .where(and(...conditions))
-    // Keep every unread item reachable even when the inbox contains more than
-    // one page of already-read history. Within each state, show newest first.
-    .orderBy(
-      sql`CASE WHEN ${schema.events.status} = 'created' THEN 0 ELSE 1 END`,
-      desc(schema.events.createdAt)
-    )
-    .limit(params.limit ?? DEFAULT_LIMIT)
-    .offset(params.offset ?? 0)
-    .all();
 
   const unread = ctx.db
     .select({ value: count() })
@@ -97,6 +58,48 @@ export async function commentNotificationList(
       )
     )
     .get();
+  const unreadCount = Number(unread?.value ?? 0);
+
+  // Newest first within one status. The inbox index is already in that order
+  // for one type and status, so a page reads only its own rows; one query over
+  // both statuses sorted the user's whole inbox on every poll.
+  const page = (status: "created" | "ack", limit: number, offset: number) =>
+    limit <= 0 ? [] : types
+      .flatMap((type) => ctx.db
+        .select({
+          id: schema.events.id,
+          type: schema.events.type,
+          commentId: schema.comments.id,
+          parentId: schema.comments.parentId,
+          path: schema.comments.path,
+          body: schema.comments.body,
+          actor: schema.events.actor,
+          createdAt: schema.events.createdAt,
+          status: schema.events.status,
+        })
+        .from(schema.events)
+        .innerJoin(
+          schema.comments,
+          and(
+            eq(schema.events.resourceId, schema.comments.id),
+            eq(schema.events.resourceType, "comment")
+          )
+        )
+        .where(and(...notificationScope(ctx, [type]), eq(schema.events.status, status)))
+        .orderBy(desc(schema.events.createdAt))
+        .limit(offset + limit)
+        .all())
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(offset, offset + limit);
+
+  // Keep every unread item reachable even when the inbox contains more than
+  // one page of already-read history: all unread first, then the read ones.
+  const limit = params.limit ?? DEFAULT_LIMIT;
+  const offset = params.offset ?? 0;
+  const rows = page("created", limit, offset);
+  if (!params.unreadOnly) {
+    rows.push(...page("ack", limit - rows.length, Math.max(0, offset - unreadCount)));
+  }
 
   const notifications: CommentNotificationEntry[] = rows.map((row) => ({
     id: row.id,
@@ -127,7 +130,7 @@ export async function commentNotificationList(
 
   return {
     notifications,
-    unreadCount: Number(unread?.value ?? 0),
+    unreadCount,
   };
 }
 
