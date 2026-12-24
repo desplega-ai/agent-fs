@@ -345,4 +345,18 @@ describe("keyword snippets of hybrid search", () => {
     stopFtsSearchWorker(raw(db));
     expect(await queued).toEqual(expected);
   });
+
+  test("answers a snippet request before the rankings that already wait", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId);
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const order: string[] = [];
+    const rankings = Array.from({ length: 50 }, () =>
+      runFtsRanking(db, { pattern: "fox", driveId }).then(() => order.push("ranking")));
+    await runFtsSnippets(db, { pattern: "fox", driveId, paths: ["/a.md"] }).then(() => order.push("snippets"));
+    await Promise.all(rankings);
+    stopFtsSearchWorker(raw(db));
+    expect(order).toHaveLength(51);
+    expect(order.indexOf("snippets")).toBeLessThan(25);
+  });
 });

@@ -209,13 +209,22 @@ self.onmessage = (event) => {
     }
     return;
   }
+  if (queue.push(msg) === 1) setImmediate(answerNext);
+};
+
+// Snippets go before rankings: a ranked search must not wait until every later
+// search is ranked too. One request per turn, so that new messages get in.
+const queue = [];
+function answerNext() {
+  const [msg] = queue.splice(Math.max(0, queue.findIndex((m) => m.paths)), 1);
+  if (queue.length) setImmediate(answerNext);
   try {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return;
     postMessage({ id: msg.id, rows: runQuery(msg) });
   } catch (err) {
     postMessage({ id: msg.id, error: String((err && err.message) || err) });
   }
-};
+}
 `;
 
 export type { FtsMatch } from "./fts.js";
