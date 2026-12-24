@@ -72,7 +72,7 @@ test("retries a connection error before a write receives a response", async () =
   let calls = 0;
   globalThis.fetch = (() => {
     calls++;
-    return Promise.reject(new TypeError("connection refused"));
+    return Promise.reject(Object.assign(new TypeError("connection refused"), { code: "ECONNREFUSED" }));
   }) as unknown as typeof fetch;
 
   await expect(createClient().post("/orgs", { name: "test" })).rejects.toThrow(
