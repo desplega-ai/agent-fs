@@ -11,6 +11,12 @@ export interface OtelSpan {
   setAttributes(attributes: Attributes): void;
   /** Mark the span failed. The error's message is never exported: it can quote a file or a path. */
   recordError(error: unknown): void;
+  /**
+   * Keep this span, and the spans around it, open until `done` settles: the work outlives
+   * `fn`, as a streamed body does. A rejection marks them failed. Metrics still record the
+   * time until `fn` settled, so a slow reader does not look like a slow server.
+   */
+  holdOpen(done: Promise<unknown>): void;
 }
 
 /** Histograms a span can record its duration in. Units: seconds for `http.*`, milliseconds for the rest. */
@@ -35,7 +41,7 @@ export interface SpanOptions {
   childOnly?: boolean;
 }
 
-const NOOP_SPAN: OtelSpan = { setAttributes() {}, recordError() {} };
+const NOOP_SPAN: OtelSpan = { setAttributes() {}, recordError() {}, holdOpen() {} };
 
 let impl: typeof import("./otel-impl.js") | undefined;
 
@@ -118,13 +124,14 @@ export function setActiveSpanAttributes(attributes: Attributes): void {
 /**
  * `target` with each method in `describe` running in a CLIENT span named
  * `<prefix> <method>`. Returns `target` itself when telemetry is off. Calls
- * `target` makes on itself are not traced twice.
+ * `target` makes on itself are not traced twice. A `describe` function gets the
+ * span too, for a result that is not complete yet.
  */
 export function traceMethods<T extends object>(
   target: T,
   prefix: string,
   metric: DurationMetric,
-  describe: Partial<Record<keyof T & string, (args: any[], result: any) => Attributes>>,
+  describe: Partial<Record<keyof T & string, (args: any[], result: any, span: OtelSpan) => Attributes>>,
   attributes: Attributes,
 ): T {
   if (!impl) return target;
@@ -140,7 +147,7 @@ export function traceMethods<T extends object>(
           `${prefix} ${String(key)}`,
           async (span) => {
             const result = await member.apply(target, args);
-            span.setAttributes(info(args, result));
+            span.setAttributes(info(args, result, span));
             return result;
           },
           { kind: "client", metric, childOnly: true, attributes: { ...attributes, "agentfs.operation": String(key) } },

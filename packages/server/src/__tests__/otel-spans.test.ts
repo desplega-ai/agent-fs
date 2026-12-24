@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDatabase, createStorageAdapter, initOtel, observeGauge, shutdownOtel, startFtsSearchWorker, traceEmbeddingProvider, withSpan } from "@/core";
+import { createDatabase, createStorageAdapter, getS3Key, initOtel, observeGauge, shutdownOtel, startFtsSearchWorker, traceEmbeddingProvider, withSpan } from "@/core";
 import type { EmbeddingProvider } from "@/core";
+import { flushOtel } from "@/core/otel.js";
 import { stopFtsSearchWorker } from "@/core/search/fts-worker.js";
 import { processDueWebhooks } from "@/core/webhooks/worker.js";
 import { createApp } from "../app.js";
@@ -15,6 +16,9 @@ import { CLIENT, ERROR, SERVER, startOtlpCollector, type Span } from "./otlp-col
 // the mount socket. Set up like otel.test.ts: act once, then read the export.
 
 const CONTENT = "the quick brown fox signed the merger";
+const LARGE = new Uint8Array(32 * 1024 * 1024).fill(97);
+/** How long the slow client waits between the headers and the body. */
+const PAUSE_MS = 300;
 const RECEIVER = "https://hooks.example.com/receiver-secret-path";
 const ENV = {
   OTEL_TRACE_DB_STATEMENTS: "true",
@@ -99,6 +103,36 @@ beforeAll(async () => {
   await dispatchIpc(ipc, { op: "made-up op" });
   await dispatchIpc(ipc, { op: "ping" });
 
+  // Large downloads: read to the end after a pause, HEAD, a failure halfway, and a client that leaves.
+  const { defaultDriveId } = (await (await app.request("/auth/me", { headers: { Authorization: `Bearer ${apiKey}` } })).json()) as any;
+  await post(ops, 6, { op: "write", path: "/large.bin", content: "x" });
+  const largeKey = getS3Key(user.orgId, defaultDriveId, "/large.bin");
+  await s3.putObject(largeKey, LARGE);
+  const large = `/orgs/${user.orgId}/drives/${defaultDriveId}/files/large.bin/raw`;
+  const as = (n: number) => ({ Authorization: `Bearer ${apiKey}`, traceparent: `00-${trace(n)}-00f067aa0ba902b7-01` });
+
+  const slow = await app.request(large, { headers: as(7) });
+  await Bun.sleep(PAUSE_MS);
+  expect((await slow.bytes()).length).toBe(LARGE.length);
+
+  expect((await app.request(large, { method: "HEAD", headers: as(8) })).headers.get("content-length")).toBe(String(LARGE.length));
+
+  using server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+  const client = new AbortController();
+  const left = await fetch(new URL(large, server.url), { headers: as(9), signal: client.signal });
+  await left.body!.getReader().read();
+  client.abort();
+  // The server hears of it a moment later. Without the end of that span, this waits until the timeout.
+  while (!spans.some((s) => s.traceId === trace(9) && s.kind === SERVER)) {
+    await Bun.sleep(10);
+    await flushOtel();
+  }
+
+  const cut = (await app.request(large, { headers: as(10) })).body!.getReader();
+  await cut.read();
+  truncateSync(join(home, "files", largeKey), 0);
+  await expect((async () => { while (!(await cut.read()).done); })()).rejects.toThrow("truncated");
+
   await withSpan("sql failure", async () => {
     expect(() => sqlite.run("INSERT INTO meta SELECT value, ? FROM no_such_table", ["bound-secret"])).toThrow();
   });
@@ -147,6 +181,45 @@ describe("storage", () => {
     const [head] = childrenOf(find("missing object"));
     expect(head!.attributes["error.type"]).toBeString();
     expect(head!.status.code ?? 0).toBe(0);
+  });
+});
+
+describe("a streamed download", () => {
+  const GET = "GET /orgs/{orgId}/drives/{driveId}/files/*";
+  const ms = (s: Span) => Number(BigInt(s.endTimeUnixNano) - BigInt(s.startTimeUnixNano)) / 1e6;
+  const both = (n: number, method = GET) => [find(method, trace(n)), find("storage getObjectStream", trace(n))] as const;
+
+  test("lasts until its last byte, and the metrics only until the answer", () => {
+    const [request, storage] = both(7);
+    expect(storage.parentSpanId).toBe(request.spanId);
+    expect(ms(request)).toBeGreaterThanOrEqual(PAUSE_MS);
+    expect(ms(storage)).toBeGreaterThanOrEqual(PAUSE_MS);
+    expect(storage.attributes).toMatchObject({ "agentfs.storage.provider": "local", "agentfs.storage.bytes": LARGE.length });
+    expect(storage.attributes).not.toHaveProperty("agentfs.storage.cancelled");
+
+    const answered = collector.points("agentfs.storage.call.duration")
+      .find((p) => p.attributes["agentfs.operation"] === "getObjectStream" && !p.attributes["error.type"]);
+    expect(answered!.count).toBe(3);
+    expect(answered!.sum).toBeLessThan(PAUSE_MS);
+  });
+
+  test("ends when the client leaves, with the bytes read until then", () => {
+    const [request, storage] = both(9);
+    expect(storage.attributes["agentfs.storage.cancelled"]).toBe(true);
+    expect(storage.attributes["agentfs.storage.bytes"]).toBeLessThan(LARGE.length);
+    for (const span of [request, storage]) expect(span.status.code ?? 0).toBe(0);
+  });
+
+  test("ends for a HEAD, which reads nothing", () => {
+    const [, storage] = both(8, GET.replace("GET", "HEAD"));
+    expect(storage.attributes).toMatchObject({ "agentfs.storage.bytes": 0, "agentfs.storage.cancelled": true });
+  });
+
+  test("a failure after the headers marks both spans failed, without its message", () => {
+    for (const span of both(10)) {
+      expect(span).toMatchObject({ status: { code: ERROR }, attributes: { "error.type": "Error" } });
+    }
+    expect(collector.payload()).not.toContain("truncated");
   });
 });
 
@@ -231,10 +304,10 @@ test("metrics carry durations with bounded labels", () => {
     "nodejs.eventloop.delay.p99",
   ]));
   const write = collector.points("agentfs.op.duration").find((p) => p.attributes["agentfs.op"] === "write");
-  expect(write).toMatchObject({ count: 1, attributes: { "agentfs.op": "write" } });
+  expect(write).toMatchObject({ count: 2, attributes: { "agentfs.op": "write" } });
   const request = collector.points("http.server.request.duration").find((p) => p.attributes["http.route"] === "/orgs/{orgId}/ops");
-  // Seconds, as the convention asks; five requests in well under a minute each.
-  expect(request!.count).toBe(5);
+  // Seconds, as the convention asks; six requests in well under a minute each.
+  expect(request!.count).toBe(6);
   expect(request!.sum).toBeLessThan(60);
   expect(collector.points("agentfs.embedding.queue.depth")).toMatchObject([{ asDouble: 3 }]);
 

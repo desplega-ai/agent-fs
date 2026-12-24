@@ -12,6 +12,8 @@ import { VERSION } from "./version.js";
 
 let api: typeof import("@opentelemetry/api");
 let tracer: Tracer;
+/** Where a context keeps the `OtelSpan` of the span it is in. */
+let handleKey: symbol;
 let meter: Meter;
 let sdk: NodeSDK | undefined;
 let stopEventLoopDelay: (() => void) | undefined;
@@ -135,6 +137,7 @@ export async function boot(role: "api" | "cli"): Promise<void> {
   });
   sdk.start();
   tracer = api.trace.getTracer("agent-fs", VERSION);
+  handleKey = api.createContextKey("agentfs.span");
   meter = api.metrics.getMeter("agent-fs", VERSION);
   warnedOfFailure = false;
   histograms = new Map();
@@ -164,10 +167,15 @@ export function activeTraceHeaders(): Record<string, string> {
 
 const MAX_ATTRIBUTE_CHARS = 1024;
 
+/** A copy: a JavaScriptCore slice keeps the whole text in memory, for as long as the span waits for its export. */
+function cut(text: string): string {
+  return text.length > MAX_ATTRIBUTE_CHARS ? Buffer.from(text.slice(0, MAX_ATTRIBUTE_CHARS)).toString() : text;
+}
+
 function cleanAttributes(attributes: Attributes = {}): Record<string, string | number | boolean> {
   const cleaned: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (value !== undefined) cleaned[key] = typeof value === "string" ? scrubSecrets(value).slice(0, MAX_ATTRIBUTE_CHARS) : value;
+    if (value !== undefined) cleaned[key] = typeof value === "string" ? cut(scrubSecrets(value)) : value;
   }
   return cleaned;
 }
@@ -230,23 +238,35 @@ export async function withSpan<T>(
     labels["error.type"] = errorType(error);
     if (span) recordError(span, error);
   };
+  const outer = context.getValue(handleKey) as OtelSpan | undefined;
+  const holds: Promise<unknown>[] = [];
   const handle: OtelSpan = {
     setAttributes(more) {
       Object.assign(labels, more);
       span?.setAttributes(cleanAttributes(more));
     },
     recordError: fail,
+    holdOpen(done) {
+      holds.push(done);
+      outer?.holdOpen(done);
+    },
   };
   try {
-    return await (span ? api.context.with(api.trace.setSpan(context, span), () => fn(handle)) : fn(handle));
+    return await (span
+      ? api.context.with(api.trace.setSpan(context, span).setValue(handleKey, handle), () => fn(handle))
+      : fn(handle));
   } catch (error) {
     fail(error);
     throw error;
   } finally {
-    const end = performance.now();
-    // Explicit, because the SDK falls back to whole milliseconds when a start time was given.
-    span?.end(end);
-    if (metric) recordDuration(metric, end - startTime, labels);
+    const settled = performance.now();
+    const finish = (end: number) => {
+      // Explicit, because the SDK falls back to whole milliseconds when a start time was given.
+      span?.end(end);
+      if (metric) recordDuration(metric, settled - startTime, labels);
+    };
+    if (holds.length === 0) finish(settled);
+    else void Promise.all(holds).catch(fail).then(() => finish(performance.now()));
   }
 }
 

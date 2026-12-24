@@ -33,7 +33,20 @@ The endpoint alone changes nothing in the CLI. Set `AGENT_FS_OTEL_CLI=1` too, an
 | `OTEL_METRICS_EXPORTER` | `otlp` | `none` turns the metrics off, for a backend that takes only traces. |
 | `OTEL_TRACE_DB_STATEMENTS` | _(unset: off)_ | `true` adds one span per SQL statement. A request can run hundreds, so turn it on to look into one problem. |
 
-These standard variables work too: `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED=true`, and `OTEL_LOG_LEVEL` (`error` logs every failed export). `OTEL_TRACES_EXPORTER` and `OTEL_EXPORTER_OTLP_PROTOCOL` have no effect: agent-fs always sends JSON over HTTP.
+These standard variables work too: `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED=true`, and `OTEL_LOG_LEVEL` (`error` logs every failed export).
+
+Other standard variables do not work. With `OTEL_TRACES_EXPORTER=none` the server still exports traces: remove the endpoint or set `OTEL_SDK_DISABLED=true` to stop it. `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect either: agent-fs always sends JSON over HTTP.
+
+### What it costs
+
+Without the endpoint, tracing costs nothing measurable. With it, a busy server answers about a third fewer requests per second. Measured with `stat` of a small file over HTTP, local storage, a server with 3 CPUs and a healthy collector:
+
+| | Off | On |
+|---|---|---|
+| One client, median | 1.22 ms | 1.45 ms |
+| 20 clients, requests per second | 4,105 | 2,758 (-33%) |
+
+A sampler such as `OTEL_TRACES_SAMPLER=parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.1` exports fewer traces. The table is without one.
 
 ## Traces across services
 
@@ -63,9 +76,9 @@ Public routes (`/share`, `/site`, `/invites`, `/orgs/{orgId}/public`, `/auth/reg
 
 | Span | Notes |
 |---|---|
-| `{METHOD} {route}` | One per request, named by route template. It covers the time until the response starts, not the streaming of a body. Status 500 and above marks it failed. |
+| `{METHOD} {route}` | One per request, named by route template. It covers the time until the response starts. A file over 1 MiB is streamed from storage, and then the span lasts until the last byte is sent or the client leaves. Status 500 and above marks it failed, and so does a stream that breaks off. |
 | `op {name}` | One per operation, for example `op write`. An upload to `/raw` is `op write-raw`. |
-| `storage {call}` | One per call to S3 or the local storage, for example `storage getObject`, with the provider and the size. |
+| `storage {call}` | One per call to S3 or the local storage, for example `storage getObject`, with the provider and the size. `storage getObjectStream` lasts as long as the download. `agentfs.storage.bytes` is what was read, and `agentfs.storage.cancelled` is `true` when the client left before the end. |
 | `search fts`, `search vector` | One per index query. `agentfs.search.queue_ms` is the wait for the search worker, `agentfs.search.scan_ms` the scan itself. |
 | `embedding {call}` | One per call to the embedding provider, with the number of inputs. |
 | `embedding index`, `webhook deliver` | Background work. Each one starts its own trace. |
@@ -90,7 +103,7 @@ Only the server exports metrics.
 | `agentfs.embedding.queue.depth` | jobs | |
 | `nodejs.eventloop.delay.{min,max,mean,p50,p90,p99}` | s | |
 
-The duration metrics are histograms, and a failed call also has `error.type`. A blocked event loop shows up in `nodejs.eventloop.delay`, not in the spans: a request that waits for the loop has not started its span yet. SQL that runs inside the search workers is part of `agentfs.search.duration`, not of the statement metric.
+The duration metrics are histograms, and a failed call also has `error.type`. For a streamed download they count the time until the first bytes can go out, not the download itself, so a slow client does not look like a slow server. A blocked event loop shows up in `nodejs.eventloop.delay`, not in the spans: a request that waits for the loop has not started its span yet. SQL that runs inside the search workers is part of `agentfs.search.duration`, not of the statement metric.
 
 ## What is never exported
 

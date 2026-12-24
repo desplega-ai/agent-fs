@@ -3,7 +3,7 @@ import { isLocalStorageConfig } from "../config.js";
 import { AgentS3Client } from "../s3/client.js";
 import { LocalStorageAdapter } from "./local-adapter.js";
 import type { MultipartUploadAdapter, StorageAdapter, StorageCapabilities } from "./adapter.js";
-import { traceMethods } from "../otel.js";
+import { traceMethods, type OtelSpan } from "../otel.js";
 
 /**
  * TEST-ONLY capability overlay. When `AGENT_FS_CAPABILITY_OVERRIDE` is set to a
@@ -33,6 +33,43 @@ function applyCapabilityOverride(adapter: StorageAdapter): void {
   }
 }
 
+/** `source` for a body a client reads at its own pace: the span ends with its last byte, its failure or its cancel. */
+function traceBody(source: ReadableStream<Uint8Array>, span: OtelSpan): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  span.holdOpen(promise);
+  // Telemetry can stop while a download runs, and then nobody waits for the promise.
+  promise.catch(() => {});
+  let bytes = 0;
+  let cancelled = false;
+  const describe = () => span.setAttributes({ "agentfs.storage.bytes": bytes, "agentfs.storage.cancelled": cancelled || undefined });
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (cancelled) return;
+        if (!done) {
+          bytes += value.length;
+          return controller.enqueue(value);
+        }
+        describe();
+        resolve();
+        controller.close();
+      } catch (error) {
+        describe();
+        reject(error);
+        throw error;
+      }
+    },
+    cancel(reason) {
+      cancelled = true;
+      describe();
+      resolve();
+      return reader.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
+}
+
 /**
  * Select the process-wide storage backend from the tagged-union storage config.
  *
@@ -58,6 +95,11 @@ export function createStorageAdapter(cfg: AgentFSConfig["s3"]): StorageAdapter {
   return traceMethods(adapter as StorageAdapter & MultipartUploadAdapter, "storage", "agentfs.storage.call.duration", {
     putObject: ([, body]) => ({ "agentfs.storage.bytes": Buffer.byteLength(body) }),
     getObject: (_, result) => ({ "agentfs.storage.bytes": result.body.length }),
+    getObjectStream: (_, result, span) => {
+      if (result.body instanceof Uint8Array) return { "agentfs.storage.bytes": result.body.length };
+      result.body = traceBody(result.body, span);
+      return {};
+    },
     listObjects: (_, result) => ({ "agentfs.storage.objects": result.objects.length }),
     headObject: none,
     deleteObject: none,
