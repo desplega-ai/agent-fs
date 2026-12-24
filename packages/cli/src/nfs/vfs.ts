@@ -22,6 +22,8 @@ export const NFS3ERR_NOTEMPTY = 66;
 export const NFS3ERR_STALE = 70;
 export const NFS3ERR_BADHANDLE = 10001;
 export const NFS3ERR_NOTSUPP = 10004;
+/** "Try later": the macOS client waits and sends the call again. */
+export const NFS3ERR_JUKEBOX = 10008;
 
 export class FsError extends Error {
   constructor(public status: number, message = `NFS status ${status}`) {
