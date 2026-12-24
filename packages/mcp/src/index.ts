@@ -2,6 +2,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { JSONRPCMessage, JSONRPCRequest, RequestId } from "@modelcontextprotocol/sdk/types.js";
 // Not from "@/core": loading all of it doubles the time an MCP host waits for this proxy.
 import { getStoredConfig } from "@/core/config.js";
+import { fetchWithTrace } from "@/core/otel.js";
 
 // Bun also loads a .env from the directory the MCP host spawns us in, so env
 // overrides may not come from the user. The stored key only goes to the server
@@ -32,7 +33,7 @@ if (!apiKey) {
  * are: a second MCP handshake here would only cost round trips.
  */
 async function forward(request: JSONRPCRequest, signal?: AbortSignal): Promise<JSONRPCMessage> {
-  const res = await fetch(`${apiUrl}/mcp`, {
+  const res = await fetchWithTrace(`${apiUrl}/mcp`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,

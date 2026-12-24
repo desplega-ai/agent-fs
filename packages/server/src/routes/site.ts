@@ -1,8 +1,8 @@
 import { Hono } from "hono";
-import { findShareByToken, getShareState, isWellFormedShareToken, siteObjectKey } from "@/core";
+import { findShareByToken, getS3Key, getShareState, isWellFormedShareToken, siteObjectKey } from "@/core";
 import type { ByteRange, DB, StorageAdapter, ShareRecord } from "@/core";
 import { detectMimeType, withUtf8Charset } from "@/core/ops/mime.js";
-import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
+import { contentRange, rangeToServe, readRange, readSmallFile, unsatisfiableHeaders } from "../http-range.js";
 import { ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { escapeHtml, HTML_SANDBOX } from "../share/render.js";
 import { injectHtmlCommentOverlay, isHtmlCommentsRequested } from "../share/html-comment-overlay.js";
@@ -187,26 +187,37 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     const injectLinks = mime === "text/html" && isFrameRequest(c.req.raw.headers);
     const transformed = injectComments || injectLinks;
 
-    let size: number;
+    let size = 0;
     let range: ByteRange | null = null;
     let body: Uint8Array;
     try {
-      // A range of any file is cut to the cap (players ask for the rest). It is
-      // re-read against the new size if the file shrinks during the read.
-      const read = await readRange(s3, key, transformed ? undefined : rangeToServe(c.req), SITE_MAX_OBJECT_BYTES);
-      size = read.size;
-      if (read.kind === "unsatisfiable") {
-        if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
-        return plain(416, "Range not satisfiable", unsatisfiableHeaders(size));
-      }
-      if (read.kind === "partial") {
-        range = read.range;
-        body = read.result.body;
+      const wanted = transformed ? undefined : rangeToServe(c.req);
+      // The key is the drive's prefix and the file's path, whose slash it keeps.
+      const path = key.slice(getS3Key(share.orgId, share.driveId, "").length - 1);
+      const small =
+        wanted === undefined
+          ? await readSmallFile(db, s3, { driveId: share.driveId, path, key }, SITE_MAX_OBJECT_BYTES)
+          : null;
+      if (small) {
+        body = small;
       } else {
-        // Decide from the size alone, before reading a byte: a whole file only
-        // up to the cap.
-        if (size > SITE_MAX_OBJECT_BYTES) return tooLarge();
-        body = (await s3.getObject(key)).body;
+        // A range of any file is cut to the cap (players ask for the rest). It is
+        // re-read against the new size if the file shrinks during the read.
+        const read = await readRange(s3, key, wanted, SITE_MAX_OBJECT_BYTES);
+        size = read.size;
+        if (read.kind === "unsatisfiable") {
+          if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+          return plain(416, "Range not satisfiable", unsatisfiableHeaders(size));
+        }
+        if (read.kind === "partial") {
+          range = read.range;
+          body = read.result.body;
+        } else {
+          // Decide from the size alone, before reading a byte: a whole file only
+          // up to the cap.
+          if (size > SITE_MAX_OBJECT_BYTES) return tooLarge();
+          body = (await s3.getObject(key)).body;
+        }
       }
     } catch (err: any) {
       if (!isMissing(err)) throw err;

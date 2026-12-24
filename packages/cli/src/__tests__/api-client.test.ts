@@ -167,6 +167,42 @@ describe("ApiClient", () => {
     }
   });
 
+  test("TRACEPARENT and TRACESTATE go with every request, over a configured header", async () => {
+    const seen: (string | null)[][] = [];
+    const proxy = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen.push([req.headers.get("traceparent"), req.headers.get("tracestate")]);
+        const { pathname, search } = new URL(req.url);
+        return fetch(`http://localhost:${port}${pathname}${search}`, req);
+      },
+    });
+    const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
+    process.env.AGENT_FS_API_URL = `http://localhost:${proxy.port}`;
+    process.env.AGENT_FS_API_HEADERS = JSON.stringify({ traceparent: "stale" });
+    try {
+      const client = await makeClient();
+      process.env.TRACEPARENT = parent;
+      process.env.TRACESTATE = "vendor=value";
+      await client.callOp(orgId, "ls", {});
+      await client.putRaw(orgId, driveId, "/traced.bin", new Uint8Array([1]));
+      expect(seen).toEqual([[parent, "vendor=value"], [parent, "vendor=value"]]);
+      delete process.env.AGENT_FS_API_HEADERS;
+      process.env.TRACEPARENT = "not a context";
+      await (await makeClient()).get("/orgs");
+      expect(seen[2]).toEqual([null, null]);
+    } finally {
+      delete process.env.AGENT_FS_API_HEADERS;
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      process.env.AGENT_FS_API_URL = `http://localhost:${port}`;
+      proxy.stop(true);
+    }
+  });
+
   test("setApiKey() changes auth", async () => {
     const client = await makeClient();
     client.setApiKey("af_invalid_key");

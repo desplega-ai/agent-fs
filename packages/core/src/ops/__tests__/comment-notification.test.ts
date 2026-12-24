@@ -289,16 +289,16 @@ describe("comment notifications", () => {
   test("reads a page from the inbox index without sorting the inbox", async () => {
     const { db, ctxB1 } = createFixture();
     const client = (db as any).$client;
-    const prepare = client.prepare;
+    const query = client.query;
     const statements: string[] = [];
-    client.prepare = (text: string, ...rest: unknown[]) => {
+    client.query = (text: string, ...rest: unknown[]) => {
       if (/ from "events"/.test(text)) statements.push(text);
-      return prepare.call(client, text, ...rest);
+      return query.call(client, text, ...rest);
     };
     try {
       await commentNotificationList(ctxB1, {});
     } finally {
-      client.prepare = prepare;
+      client.query = query;
     }
     expect(statements).toHaveLength(3);
     for (const text of statements) {

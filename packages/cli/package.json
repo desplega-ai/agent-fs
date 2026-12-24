@@ -27,7 +27,7 @@
     "README.md"
   ],
   "scripts": {
-    "build:npm": "rm -f dist/chunk-*.js && bun build src/index.ts --outdir dist --entry-naming cli.js --chunk-naming chunk-[hash].js --splitting --target bun --minify --external sqlite-vec --external node-llama-cpp --external @aws-sdk/client-s3 --external @google/genai --external openai --external commander --external diff --external drizzle-orm --external @chonkiejs/core --external zod --external @modelcontextprotocol/sdk --external hono --external msgpackr --external @duckdb/node-api --external @huggingface/transformers --external unpdf --external @napi-rs/canvas",
+    "build:npm": "rm -f dist/chunk-*.js && bun build src/index.ts --outdir dist --entry-naming cli.js --chunk-naming chunk-[hash].js --splitting --target bun --minify --external sqlite-vec --external node-llama-cpp --external @aws-sdk/client-s3 --external @google/genai --external openai --external commander --external diff --external drizzle-orm --external @chonkiejs/core --external zod --external @modelcontextprotocol/sdk --external hono --external msgpackr --external @duckdb/node-api --external @huggingface/transformers --external unpdf --external @napi-rs/canvas --external '@opentelemetry/*'",
     "prepublishOnly": "bun run build:npm"
   },
   "optionalDependencies": {
@@ -55,6 +55,10 @@
     "openai": "^6.29.0",
     "sqlite-vec": "^0.1.9",
     "unpdf": "1.9.0",
-    "zod": "^3.24.0"
+    "zod": "^3.24.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "~3.1.2",
+    "@opentelemetry/sdk-node": "^0.302.0"
   }
 }

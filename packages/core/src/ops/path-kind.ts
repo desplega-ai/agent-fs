@@ -70,25 +70,32 @@ export async function missingFileError(
  */
 export async function liveFolderPrefixes(
   ctx: OpContext,
-  prefixes: string[]
+  prefixes: string[],
+  unproven = foldersWithoutLiveRow(ctx, prefixes)
 ): Promise<string[]> {
+  const found = await readFolders(unproven, async (s3Prefix) =>
+    (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0
+  );
+  const empty = new Set(unproven.filter((_, i) => !found[i]));
+  return prefixes.filter((s3Prefix) => !empty.has(s3Prefix));
+}
+
+/** The folder prefixes no live `files` row proves. Each one costs `liveFolderPrefixes` a storage read. */
+export function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): string[] {
   const driveKey = getS3Key(ctx.orgId, ctx.driveId, "/");
-  const livePrefixes: string[] = [];
-  // Limit storage reads when many prefixes lack live metadata.
+  return prefixes.filter((s3Prefix) => !hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)));
+}
+
+/** One storage read per folder, at most `FOLDER_CHECK_CONCURRENCY` at a time. Results keep the input order. */
+export async function readFolders<T>(
+  prefixes: string[],
+  read: (s3Prefix: string) => Promise<T>
+): Promise<T[]> {
+  const results: T[] = [];
   for (let offset = 0; offset < prefixes.length; offset += FOLDER_CHECK_CONCURRENCY) {
-    const batch = prefixes.slice(offset, offset + FOLDER_CHECK_CONCURRENCY);
-    const live = await Promise.all(
-      batch.map(async (s3Prefix) => {
-        if (hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length))) return true;
-        const { objects } = await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 });
-        return objects.length > 0;
-      })
-    );
-    for (let i = 0; i < batch.length; i++) {
-      if (live[i]) livePrefixes.push(batch[i]);
-    }
+    results.push(...await Promise.all(prefixes.slice(offset, offset + FOLDER_CHECK_CONCURRENCY).map(read)));
   }
-  return livePrefixes;
+  return results;
 }
 
 /** Whether a non-deleted file exists under the directory prefix `dir` (ends in `/`). */
