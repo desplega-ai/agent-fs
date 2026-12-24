@@ -9,6 +9,8 @@ import { MULTIPART_THRESHOLD_BYTES, uploadMultipart } from "../lib/multipart-upl
 
 interface OpCommandDef {
   name: string;
+  /** Another name that agents type for the same command. */
+  alias?: string;
   args: Array<{ name: string; required: boolean }>;
   options: Array<{ flag: string; description: string; parser?: (value: string) => unknown }>;
 }
@@ -138,10 +140,10 @@ export const OP_DESCRIPTIONS: Record<string, string> = opDescriptions;
 
 const OP_COMMANDS: OpCommandDef[] = [
   { name: "write", args: [{ name: "path", required: true }], options: [{ flag: "--content <text>", description: "File content (reads stdin if omitted)" }, { flag: "--file <path>", description: "Read bytes from a local file and upload without text decoding" }, { flag: "-m, --message <msg>", description: "Version message" }, { flag: "--expected-version <n>", description: "Fail if file is not at this version (optimistic concurrency)" }] },
-  { name: "cat", args: [{ name: "path", required: true }], options: [{ flag: "--offset <n>", description: "Line offset" }, { flag: "--limit <n>", description: "Max lines (default: 200 when stdout is a TTY, unlimited when piped/redirected)" }, { flag: "--raw", description: "Exact stored bytes: no line-number gutter" }] },
+  { name: "cat", alias: "read", args: [{ name: "path", required: true }], options: [{ flag: "--offset <n>", description: "Line offset" }, { flag: "--limit <n>", description: "Max lines (default: 200 when stdout is a TTY, unlimited when piped/redirected)" }, { flag: "--raw", description: "Exact stored bytes: no line-number gutter" }] },
   { name: "edit", args: [{ name: "path", required: true }], options: [{ flag: "--old <string>", description: "Text to replace" }, { flag: "--new <string>", description: "Replacement text" }, { flag: "-m, --message <msg>", description: "Version message" }] },
   { name: "append", args: [{ name: "path", required: true }], options: [{ flag: "--content <text>", description: "Content to append" }, { flag: "-m, --message <msg>", description: "Version message" }] },
-  { name: "ls", args: [{ name: "path", required: false }], options: [] },
+  { name: "ls", alias: "list", args: [{ name: "path", required: false }], options: [] },
   { name: "stat", args: [{ name: "path", required: true }], options: [] },
   { name: "reveal", args: [{ name: "path", required: true }], options: [] },
   { name: "rm", args: [{ name: "path", required: true }], options: [] },
@@ -211,8 +213,9 @@ export function registerOpCommands(
   only?: string
 ) {
   for (const def of OP_COMMANDS) {
-    if (only && only !== def.name) continue;
+    if (only && only !== def.name && only !== def.alias) continue;
     const cmd = new Command(def.name).description(OP_DESCRIPTIONS[def.name] ?? def.name);
+    if (def.alias) cmd.alias(def.alias);
 
     for (const arg of def.args) {
       if (arg.required) {

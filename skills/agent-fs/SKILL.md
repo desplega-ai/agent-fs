@@ -136,6 +136,8 @@ symlinks are unsupported and throw `EPERM`.
 
 ### File Operations
 
+`read` is another name for `cat`, and `list` for `ls`. There is no `upload` or `put` command: use `agent-fs write <path> --file <local-path>`.
+
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `write` | `agent-fs write <path> [--content <text>] [--file <local-path>] [-m <msg>] [--expected-version <n>]` | Write text or binary bytes. Above 100 MiB the CLI uploads straight to storage in retried parts (up to 5 GiB, S3/MinIO only) |
