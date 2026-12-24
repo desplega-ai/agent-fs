@@ -26,9 +26,11 @@ import type {
   S3ObjectVersion,
   PutObjectResult,
   GetObjectResult,
+  GetObjectStreamResult,
   HeadObjectResult,
   ByteRange,
 } from "../storage/adapter.js";
+import { STREAM_ABOVE_BYTES } from "../storage/adapter.js";
 import { assertKeyInsideDrive } from "../storage/key-guard.js";
 import { sendListPage } from "./list-page.js";
 import { StorageUnavailableError } from "../errors.js";
@@ -121,10 +123,18 @@ function contentRangeTotal(header: string | undefined): number | undefined {
 export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   private client: S3Client;
   private presignClient: S3Client;
+  /**
+   * For `getObjectStream`, whose socket sits idle while a slow client catches
+   * up: no socket timeout (`paced` limits the waits on storage instead), and
+   * its own connection pool, so long downloads never starve the other calls.
+   */
+  private streamClient: S3Client;
   private bucket: string;
   versioningEnabled: boolean = false;
   /** Per-call deadline; a field so tests can shorten it. */
   private deadlineMs = S3_DEADLINE_MS;
+  /** Longest wait for one chunk of a streamed body; a field so tests can shorten it. */
+  private chunkWaitMs = S3_SOCKET_TIMEOUT_MS;
   /** How long a presign waits for a renewal; a field so tests can shorten it. */
   private renewalWaitMs = PRESIGN_RENEWAL_WAIT_MS;
   /** The AWS SDK's credential provider, with its cache; both clients sign with it. */
@@ -141,21 +151,27 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     this.bucket = config.bucket;
     // socketTimeout only closes an idle socket. requestTimeout measures the
     // entire request, including a streaming upload, so it would cap large uploads.
-    this.client = new S3Client({
+    const options = {
       region: config.region,
       endpoint: config.endpoint,
-      credentials: s3Credentials(config),
       forcePathStyle: true, // Required for MinIO and most S3-compatible providers
-      requestHandler: {
-        connectionTimeout: S3_CONNECTION_TIMEOUT_MS,
-        socketTimeout: S3_SOCKET_TIMEOUT_MS,
-      },
       maxAttempts: S3_MAX_ATTEMPTS,
       // From 2 MiB up the SDK sends `Expect: 100-continue` by default, and its
       // HTTP handler opens a new connection for each such request.
       expectContinueHeader: false,
+    };
+    const connectionTimeout = S3_CONNECTION_TIMEOUT_MS;
+    this.client = new S3Client({
+      ...options,
+      credentials: s3Credentials(config),
+      requestHandler: { connectionTimeout, socketTimeout: S3_SOCKET_TIMEOUT_MS },
     });
     this.credentialProvider = this.client.config.credentials;
+    this.streamClient = new S3Client({
+      ...options,
+      credentials: this.credentialProvider,
+      requestHandler: { connectionTimeout, socketTimeout: 0 },
+    });
     this.presignClient = new S3Client({
       region: config.region,
       endpoint: config.publicEndpoint ?? config.endpoint,
@@ -290,28 +306,88 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     opts?: { abortSignal?: AbortSignal; range?: ByteRange }
   ): Promise<GetObjectResult> {
     assertKeyInsideDrive(key);
-    const range = opts?.range;
     return this.call(this.deadlineMs, async (abortSignal, rearm) => {
-      const result = await this.client.send(
-        new GetObjectCommand({
-          Bucket: this.bucket,
-          Key: key,
-          ...(versionId && { VersionId: versionId }),
-          ...(range && { Range: `bytes=${range.start}-${range.end}` }),
-        }),
-        { abortSignal }
-      );
-      rearm(this.bodyDeadlineMs(result.ContentLength ?? 0));
-      const body = await result.Body!.transformToByteArray();
-      return {
-        body,
-        contentType: result.ContentType,
-        size: result.ContentLength,
-        ...(range && { totalSize: contentRangeTotal(result.ContentRange) }),
-        versionId: result.VersionId,
-        etag: result.ETag,
-      };
+      const { body, ...info } = await this.openObject(this.client, abortSignal, key, versionId, opts?.range);
+      rearm(this.bodyDeadlineMs(info.size ?? 0));
+      return { ...info, body: await body.transformToByteArray() };
     }, opts?.abortSignal);
+  }
+
+  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+    assertKeyInsideDrive(key);
+    const stop = new AbortController();
+    return this.call(this.deadlineMs, async (deadline, rearm) => {
+      const signal = AbortSignal.any([deadline, stop.signal]);
+      const { body, ...info } = await this.openObject(this.streamClient, signal, key, undefined, range);
+      const deadlineMs = this.bodyDeadlineMs(info.size ?? 0);
+      if (info.size === undefined || info.size > STREAM_ABOVE_BYTES) {
+        return { ...info, body: this.paced(body.transformToWebStream(), info.size, deadlineMs, () => stop.abort()) };
+      }
+      rearm(deadlineMs);
+      return { ...info, body: await body.transformToByteArray() };
+    });
+  }
+
+  /** The answer to one GET, its body not read yet. */
+  private async openObject(client: S3Client, abortSignal: AbortSignal, key: string, versionId?: string, range?: ByteRange) {
+    const result = await client.send(
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ...(versionId && { VersionId: versionId }),
+        ...(range && { Range: `bytes=${range.start}-${range.end}` }),
+      }),
+      { abortSignal }
+    );
+    return {
+      body: result.Body!,
+      contentType: result.ContentType,
+      size: result.ContentLength,
+      ...(range && { totalSize: contentRangeTotal(result.ContentRange) }),
+      versionId: result.VersionId,
+      etag: result.ETag,
+    };
+  }
+
+  /**
+   * `source` at the pace of its reader. Only the time spent waiting on storage
+   * counts against `budgetMs`, and one wait lasts at most `chunkWaitMs`: a slow
+   * client is no storage failure. Any failure, a body that is not `size` bytes
+   * long included, errors the stream, and `stop` ends the storage read.
+   */
+  private paced(source: ReadableStream<Uint8Array>, size: number | undefined, budgetMs: number, stop: () => void): ReadableStream<Uint8Array> {
+    const reader = source.getReader();
+    let received = 0;
+    return new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const waitMs = Math.min(budgetMs, this.chunkWaitMs);
+        const started = performance.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const { done, value } = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)), waitMs);
+            }),
+          ]);
+          budgetMs -= performance.now() - started;
+          if (!done) {
+            received += value.length;
+            return controller.enqueue(value);
+          }
+          if (size !== undefined && received !== size) {
+            throw new StorageUnavailableError(`Storage sent ${received} of ${size} bytes`);
+          }
+          controller.close();
+        } catch (err) {
+          stop();
+          throw err;
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      cancel: stop,
+    }, { highWaterMark: 0 });
   }
 
   async deleteObject(key: string): Promise<void> {
