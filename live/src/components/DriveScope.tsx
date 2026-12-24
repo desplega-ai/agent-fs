@@ -1,10 +1,13 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useParams } from "react-router"
 import { useAuth } from "@/contexts/auth"
 import { useBrowser } from "@/contexts/browser"
 import { Spinner } from "@/components/ui/spinner"
 import { useDriveResolution, type DriveResolution, type DriveTarget } from "@/hooks/use-drive-resolution"
-import { drivePathFor, isAdminView, takesPath, type DriveScopeIds, type DriveView } from "@/lib/drive-route"
+import { drivePathFor, isAdminView, lastDriveEntry, lastDriveIds, takesPath, type DriveScopeIds, type DriveView } from "@/lib/drive-route"
+import { fileContentQueryOptions } from "@/lib/file-content-cache"
+import { isMarkdownPath } from "@/lib/present"
 
 interface DriveScopeValue {
   resolution: DriveResolution
@@ -31,6 +34,34 @@ export function useRouteDrive(): DriveScopeIds {
   const ids = useContext(DriveScopeContext)?.ids
   if (!ids) throw new Error("useRouteDrive must be used inside DriveScopeGate")
   return ids
+}
+
+const LAST_DRIVE_KEY = "agent-fs-last-drive"
+
+/**
+ * Starts reading a document while the names in its address resolve, from the
+ * drive they led to last time. This only fills the query cache, under that
+ * drive's IDs. The gate still waits for the resolution, so names that moved
+ * since cost an unused request and never show the other drive.
+ */
+function usePrefetchLastDrive(target: DriveTarget | null, resolution: DriveResolution, path: string | null) {
+  const { client, credential } = useAuth()
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (!path || !isMarkdownPath(path)) return
+    if (!target || !("names" in target) || resolution.status !== "loading") return
+    const ids = lastDriveIds(localStorage.getItem(LAST_DRIVE_KEY), credential.id, target.names)
+    if (!ids) return
+    void queryClient.prefetchQuery({ queryKey: ["drives", ids.orgId], queryFn: () => client.getDrives(ids.orgId) })
+    void queryClient.prefetchQuery(fileContentQueryOptions(queryClient, client, ids.orgId, ids.driveId, path))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- a page load resolves its names once
+
+  const entry = resolution.status === "ready" && resolution.names
+    ? lastDriveEntry(credential.id, resolution.names, resolution.ids)
+    : null
+  useEffect(() => {
+    if (entry) localStorage.setItem(LAST_DRIVE_KEY, entry)
+  }, [entry])
 }
 
 function decodeSegment(segment: string | undefined): string | null {
@@ -83,6 +114,7 @@ export function DriveScope({
   const names = resolution.status === "ready" ? resolution.names : null
   const outOfKeyScope = !!ids && !!user?.scopedOrgId && ids.orgId !== user.scopedOrgId
   const paramFile = params["*"] ?? null
+  usePrefetchLastDrive(target, resolution, takesPath(view) ? paramFile : null)
 
   // URL -> context fires only when the resolved drive changes. The router
   // applies navigations inside a transition, so an in-app org or drive switch

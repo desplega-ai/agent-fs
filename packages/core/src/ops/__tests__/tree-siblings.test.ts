@@ -38,7 +38,7 @@ describe("tree with many siblings", () => {
   test("control: many sibling folders with depth=1 are fast", async () => {
     const keys = Array.from({ length: M }, (_, k) => `d${k}/f`);
     const { ms, result } = await timedTree(contextWithKeys(keys), 1);
-    expect(result.tree).toHaveLength(0);
+    expect(result.tree).toHaveLength(M);
     expect(ms).toBeLessThan(BUDGET_MS);
   });
 

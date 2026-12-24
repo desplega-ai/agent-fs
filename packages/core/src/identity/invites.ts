@@ -70,8 +70,13 @@ export function hashInviteToken(token: string): string {
 export function parseInviteToken(input: string): string | null {
   const trimmed = input.trim();
   if (TOKEN_RE.test(trimmed)) return trimmed;
-  const fragment = trimmed.match(/\/invite\/?(?:\?[^#\s]*)?#([A-Za-z0-9_-]{43})$/);
-  if (fragment) return fragment[1];
+  // Cut at the last "#" first: one regex for the whole link costs quadratic time on a repeated "/invite?".
+  const hash = trimmed.lastIndexOf("#");
+  const token = trimmed.slice(hash + 1);
+  if (hash !== -1 && TOKEN_RE.test(token)) {
+    const link = trimmed.slice(0, hash).split(/[#\s]/).at(-1)!;
+    if (/\/invite\/?(?:\?|$)/.test(link)) return token;
+  }
   const path = trimmed.match(/\/invite\/([A-Za-z0-9_-]{43})(?:[/?#]|$)/);
   return path ? path[1] : null;
 }

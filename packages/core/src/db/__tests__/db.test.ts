@@ -211,6 +211,11 @@ describe("Database initialization", () => {
     expect(result.journal_mode).toBe("wal");
   });
 
+  test("the page cache holds two 3 MB vector blocks", () => {
+    const sqlite = (createDatabase(makeTestDbPath()) as any).$client as Database;
+    expect(sqlite.prepare("PRAGMA cache_size").get()).toEqual({ cache_size: -8000 });
+  });
+
   test("startup waits for an exclusive lock before enabling WAL", async () => {
     const testDbPath = makeTestDbPath();
     const locker = Bun.spawn([

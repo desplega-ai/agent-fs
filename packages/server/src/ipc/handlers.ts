@@ -25,6 +25,8 @@ import {
   getUserByApiKey,
   getS3Key,
 } from "@/core";
+import { liveFolderPrefixes } from "@/core/ops/path-kind.js";
+import { normalizePrefix } from "@/core/ops/paths.js";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 
 export interface IpcContext {
@@ -285,8 +287,9 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       } catch (e: any) {
         if (String(e?.name) === "NotFoundError") {
           try {
-            const lsRes = (await dispatchOp(opCtx, "ls", { path })) as any;
-            if (lsRes && Array.isArray(lsRes.entries) && lsRes.entries.length > 0) {
+            // The rule `ls` has for a subfolder. A listing would tell the same, at the cost of every entry.
+            const prefix = getS3Key(orgId, driveId, normalizePrefix(path));
+            if ((await liveFolderPrefixes(opCtx, [prefix])).length > 0) {
               return {
                 attr: {
                   kind: "Dir",

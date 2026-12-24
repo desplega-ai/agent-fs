@@ -76,17 +76,17 @@ describe("drive file summary", () => {
       }
     })();
     for (let i = 0; i < 5; i++) addFile(`/z-live/${i}.txt`);
-    const prepare = spyOn(db.$client, "prepare");
+    const compile = spyOn(db.$client, "query");
     let query: string | undefined;
     try {
       expect(listDrivesForUser(db, orgId, owner.user.id)).toEqual([{
         id: driveId, name: "default", isDefault: true,
       }]);
-      expect(prepare.mock.calls.some(([sql]) => sql.includes('from "files"'))).toBe(false);
+      expect(compile.mock.calls.some(([sql]) => sql.includes('from "files"'))).toBe(false);
       expect((await summary()).fileCountLowerBound).toBe(5);
-      query = prepare.mock.calls.map(([sql]) => sql).find((sql) => sql.includes('from "files"'));
+      query = compile.mock.calls.map(([sql]) => sql).find((sql) => sql.includes('from "files"'));
     } finally {
-      prepare.mockRestore();
+      compile.mockRestore();
     }
     expect(query).toBeDefined();
     const plan = db.$client.query(`EXPLAIN QUERY PLAN ${query}`).all(orgId, owner.user.id) as { detail: string }[];

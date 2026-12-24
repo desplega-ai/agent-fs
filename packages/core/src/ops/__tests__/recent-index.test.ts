@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createTestContext } from "../../test-utils.js";
 import { FILE_VERSIONS_RECENT_INDEX_SQL } from "../../db/raw.js";
 import { recent } from "../recent.js";
+import { write } from "../write.js";
 
 test("the recent index preserves drive isolation, filters, limits, and tied timestamps", async () => {
   const { ctx, db } = createTestContext();
@@ -27,4 +28,15 @@ test("the recent index preserves drive isolation, filters, limits, and tied time
   } finally {
     db.$client.close();
   }
+});
+
+test("recent applies path and since together, and stays in its drive", async () => {
+  const { ctx, db } = createTestContext();
+  for (const content of ["old", "new"]) await write(ctx, { path: "/docs/a.md", content });
+  await write(ctx, { path: "/other/b.md", content: "text" });
+  db.$client.exec("UPDATE file_versions SET created_at = id * 100");
+  db.$client.exec("INSERT INTO file_versions (path, drive_id, version, s3_version_id, author, operation, created_at) VALUES ('/docs/c.md', 'another-drive', 1, 'v', 'u', 'write', 500)");
+
+  const { entries } = await recent(ctx, { path: "/docs/", since: new Date(150_000) });
+  expect(entries.map(({ path, version }) => [path, version])).toEqual([["/docs/a.md", 2]]);
 });

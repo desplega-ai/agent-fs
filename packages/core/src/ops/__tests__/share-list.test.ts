@@ -226,6 +226,13 @@ describe("share-list path coverage", () => {
     await expect(list(t.ctx, { path: "/a/../b" })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
+  test("limits the path to 1,024 bytes, not characters", async () => {
+    await expect(list(t.ctx, { path: "/" + "a".repeat(1023) })).resolves.toMatchObject({ total: 0 });
+    for (const path of ["/" + "a".repeat(1024), "/" + "é".repeat(512)]) {
+      await expect(list(t.ctx, { path })).rejects.toMatchObject({ code: "VALIDATION_ERROR", field: "path" });
+    }
+  });
+
   test("no relation field without a path", async () => {
     await share(t.ctx, "/a/b.md");
     const r = await list(t.ctx);

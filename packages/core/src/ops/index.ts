@@ -33,6 +33,7 @@ import { shareCreate, shareRevoke } from "./share.js";
 import { shareList, SHARE_LIST_MAX_LIMIT } from "./share-list.js";
 import { buildAppUrl } from "./urls.js";
 import { recordOp } from "../telemetry.js";
+import { setActiveSpanAttributes, withSpan } from "../otel.js";
 import {
   commentAdd,
   commentList,
@@ -224,14 +225,14 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   reindex: {
-    description: "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a path prefix. Use after bulk writes or provider changes.",
+    description: "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a file or folder. Use after bulk writes or provider changes.",
     handler: reindex,
     schema: z.object({
       path: z.string().optional(),
     }),
   },
   tree: {
-    description: "Recursively list all files and directories. Use depth to limit recursion. Returns a nested tree structure with name, type, size, and children.",
+    description: "Recursively list all files and directories. Use depth to limit recursion: folders at the limit are returned with empty children. Returns a nested tree structure with name, type, size, and children.",
     handler: tree,
     schema: z.object({
       path: z.string().optional(),
@@ -540,7 +541,21 @@ export async function dispatchOp(
   if (!op) {
     throw new ValidationError(`Unknown operation: ${opName}`, { field: "op" });
   }
+  // Past the registry check, so a caller cannot invent span names. The first
+  // call names the op on the request's own span: /ops and /mcp serve them all.
+  setActiveSpanAttributes({ "agentfs.op": opName });
+  return withSpan(`op ${opName}`, () => runOp(ctx, op, opName, params, opts), {
+    attributes: { "agentfs.op": opName },
+  });
+}
 
+async function runOp(
+  ctx: OpContext,
+  op: OpDefinition,
+  opName: string,
+  params: unknown,
+  opts?: { skipAuth?: boolean }
+): Promise<unknown> {
   // RBAC check — enforced at the core dispatcher level
   if (!opts?.skipAuth) {
     const requiredRole = getRequiredRole(opName);

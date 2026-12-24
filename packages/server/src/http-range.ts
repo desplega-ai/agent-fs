@@ -1,4 +1,32 @@
-import type { ByteRange, GetObjectResult, StorageAdapter } from "@/core";
+import type { ByteRange, DB, GetObjectResult, StorageAdapter } from "@/core";
+
+/**
+ * The whole file in one storage call when its row says it holds at most
+ * `maxBytes`, else `null`: ask storage for the size, as for any other file. The
+ * row can be behind storage, so the read stops one byte past `maxBytes`, and a
+ * file that reaches that byte is a `null` too.
+ *
+ * Throws what the read throws (a missing object included).
+ */
+export async function readSmallFile(
+  db: DB,
+  s3: StorageAdapter,
+  file: { driveId: string; path: string; key: string },
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const row = db.$client
+    .query<{ size: number }, [string, string]>("SELECT size FROM files WHERE path = ? AND drive_id = ? AND is_deleted = 0")
+    .get(file.path, file.driveId);
+  if (!row || row.size > maxBytes) return null;
+  try {
+    const { body } = await s3.getObject(file.key, undefined, { range: { start: 0, end: maxBytes } });
+    return body.length > maxBytes ? null : body;
+  } catch (err) {
+    // An empty object has no first byte to ask for.
+    if (isRangeNotSatisfiable(err)) return null;
+    throw err;
+  }
+}
 
 /**
  * Parses an RFC 9110 `Range` header against an object of `size` bytes.
@@ -10,15 +38,16 @@ import type { ByteRange, GetObjectResult, StorageAdapter } from "@/core";
  * - a range: the inclusive bytes to send in a 206, `end` clamped to the last byte.
  */
 export function parseRange(header: string | undefined, size: number): ByteRange | "unsatisfiable" | null {
-  const m = header && /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header);
-  if (!m || (m[1] === "" && m[2] === "")) return null;
-  if (m[1] === "") {
+  // The spaces after a number belong to it: with `\s*(\d*)\s*` a run of spaces costs quadratic time.
+  const m = header && /^\s*bytes\s*=\s*(?:(\d+)\s*)?-\s*(?:(\d+)\s*)?$/i.exec(header);
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) {
     // `bytes=-n`: the last n bytes.
     const n = Number(m[2]);
     return n === 0 || size === 0 ? "unsatisfiable" : { start: Math.max(0, size - n), end: size - 1 };
   }
   const start = Number(m[1]);
-  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  const end = !m[2] ? size - 1 : Math.min(Number(m[2]), size - 1);
   return start >= size || start > end ? "unsatisfiable" : { start, end };
 }
 

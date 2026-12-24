@@ -13,6 +13,13 @@ import { encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
 import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
 import type { AppEnv } from "../types.js";
 
+/** The encoded `path` of `/orgs/…/files/<path>/raw`, or `null`. A regex for it costs quadratic time on a repeated "/files/". */
+function pathOfRawUrl(pathname: string): string | null {
+  const at = pathname.indexOf("/files/");
+  if (at === -1 || !pathname.endsWith("/raw")) return null;
+  return pathname.slice(at + "/files/".length, -"/raw".length) || null;
+}
+
 export function fileRoutes(
   db: DB,
   s3: StorageAdapter,
@@ -35,15 +42,22 @@ export function fileRoutes(
     // Extract the file path from the path parameter (everything between
     // /files/ and /raw, including nested directories).
     const url = new URL(c.req.url);
-    const match = url.pathname.match(/\/files\/(.+)\/raw$/);
-    if (!match) {
+    const rawPath = pathOfRawUrl(url.pathname);
+    if (!rawPath) {
       return c.json({ error: "VALIDATION_ERROR", message: "Invalid file path" }, 400);
     }
     // Normalize to the canonical "/path" form so DB lookups match what
     // the JSON op route stores (which always passes a leading-slash path).
-    const filePath = normalizePath(decodeURIComponent(match[1]));
+    const filePath = normalizePath(decodeURIComponent(rawPath));
 
     const key = getS3Key(resolved.orgId, resolved.driveId, filePath);
+
+    // The head version row puts the version and content hash in the response.
+    // Read it before the bytes: a write that lands in between then pairs new
+    // bytes with the old ETag, and a PUT with that ETag as `If-Match` gets 409.
+    // The other order pairs old bytes with the new ETag, and that PUT
+    // overwrites a version its author never saw.
+    const head = getHeadVersionRow({ db, driveId: resolved.driveId }, filePath);
 
     try {
       // A `Range` header costs one HEAD for the size; a plain read stays one call.
@@ -56,13 +70,6 @@ export function fileRoutes(
       const result = ranged ? ranged.result : await s3.getObject(key);
       const contentType = withUtf8Charset(
         result.contentType || "application/octet-stream"
-      );
-
-      // Look up the head version row so the response carries the version
-      // and content hash without a second round-trip from the client.
-      const head = getHeadVersionRow(
-        { db, driveId: resolved.driveId },
-        filePath
       );
 
       const headers: Record<string, string> = {
@@ -144,13 +151,13 @@ export function fileRoutes(
     });
 
     const url = new URL(c.req.url);
-    const match = url.pathname.match(/\/files\/(.+)\/raw$/);
-    if (!match) {
+    const rawPath = pathOfRawUrl(url.pathname);
+    if (!rawPath) {
       return c.json({ error: "VALIDATION_ERROR", message: "Invalid file path" }, 400);
     }
     // Normalize to the canonical "/path" form so the row created here
     // collates with rows created by the JSON ops route.
-    const filePath = normalizePath(decodeURIComponent(match[1]));
+    const filePath = normalizePath(decodeURIComponent(rawPath));
 
     // Resolve expectedVersion from conditional headers.
     //   If-None-Match: *  →  expectedVersion: 0 ("must not exist")

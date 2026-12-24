@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { structuredPatch } from "diff";
 import { dispatchOp } from "../index.js";
 import { diff } from "../diff.js";
 import { commentAdd, commentList, commentGet } from "../comment.js";
@@ -25,6 +26,66 @@ describe("diff line numbers", () => {
       expect(ch.oldLine).toBeGreaterThan(0);
       expect(ch.newLine).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("diff of two versions", () => {
+  const { ctx } = createTestContext({ versioningEnabled: true });
+  let files = 0;
+  async function diffOf(before: string, after: string) {
+    const path = `/d${files++}.txt`;
+    await dispatchOp(ctx, "write", { path, content: before });
+    await dispatchOp(ctx, "write", { path, content: after });
+    return (await diff(ctx, { path, v1: 1, v2: 2 })).changes;
+  }
+
+  test("is as short as the diff library's, keeps its context lines, and turns v1 into v2", async () => {
+    let seed = 1;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    for (let round = 0; round < 60; round++) {
+      // Few distinct lines give many repeats and moves; many give unique lines.
+      const words = [2, 6, 200][round % 3];
+      const text = () => Array.from({ length: 1 + random(30) }, () => `w${random(words)}`).join("\n") + (random(3) ? "\n" : "");
+      const before = text();
+      const after = round % 2 ? text() : before.replace(/w\d+/g, (word) => (random(6) ? word : `w${random(words)}`));
+      const changes = await diffOf(before, after);
+      const label = JSON.stringify([before, after]);
+
+      const lines = structuredPatch("f", "f", before, after).hunks.flatMap((hunk) => hunk.lines);
+      const count = (type: string) => changes.filter((change) => change.type === type).length;
+      expect([label, count("add"), count("remove")]).toEqual([
+        label,
+        lines.filter((line) => line.startsWith("+")).length,
+        lines.filter((line) => line.startsWith("-")).length,
+      ]);
+
+      const removed = new Set(changes.filter((change) => change.type === "remove").map((change) => change.oldLine));
+      const result = before.split("\n").filter((_, index) => !removed.has(index + 1));
+      for (const change of changes) {
+        if (change.type === "add") result.splice(change.newLine! - 1, 0, change.content);
+        if (change.type === "context" && change.oldLine) {
+          expect(before.split("\n")[change.oldLine - 1]).toBe(change.content);
+          expect(after.split("\n")[change.newLine! - 1]).toBe(change.content);
+        }
+      }
+      expect(result.join("\n").trimEnd()).toBe(after.trimEnd());
+    }
+  });
+
+  test("keeps 4 unchanged lines around each change and joins changes that are close", async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `l${i + 1}`);
+    const edited = lines.map((line, i) => ([9, 18, 30].includes(i) ? `${line}!` : line));
+    const changes = await diffOf(lines.join("\n") + "\n", edited.join("\n") + "\n");
+    const context = changes.filter((change) => change.type === "context").map((change) => change.oldLine);
+    expect(context).toEqual([6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 27, 28, 29, 30, 32, 33, 34, 35]);
+  });
+
+  test("a rewritten column of 5,000 lines does not take a quadratic search", async () => {
+    const csv = (factor: number) => Array.from({ length: 5000 }, (_, i) => `${i},name-${i},${i * factor}\n`).join("");
+    const changes = await diffOf(csv(3), csv(7));
+    // Line 1 is `0,name-0,0` in both.
+    expect(changes.filter((change) => change.type === "remove")).toHaveLength(4999);
+    expect(changes.filter((change) => change.type === "add")).toHaveLength(4999);
   });
 });
 
