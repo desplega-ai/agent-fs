@@ -5,6 +5,9 @@ import { getS3Key } from "./versioning.js";
 import { normalizePrefix } from "./paths.js";
 import { getCachedDriveListing } from "./glob-cache.js";
 
+/** Steps of the matcher (path length times pattern length) per turn of the event loop. */
+const STEPS_PER_TURN = 2_000_000;
+
 /**
  * Compile a glob pattern into a path matcher.
  * Supports: `*` (any chars except /), `?` (single char except /), `**` (any chars including /)
@@ -21,13 +24,18 @@ function globToMatcher(pattern: string): (path: string) => boolean {
       tokens.push(pattern[i]);
       i++;
     }
+    // "**" next to another wildcard already matches all that both match.
+    const [a, b] = tokens.slice(-2);
+    if ((a === "**" && (b === "**" || b === "*")) || (a === "*" && b === "**")) tokens.splice(-2, 2, "**");
   }
+  const minLength = tokens.filter((t) => t !== "*" && t !== "**").length;
 
   // Track every pattern position at once instead of compiling a RegExp: a
   // backtracking regex grows with path length to the power of the wildcard
   // count, this stays path length times pattern length.
   // live[j]: tokens[0..j) match the path read so far.
   return (path) => {
+    if (path.length < minLength) return false;
     let live = new Uint8Array(tokens.length + 1);
     let next = new Uint8Array(tokens.length + 1);
     live[0] = 1;
@@ -75,8 +83,14 @@ export async function glob(
 
   const isMatch = globToMatcher(params.pattern);
   const matches: GlobMatch[] = [];
+  let steps = 0;
   for (const obj of objects) {
     const relativePath = obj.key.slice(s3Prefix.length);
+    steps += relativePath.length * params.pattern.length;
+    if (steps > STEPS_PER_TURN) {
+      steps = 0;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
     if (!relativePath || relativePath.endsWith("/") || !isMatch(relativePath)) continue;
     matches.push({ path: prefix + relativePath, size: obj.size, modifiedAt: obj.lastModified });
   }
