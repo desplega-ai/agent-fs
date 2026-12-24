@@ -228,7 +228,11 @@ export const MAX_SNIPPET_TERMS = 32;
 function queryTerms(pattern: string): { text: string; prefix: boolean }[] {
   const terms: { text: string; prefix: boolean }[] = [];
   const seen = new Set<string>();
-  const stripped = pattern.replace(/\{[^}]*\}\s*:|\b\w+\s*:/g, " ");
+  // A `{` without its `}:` is matched too, up to the next `}`. Otherwise the scan
+  // restarts at every later `{`, which is quadratic on a pattern with many of them.
+  const stripped = pattern.replace(/\{[^}]*(\}\s*:)?|\b\w+\s*:/g, (match, close) =>
+    match[0] === "{" && !close ? match.replace(/\b\w+\s*:/g, " ") : " "
+  );
   for (const m of stripped.matchAll(/[\p{L}\p{N}]+(\*)?/gu)) {
     const text = m[0].replace(/\*$/, "");
     if (["AND", "OR", "NOT", "NEAR"].includes(text)) continue;
