@@ -11,7 +11,7 @@ const ORGS: Org[] = [
   { id: ORG_B, name: "globex", drives: [{ id: DRIVE_B, name: "reports" }] },
 ];
 
-type Org = { id: string; name: string; drives: Drive[]; manageable?: Drive[] };
+type Org = { id: string; name: string; role?: string; drives: Drive[]; manageable?: Drive[] };
 type Drive = { id: string; name: string };
 
 const failure = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -28,7 +28,7 @@ function deps(
       calls.push(path);
       if (path === "/orgs") {
         if (status.orgs) throw failure(status.orgs);
-        return { orgs: orgs.map(({ id, name }) => ({ id, name })) };
+        return { orgs: orgs.map(({ id, name, role }) => ({ id, name, role })) };
       }
       const [, orgId, scope] = /^\/orgs\/([^/]+)\/drives(\?scope=manageable)?$/.exec(path) ?? [];
       const org = orgs.find((o) => o.id === orgId);
@@ -52,6 +52,26 @@ describe("resolveContextFlags", () => {
       org: ORG_B,
       drive: DRIVE_B,
     });
+  });
+
+  test("the caller's role in the org picks the one drive list that has every drive", async () => {
+    const roles = [
+      { ...ORGS[0], role: "admin", drives: [], manageable: [{ id: DRIVE_A, name: "notes" }] },
+      { ...ORGS[1], role: "editor", manageable: [] },
+    ];
+    const admin = deps(roles);
+    expect(await resolveContextFlags({ org: "acme", drive: "notes" }, admin)).toEqual({ org: ORG_A, drive: DRIVE_A });
+    expect(admin.calls).toEqual(["/orgs", `/orgs/${ORG_A}/drives?scope=manageable`]);
+    const editor = deps(roles);
+    expect(await resolveContextFlags({ org: "globex", drive: "reports" }, editor)).toEqual({ org: ORG_B, drive: DRIVE_B });
+    expect(editor.calls).toEqual(["/orgs", `/orgs/${ORG_B}/drives`]);
+  });
+
+  test("a drive id stops the search at its org", async () => {
+    const third = { id: "33333333-3333-4333-8333-333333333333", name: "initech", role: "viewer", drives: [] };
+    const d = deps([ORGS[0], { ...ORGS[1], role: "viewer" }, third]);
+    expect(await resolveContextFlags({ drive: DRIVE_B }, d)).toEqual({ org: ORG_B, drive: DRIVE_B });
+    expect(d.calls).not.toContain(`/orgs/${third.id}/drives`);
   });
 
   test("an org name alone becomes an id", async () => {

@@ -178,7 +178,8 @@ async function embedImageFile(
   for (const part of parts) {
     const cpuStart = opts.cpuMs();
     try {
-      const embedded = await withEmbeddingSlot(() => provider.embedParts!([
+      // An image takes its turn like a file of one chunk.
+      const embedded = await withEmbeddingSlot({ driveId: row.driveId, chars: 2000 }, () => provider.embedParts!([
         { mime: mime === "application/pdf" ? "image/png" : mime, data: part.data },
       ]));
       if (embedded.length !== 1) throw new Error(`Embedding provider returned ${embedded.length} vectors for one image`);

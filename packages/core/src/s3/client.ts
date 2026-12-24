@@ -151,6 +151,9 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         socketTimeout: S3_SOCKET_TIMEOUT_MS,
       },
       maxAttempts: S3_MAX_ATTEMPTS,
+      // From 2 MiB up the SDK sends `Expect: 100-continue` by default, and its
+      // HTTP handler opens a new connection for each such request.
+      expectContinueHeader: false,
     });
     this.credentialProvider = this.client.config.credentials;
     this.presignClient = new S3Client({

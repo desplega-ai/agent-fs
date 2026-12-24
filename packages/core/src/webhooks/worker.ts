@@ -111,6 +111,20 @@ function pollMsFromEnv(env: NodeJS.ProcessEnv): number {
   return DEFAULT_WEBHOOK_POLL_MS;
 }
 
+// Named index: without statistics the planner takes idx_webhook_deliveries_prune
+// for `status = 'pending'`, then reads and sorts the whole backlog for each batch.
+export const CLAIM_DELIVERIES_SQL = `UPDATE webhook_deliveries
+    SET lease_until = $lease, attempts = attempts + 1, last_attempt_at = $now
+  WHERE id IN (
+    SELECT d.id FROM webhook_deliveries d INDEXED BY idx_webhook_deliveries_due
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+     WHERE d.status = 'pending' AND d.next_attempt_at <= $now
+       AND (d.lease_until IS NULL OR d.lease_until < $now)
+       AND s.enabled = 1
+     ORDER BY d.next_attempt_at
+     LIMIT $batch)
+ RETURNING id, subscription_id, event_id, payload, attempts`;
+
 /**
  * Lease up to `batch` due deliveries of enabled subscriptions: a pending row
  * whose `next_attempt_at` has passed and whose lease is unset or expired. The
@@ -119,19 +133,7 @@ function pollMsFromEnv(env: NodeJS.ProcessEnv): number {
 export function claimDueDeliveries(db: DB, opts: { now: number; batch: number }): ClaimedDelivery[] {
   const leaseUntil = opts.now + LEASE_MS;
   const rows = rawOf(db)
-    .query(
-      `UPDATE webhook_deliveries
-          SET lease_until = $lease, attempts = attempts + 1, last_attempt_at = $now
-        WHERE id IN (
-          SELECT d.id FROM webhook_deliveries d
-            JOIN webhook_subscriptions s ON s.id = d.subscription_id
-           WHERE d.status = 'pending' AND d.next_attempt_at <= $now
-             AND (d.lease_until IS NULL OR d.lease_until < $now)
-             AND s.enabled = 1
-           ORDER BY d.next_attempt_at
-           LIMIT $batch)
-       RETURNING id, subscription_id, event_id, payload, attempts`
-    )
+    .query(CLAIM_DELIVERIES_SQL)
     .all({ $lease: leaseUntil, $now: opts.now, $batch: opts.batch }) as Array<{
     id: string;
     subscription_id: string;

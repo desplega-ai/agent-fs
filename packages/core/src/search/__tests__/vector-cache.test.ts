@@ -56,12 +56,12 @@ describe("embedChunks", () => {
 
   test("another title, drive or provider gets its own vectors", async () => {
     const { provider, calls } = fakeProvider();
-    const [first] = await embedChunks(provider, file, ["text"]);
-    expect((await embedChunks(provider, file, ["text"]))[0]).toEqual(first);
+    const [first] = (await embedChunks(provider, file, ["text"]))!;
+    expect((await embedChunks(provider, file, ["text"]))![0]).toEqual(first);
     expect(calls).toHaveLength(1);
 
     // The title is part of the model input, so the same text in another file has another vector.
-    const [otherFile] = await embedChunks(provider, { ...file, path: "/docs/b.md" }, ["text"]);
+    const [otherFile] = (await embedChunks(provider, { ...file, path: "/docs/b.md" }, ["text"]))!;
     expect(otherFile).not.toEqual(first);
     await embedChunks(provider, { ...file, driveId: "d2" }, ["text"]);
     expect(calls).toHaveLength(3);
@@ -73,12 +73,25 @@ describe("embedChunks", () => {
 
   test("repeated chunks keep their order", async () => {
     const { provider, calls } = fakeProvider();
-    const [b] = await embedChunks(provider, file, ["b"]);
-    const vectors = await embedChunks(provider, file, ["a", "b", "a", "c"]);
+    const [b] = (await embedChunks(provider, file, ["b"]))!;
+    const vectors = (await embedChunks(provider, file, ["a", "b", "a", "c"]))!;
     expect(calls).toEqual([["b"], ["a", "c"]]);
     expect(vectors[1]).toEqual(b);
     expect(vectors[0]).toEqual(vectors[2]);
     expect(vectors[3]).not.toEqual(vectors[0]);
+  });
+
+  test("with a batch size, only missing chunks make batches, and a stopped run keeps them", async () => {
+    const { provider, calls } = fakeProvider();
+    const batched: EmbeddingProvider = { ...provider, batchSize: 1 };
+    await embedChunks(batched, file, ["b"]);
+    const before: number[] = [];
+    const stopAtSecond = async (index: number) => (before.push(index), false);
+    expect(await embedChunks(batched, file, ["a", "b", "c"], stopAtSecond)).toBeNull();
+    // "b" is cached, so the second batch starts at chunk 2.
+    expect(before).toEqual([2]);
+    expect(await embedChunks(batched, file, ["a", "b", "c"])).toHaveLength(3);
+    expect(calls).toEqual([["b"], ["a"], ["c"]]);
   });
 
   test("a wrong vector count or a bad vector fails and is not cached", async () => {

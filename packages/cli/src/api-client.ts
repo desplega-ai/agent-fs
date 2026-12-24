@@ -88,6 +88,7 @@ export class ApiClient {
   private timeoutMs: number;
   private readonly configuredHeaders: unknown;
   private extraHeaders?: Headers | null;
+  private me?: Promise<any>;
 
   constructor() {
     const config = getConfig();
@@ -198,8 +199,9 @@ export class ApiClient {
     );
   }
 
-  async getMe(): Promise<{ userId: string; email: string; defaultOrgId: string | null; defaultDriveId: string | null }> {
-    return this.get("/auth/me");
+  /** Asked once per process and key: the org lookup, the drive lookup and the command can each need it. */
+  getMe(): Promise<{ userId: string; email: string; defaultOrgId: string | null; defaultDriveId: string | null }> {
+    return (this.me ??= this.get("/auth/me"));
   }
 
   async getEvents(orgId: string, driveId: string, signal: AbortSignal): Promise<Response> {
@@ -233,6 +235,7 @@ export class ApiClient {
 
   setApiKey(key: string): void {
     this.apiKey = key;
+    this.me = undefined;
   }
 
   /**

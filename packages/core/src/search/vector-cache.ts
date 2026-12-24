@@ -11,15 +11,26 @@ import { toUnitVector } from "./vectors.js";
 const MAX_CACHED_VECTORS = 4096;
 const caches = new WeakMap<EmbeddingProvider, Map<string, Float32Array>>();
 
+function remember(cache: Map<string, Float32Array>, key: string, vector: Float32Array): void {
+  // A Map keeps insertion order, so the first key is the one used longest ago.
+  cache.delete(key);
+  cache.set(key, vector);
+  if (cache.size > MAX_CACHED_VECTORS) cache.delete(cache.keys().next().value!);
+}
+
 /**
  * The unit vector of each chunk of a file. A new version of a file repeats most
- * chunks of the last one, so only text that is not in the cache goes to the provider.
+ * chunks of the last one, so only text that is not in the cache goes to the provider,
+ * in batches of `provider.batchSize`. `nextBatch` runs before every batch but the
+ * first, with the index of its first chunk. When it returns `false`, the result
+ * is `null` and the vectors made so far stay in the cache.
  */
 export async function embedChunks(
   provider: EmbeddingProvider,
   file: { path: string; driveId: string },
-  texts: string[]
-): Promise<Float32Array[]> {
+  texts: string[],
+  nextBatch?: (index: number) => Promise<boolean>
+): Promise<Float32Array[] | null> {
   const title = basename(file.path);
   const cache = caches.get(provider) ?? new Map<string, Float32Array>();
   caches.set(provider, cache);
@@ -29,31 +40,34 @@ export async function embedChunks(
     createHash("sha256").update(JSON.stringify([file.driveId, title, text])).digest("base64")
   );
   const vectors = new Map<string, Float32Array>();
-  const missing = new Map<string, string>();
+  /** Cache key to the first chunk with that text. */
+  const missing = new Map<string, number>();
   keys.forEach((key, i) => {
     const cached = cache.get(key);
-    if (cached) vectors.set(key, cached);
-    else missing.set(key, texts[i]);
+    if (cached) {
+      vectors.set(key, cached);
+      remember(cache, key, cached);
+    } else if (!missing.has(key)) {
+      missing.set(key, i);
+    }
   });
 
-  if (missing.size > 0) {
-    const embedded = await provider.embedDocuments([...missing.values()], { title });
-    if (embedded.length !== missing.size) {
+  const todo = [...missing];
+  const batchSize = provider.batchSize ?? todo.length;
+  for (let i = 0; i < todo.length; i += batchSize) {
+    if (i > 0 && nextBatch && !(await nextBatch(todo[i][1]))) return null;
+    const batch = todo.slice(i, i + batchSize);
+    const embedded = await provider.embedDocuments(batch.map(([, index]) => texts[index]), { title });
+    if (embedded.length !== batch.length) {
       throw new EmbeddingProviderError(
-        `Embedding provider returned ${embedded.length} vectors for ${missing.size} chunks`
+        `Embedding provider returned ${embedded.length} vectors for ${batch.length} chunks`
       );
     }
-    [...missing.keys()].forEach((key, i) => vectors.set(key, toUnitVector(embedded[i], provider.dimensions)));
-  }
-
-  // A Map keeps insertion order, so the first key is the one used longest ago.
-  for (const [key, vector] of vectors) {
-    cache.delete(key);
-    cache.set(key, vector);
-  }
-  for (const key of cache.keys()) {
-    if (cache.size <= MAX_CACHED_VECTORS) break;
-    cache.delete(key);
+    batch.forEach(([key], j) => {
+      const vector = toUnitVector(embedded[j], provider.dimensions);
+      vectors.set(key, vector);
+      remember(cache, key, vector);
+    });
   }
   return keys.map((key) => vectors.get(key)!);
 }

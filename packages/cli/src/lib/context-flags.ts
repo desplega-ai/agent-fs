@@ -11,6 +11,7 @@ interface Deps {
 }
 
 type Named = { id: string; name: string };
+type Org = Named & { role?: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -36,19 +37,27 @@ class Refused extends Error {}
 export async function resolveContextFlags(flags: ContextFlags, deps: Deps): Promise<ContextFlags> {
   const out: ContextFlags = { ...flags };
   try {
+    let role: string | undefined;
     if (flags.org && !UUID.test(flags.org)) {
-      out.org = pick(await list(deps, "/orgs", "orgs"), flags.org, "Org") ?? flags.org;
+      const orgs = await list(deps, "/orgs", "orgs");
+      out.org = pick(orgs, flags.org, "Org") ?? flags.org;
+      role = orgs.find((o) => o.id === out.org)?.role;
     }
-    if (flags.drive) Object.assign(out, await resolveDrive(flags.drive, out.org, deps));
+    if (flags.drive) Object.assign(out, await resolveDrive(flags.drive, out.org, role, deps));
   } catch (err) {
     if (!(err instanceof Refused)) throw err;
   }
   return out;
 }
 
-async function resolveDrive(drive: string, org: string | undefined, deps: Deps): Promise<ContextFlags> {
+async function resolveDrive(
+  drive: string,
+  org: string | undefined,
+  role: string | undefined,
+  deps: Deps
+): Promise<ContextFlags> {
   if (org) {
-    return UUID.test(drive) ? {} : { drive: (await findDrive(deps, org, drive)) ?? drive };
+    return UUID.test(drive) ? {} : { drive: (await findDrive(deps, org, drive, role)) ?? drive };
   }
 
   const defaultOrg = await deps.defaultOrgId();
@@ -60,7 +69,9 @@ async function resolveDrive(drive: string, org: string | undefined, deps: Deps):
   const found: Array<{ org: Named; driveId: string }> = [];
   for (const candidate of await list(deps, "/orgs", "orgs")) {
     if (candidate.id === defaultOrg) continue;
-    const driveId = await findDrive(deps, candidate.id, drive);
+    const driveId = await findDrive(deps, candidate.id, drive, candidate.role);
+    // Ids are unique, names are not: only a name needs the other orgs checked.
+    if (driveId && UUID.test(drive)) return { org: candidate.id, drive: driveId };
     if (driveId) found.push({ org: candidate, driveId });
   }
   if (found.length > 1) {
@@ -81,8 +92,11 @@ function pick(items: Named[], ref: string, kind: "Org" | "Drive"): string | unde
   return byName[0]?.id;
 }
 
-async function findDrive(deps: Deps, orgId: string, ref: string): Promise<string | undefined> {
+async function findDrive(deps: Deps, orgId: string, ref: string, role?: string): Promise<string | undefined> {
   const path = `/orgs/${encodeURIComponent(orgId)}/drives`;
+  // One list is enough when the role is known: an org admin manages every
+  // drive of the org, anyone else manages only drives they are on.
+  if (role) return pick(await list(deps, role === "admin" ? `${path}?scope=manageable` : path, "drives"), ref, "Drive");
   const joined = await list(deps, path, "drives");
   if (joined.some((d) => d.id === ref)) return ref;
   const manageable = await list(deps, `${path}?scope=manageable`, "drives");
@@ -90,7 +104,7 @@ async function findDrive(deps: Deps, orgId: string, ref: string): Promise<string
   return pick(all, ref, "Drive");
 }
 
-async function list(deps: Deps, path: string, key: "orgs" | "drives"): Promise<Named[]> {
+async function list(deps: Deps, path: string, key: "orgs" | "drives"): Promise<Org[]> {
   try {
     return (await deps.get(path))?.[key] ?? [];
   } catch (err: any) {
