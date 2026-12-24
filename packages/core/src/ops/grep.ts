@@ -23,10 +23,30 @@ export interface GrepResult {
 
 const GREP_TIMEOUT_MS = 10_000;
 
-// Reading and matching run on a worker thread. A drive can hold hundreds of
-// megabytes of text, and some patterns backtrack for seconds on a short line:
-// on the main thread, both block every other request. Plain JavaScript in a
-// string so it survives bundling into the single-file CLI.
+/**
+ * Up to this length the slowest pattern measured takes 4 ms to compile, so an
+ * invalid one fails before the query and the worker. The time can grow with the
+ * square of the length, so only the worker compiles a longer one.
+ */
+const MAX_COMPILE_HERE = 2_000;
+
+// Anything other than an AgentFSError reaches the error handler mapped to a 500,
+// so the SyntaxError has to become a ValidationError.
+function invalidPattern(pattern: string, reason: string): ValidationError {
+  return new ValidationError(`grep pattern "${pattern}" is not a valid regular expression: ${reason}`, {
+    field: "pattern",
+    suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
+  });
+}
+
+// Compiling, reading and matching run on a worker thread. A drive can hold
+// hundreds of megabytes of text, a long pattern can take seconds to compile, and
+// some patterns backtrack for seconds on a short line: on the main thread, each
+// blocks every other request. Plain JavaScript in a string so it survives
+// bundling into the single-file CLI.
+//
+// "start" and "stop" run the clock of the time limit, which does not cover
+// reading.
 //
 // The worker reads every row and closes its connection before it matches. A
 // pattern that never ends keeps its thread after terminate(), and a read still
@@ -44,9 +64,17 @@ function readFiles({ dbPath, sql, binds }) {
 
 self.onmessage = (event) => {
   const { pattern, query } = event.data;
+  postMessage("start");
+  let regex;
+  try {
+    regex = new RegExp(pattern);
+  } catch (err) {
+    postMessage({ invalid: err.message });
+    return;
+  }
+  postMessage("stop");
   const files = query ? readFiles(query) : event.data.files;
-  postMessage("matching");
-  const regex = new RegExp(pattern);
+  postMessage("start");
   const matches = [];
   for (const file of files) {
     const lines = file.content.split("\\n");
@@ -71,29 +99,41 @@ async function matchInWorker(pattern: string, input: GrepInput, timeoutMs: numbe
   workerUrl ??= URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
   const worker = new Worker(workerUrl);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // True until the worker says that it closed the database, or that it never opens it.
   let reading = true;
+  let compiled = false;
   const stop = () => {
     clearTimeout(timer);
     // Also stops a pattern that is still running after the timeout.
     worker.terminate();
   };
   const matches = new Promise<GrepMatch[]>((resolve, reject) => {
-    const timedOut = () =>
+    // The timer runs while the worker compiles or matches, never while it reads.
+    const timedOut = () => {
+      stop();
       reject(
         new ValidationError(`grep pattern did not finish within ${timeoutMs / 1000}s`, {
           field: "pattern",
           suggestion: "Simplify the pattern (avoid nested quantifiers) or narrow the path",
         })
       );
+    };
     worker.onmessage = ({ data }: MessageEvent) => {
-      if (data !== "matching") return resolve(data);
-      reading = false;
-      // The time limit covers matching, not reading.
-      if (signal?.aborted) stop();
-      else timer = setTimeout(timedOut, timeoutMs);
+      if (data === "stop") {
+        compiled = true;
+        clearTimeout(timer);
+      } else if (data === "start") {
+        // The second "start" means that the read is done: the worker matches now.
+        if (compiled) reading = false;
+        if (!reading && signal?.aborted) stop();
+        else timer = setTimeout(timedOut, timeoutMs);
+      } else {
+        reading = false;
+        if (data.invalid === undefined) resolve(data);
+        else reject(invalidPattern(pattern, data.invalid));
+      }
     };
     worker.onerror = (event: ErrorEvent) => {
-      reading = false;
       stop();
       reject(new Error(event.message || "grep worker failed"));
     };
@@ -110,20 +150,13 @@ export async function grep(
   params: GrepParams,
   timeoutMs = GREP_TIMEOUT_MS
 ): Promise<GrepResult> {
-  // Compile once here so an invalid pattern fails before the query and the
-  // worker. Anything other than an AgentFSError reaches the error handler
-  // mapped to a 500, so the SyntaxError has to become a ValidationError.
-  // (The result itself is unused; the worker recompiles.)
-  try {
-    void new RegExp(params.pattern);
-  } catch (err) {
-    throw new ValidationError(
-      `grep pattern "${params.pattern}" is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`,
-      {
-        field: "pattern",
-        suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
-      }
-    );
+  if (params.pattern.length <= MAX_COMPILE_HERE) {
+    try {
+      // The result itself is unused; the worker recompiles.
+      void new RegExp(params.pattern);
+    } catch (err) {
+      throw invalidPattern(params.pattern, err instanceof Error ? err.message : String(err));
+    }
   }
   const pathPattern = likePrefix(normalizePrefix(params.path));
   const raw = (ctx.db as any).$client as Database;
@@ -156,6 +189,5 @@ export async function grep(
     files.push(...legacy);
   }
 
-  if (files.length === 0) return { matches: [] };
   return { matches: await matchInWorker(params.pattern, { files }, timeoutMs, ctx.signal) };
 }

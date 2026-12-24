@@ -136,6 +136,18 @@ export function resetApiKeyOrgless(db: DB, userId: string): { apiKey: string } {
 /** `last_used_at` is written at most once per this many seconds per key. */
 export const API_KEY_LAST_USED_THROTTLE_SECONDS = 60;
 
+// Runs on every request, so it is fixed text that Bun keeps compiled. Without
+// the CAST, SQLite 3.54 (Bun 1.5.0) compiles the join again on every run.
+const USER_BY_API_KEY_SQL = `
+  SELECT id, email, NULL AS key_id, NULL AS last_used_at, NULL AS org_id
+    FROM users WHERE api_key_hash = CAST(?1 AS TEXT)
+  UNION ALL
+  SELECT u.id, u.email, k.id, k.last_used_at, k.org_id
+    FROM user_api_keys k JOIN users u ON u.id = k.user_id
+    WHERE k.key_hash = CAST(?1 AS TEXT) AND k.revoked_at IS NULL
+  LIMIT 1
+`;
+
 /**
  * Resolve an API key to its user. Accepts the primary key
  * (`users.api_key_hash`) and any non-revoked key in `user_api_keys`. One
@@ -153,18 +165,9 @@ export function getUserByApiKey(
   db: DB,
   apiKey: string
 ): { id: string; email: string; scopeOrgId: string | null; keyId: string } | null {
-  const hash = hashApiKey(apiKey);
-  // `values` returns positional rows; drizzle's raw `get` does not map
-  // column names for compound selects.
-  const [row] = db.values<[string, string, string | null, number | null, string | null]>(sql`
-    SELECT id, email, NULL AS key_id, NULL AS last_used_at, NULL AS org_id
-      FROM users WHERE api_key_hash = ${hash}
-    UNION ALL
-    SELECT u.id, u.email, k.id, k.last_used_at, k.org_id
-      FROM user_api_keys k JOIN users u ON u.id = k.user_id
-      WHERE k.key_hash = ${hash} AND k.revoked_at IS NULL
-    LIMIT 1
-  `);
+  const [row] = db.$client.query(USER_BY_API_KEY_SQL).values(hashApiKey(apiKey)) as Array<
+    [string, string, string | null, number | null, string | null]
+  >;
 
   if (!row) return null;
   const [id, email, keyId, lastUsedAt, scopeOrgId] = row;

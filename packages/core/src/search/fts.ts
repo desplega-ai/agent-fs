@@ -138,6 +138,15 @@ export function ftsCandidateQuery(
  */
 export const FTS_SNIPPET_MAX_BYTES = 32 * 1024;
 
+/**
+ * With NEAR() under OR or NOT, FTS5 can give snippet() the match positions of
+ * another row. It then marks the wrong words, or fails with "database disk image
+ * is malformed" on a healthy database. Such a pattern gets the snippet built here.
+ */
+export function hasStalePositions(pattern: string): boolean {
+  return /\bNEAR\b/.test(pattern) && /\b(OR|NOT)\b/.test(pattern);
+}
+
 export interface FtsMatch {
   path: string;
   snippet: string;
@@ -193,7 +202,7 @@ function ftsQueryTable(
 }
 
 function snippetFor(raw: Database, pattern: string, id: number, bytes: number): string {
-  if (bytes <= FTS_SNIPPET_MAX_BYTES) {
+  if (bytes <= FTS_SNIPPET_MAX_BYTES && !hasStalePositions(pattern)) {
     const row = raw
       .query(FTS_SNIPPET_FOR_ROW_SQL)
       .get(pattern, id) as { snippet: string } | null;

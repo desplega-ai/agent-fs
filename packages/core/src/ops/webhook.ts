@@ -31,8 +31,12 @@ import { sendWebhook, type SendWebhookInput } from "../webhooks/sender.js";
 import { generateWebhookSecret } from "../webhooks/signature.js";
 import {
   authorizeWebhookScope,
+  deleteSubscription,
   disableSubscription,
+  FAIL_LEFTOVERS_SQL,
+  failPendingDeliveries,
   getScopedSubscription,
+  isDisabled,
   toPublic,
   type PublicWebhook,
   type WebhookScope,
@@ -243,6 +247,9 @@ export async function webhookUpdate(
     if (pathPrefix !== undefined) set.pathPrefix = pathPrefix;
     if (secretCiphertext !== undefined) set.secretCiphertext = secretCiphertext;
     if (params.enabled === true) {
+      // What an unfinished disable left pending must not be sent now. One
+      // statement in this transaction: a disable cannot come in between.
+      if (isDisabled(ctx.db, row.id)) ctx.db.$client.query(FAIL_LEFTOVERS_SQL).run({ $sub: row.id });
       Object.assign(set, {
         enabled: true,
         disabledReason: null,
@@ -252,13 +259,18 @@ export async function webhookUpdate(
       });
     }
     tx.update(subs).set(set).where(eq(subs.id, row.id)).run();
-    // Disabling an already disabled hook keeps its original reason.
-    if (params.enabled === false && row.enabled) {
-      disableSubscription(tx as unknown as DB, row.id, "manual", now);
-    }
+    if (params.enabled === false) disableSubscription(tx as unknown as DB, row.id, "manual", now);
   });
 
   const updated = toPublic(getRow(ctx.db, row.id));
+  if (params.enabled === false) {
+    // Also when it was disabled already: this finishes an interrupted disable.
+    // The update is saved, and only this answer holds a new secret, so an error
+    // here must not fail the call. The delivery worker finishes the rest.
+    await failPendingDeliveries(ctx.db, row.id).catch((err) =>
+      console.error(`[webhooks] failing the deliveries of disabled webhook ${row.id} failed:`, err)
+    );
+  }
   return secret !== undefined ? { ...updated, secret } : updated;
 }
 
@@ -267,8 +279,7 @@ export async function webhookDelete(
   params: WebhookIdParams
 ): Promise<{ deleted: true }> {
   const row = getScopedSubscription(ctx, params.id);
-  // Deliveries go with it (ON DELETE CASCADE).
-  ctx.db.delete(subs).where(eq(subs.id, row.id)).run();
+  await deleteSubscription(ctx.db, row.id);
   return { deleted: true };
 }
 

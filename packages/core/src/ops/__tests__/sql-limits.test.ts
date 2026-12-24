@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createTestContext } from "../../test-utils.js";
 import { sql } from "../sql.js";
 import { ValidationError } from "../../errors.js";
 import { write } from "../write.js";
+import { spyOn } from "bun:test";
 
 const MiB = 1024 * 1024;
 
@@ -66,6 +70,38 @@ describe("sql op result size", () => {
       /result size limit/
     );
   });
+
+  test.each([
+    // [1, 1, 1] takes 2 + 3 * 9 bytes, the column name 1 + 4.
+    ["a list", "[1, 1, 1]", 34],
+    ["a struct", "{'ab': 1, 'c': [1]}", 37],
+    ["a struct with a field that no object can hold", "{'__proto__': 'long text', 'ab': 1, 'c': [1]}", 37],
+    ["a list of lists", "[[1], [1, 1]]", 40],
+  ])("the size of %s counts to the byte", async (_, value, size) => {
+    const { ctx } = createTestContext();
+    process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(size);
+    expect((await sql(ctx, { query: `SELECT ${value} AS v` })).rowCount).toBe(1);
+    process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(size - 1);
+    await expect(sql(ctx, { query: `SELECT ${value} AS v` })).rejects.toThrow(/result size limit/);
+  });
+
+  test("a huge list is converted in steps, and only up to the limit", async () => {
+    const { ctx } = createTestContext();
+    const turns = spyOn(globalThis, "setImmediate");
+    try {
+      // 9 bytes an item: about 900 KB, with a turn for other requests every 64 KB.
+      const res = await sql(ctx, { query: "SELECT range(100000) AS r" });
+      expect((res.rows[0].r as number[]).at(-1)).toBe(99_999);
+      expect(turns.mock.calls.length).toBeGreaterThanOrEqual(10);
+
+      turns.mockClear();
+      process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(MiB / 2);
+      await expect(sql(ctx, { query: "SELECT range(1000000) AS r" })).rejects.toThrow(/result size limit/);
+      expect(turns.mock.calls.length).toBeLessThan(10);
+    } finally {
+      turns.mockRestore();
+    }
+  });
 });
 
 describe("sql op concurrency", () => {
@@ -104,6 +140,20 @@ describe("sql op glob listing deadline", () => {
   });
 });
 
+test("a query that timed out stops looking up its paths", async () => {
+  process.env.AGENT_FS_SQL_TIMEOUT_MS = "1";
+  const { ctx } = createTestContext();
+  const query = Array.from({ length: 5_000 }, (_, i) => `SELECT * FROM '/${i}.csv'`).join(" UNION ALL ");
+  const select = spyOn(ctx.db, "select");
+  await expect(sql(ctx, { query })).rejects.toThrow("Query timed out after 1ms");
+  await Bun.sleep(20);
+  const lookups = select.mock.calls.length;
+  await Bun.sleep(20);
+  expect(select.mock.calls.length).toBe(lookups);
+  expect(lookups).toBeLessThan(5_000);
+  select.mockRestore();
+});
+
 describe("sql op total input size", () => {
   test("bound documents over the total byte limit are refused", async () => {
     const { ctx } = createTestContext();
@@ -129,4 +179,35 @@ describe("sql op total input size", () => {
     });
     expect(ok.rows).toEqual([{ n: 100 }]);
   });
+});
+
+describe("sql op memory limit", () => {
+  test("loads and queries over the limit fail cleanly and the process lives on", async () => {
+    // A child process, because the failure this guards against aborts the whole process.
+    const cwd = mkdtempSync(join(tmpdir(), "agent-fs-sql-memory-"));
+    try {
+      const child = Bun.spawn(["bun", join(import.meta.dir, "fixtures", "sql-memory-child.ts")], {
+        cwd,
+        env: { ...process.env, AGENT_FS_SQL_MEMORY_LIMIT: "32MB" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode, stderr).toBe(0);
+      const [load, query, small] = stdout.trim().split("\n").map((line) => JSON.parse(line));
+      expect(load.error).toBe("VALIDATION_ERROR");
+      expect(load.message).toMatch(/^Failed to load \/big\.parquet as parquet: Out of Memory Error: .+$/);
+      expect(load.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
+      expect(query.error).toBe("VALIDATION_ERROR");
+      expect(query.message).toMatch(/^Out of Memory Error: .+$/);
+      expect(query.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
+      expect(small).toEqual([{ n: 1 }]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

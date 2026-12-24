@@ -1,4 +1,5 @@
 import { StorageUnavailableError } from "../errors.js";
+import { startDeadline } from "../storage/deadline.js";
 
 /** Ops that write to storage: they answer on time and may finish later. */
 export const STORAGE_WRITE_OPS = new Set(["write", "edit", "append", "revert", "rm", "mv", "cp"]);
@@ -19,13 +20,12 @@ export function setWriteDeadlineMsForTests(ms: number): void {
  */
 export function answerWithin<T>(work: Promise<T>, bodyBytes = 0): Promise<T> {
   const ms = deadlineMs + Math.floor(bodyBytes / (1024 * 1024)) * 1000;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadline!: ReturnType<typeof startDeadline>;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s; the change may still be applied`)),
-      ms
+    deadline = startDeadline(ms, () =>
+      reject(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s; the change may still be applied`))
     );
   });
   work.catch(() => {}); // a late failure after the 503 has nobody left to tell
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  return Promise.race([work, late]).finally(deadline.cancel);
 }

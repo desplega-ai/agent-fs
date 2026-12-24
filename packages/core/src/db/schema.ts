@@ -68,21 +68,28 @@ export const orgMembers = sqliteTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.orgId, table.userId] }),
+    userIdx: index("idx_org_members_user").on(table.userId),
   })
 );
 
 // drives
-export const drives = sqliteTable("drives", {
-  id: text("id").primaryKey(),
-  orgId: text("org_id")
-    .notNull()
-    .references(() => orgs.id),
-  name: text("name").notNull(),
-  isDefault: integer("is_default", { mode: "boolean" })
-    .notNull()
-    .default(false),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-});
+export const drives = sqliteTable(
+  "drives",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id")
+      .notNull()
+      .references(() => orgs.id),
+    name: text("name").notNull(),
+    isDefault: integer("is_default", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (table) => ({
+    orgIdx: index("idx_drives_org").on(table.orgId),
+  })
+);
 
 // drive_members (RBAC per drive)
 export const driveMembers = sqliteTable(

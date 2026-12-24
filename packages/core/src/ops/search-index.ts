@@ -6,7 +6,7 @@ import { canRenderPdfPages } from "../search/pdf.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
 import { schedulePendingEmbeddings } from "../search/embedding-migration.js";
 import type { OpContext } from "./types.js";
-import { detectMimeType, extractIndexableText, indexableTextOf } from "./mime.js";
+import { detectMimeType, extractIndexableText, indexableTextOf, type IndexableText } from "./mime.js";
 import { createVersion } from "./versioning.js";
 
 /**
@@ -81,12 +81,16 @@ function embedText(ctx: OpContext, path: string, content: string, pageStarts?: n
  * Bytes of a PDF, or of an image the provider can embed, keep separate commits:
  * their extraction is slow or runs in the background, and the version row must
  * not wait for it.
+ *
+ * `page` is the `htmlPageText` of the content. The caller reads it before it
+ * stores the object: a long page lets other requests run while it is read.
  */
 export async function createIndexedVersion(
   ctx: OpContext,
   params: Parameters<typeof createVersion>[1] & { contentType: string },
   content: string | Uint8Array,
-  settle: () => void
+  settle: () => void,
+  page: IndexableText | null | undefined
 ): Promise<number> {
   const { path, contentType } = params;
   const isPdf = contentType === "application/pdf";
@@ -95,9 +99,11 @@ export async function createIndexedVersion(
     await indexBytesForSearch(ctx, path, content, contentType);
     return version;
   }
-  const text = typeof content === "string"
-    ? indexableTextOf(content, contentType)
-    : (await extractIndexableText(content, contentType))?.text ?? null;
+  const text = page !== undefined
+    ? page?.text ?? null
+    : typeof content === "string"
+      ? await indexableTextOf(content, contentType)
+      : (await extractIndexableText(content, contentType))?.text ?? null;
   const pdfPageImages = isPdf && (await canRenderPdfPages(ctx.embeddingProvider));
   const version = await createVersion(ctx, params, () => {
     if (text === null) clearSearchData(ctx, path, "all");
@@ -108,16 +114,18 @@ export async function createIndexedVersion(
   return version;
 }
 
+/** `page` is the `htmlPageText` of the bytes, when the caller read it before it recorded the version. */
 export async function indexBytesForSearch(
   ctx: OpContext,
   path: string,
   bytes: Uint8Array,
-  contentType: string
+  contentType: string,
+  page?: IndexableText | null
 ): Promise<string | null> {
   const provider = ctx.embeddingProvider;
   const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
   const pdfPageImages = await canRenderPdfPages(provider);
-  const extracted = await extractIndexableText(bytes, contentType);
+  const extracted = page === undefined ? await extractIndexableText(bytes, contentType) : page;
   if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return null;
   clearSearchData(ctx, path, "image");
   const imagePending = imageEligible(provider, contentType, pdfPageImages, ctx.driveId);
