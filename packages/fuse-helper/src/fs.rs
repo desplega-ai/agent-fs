@@ -147,6 +147,20 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// `open(path)` flow: GET bytes from daemon over IPC, write to a local
     /// working copy, register an `OpenFile`. Returns the file handle.
     pub async fn open_for_read(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
+        // A file that was created here and is still open may not be on the
+        // server yet. Ask with `GetAttr`: the daemon has no 404 for `OpenRead`.
+        if let Some(copy) = self.never_saved(drive, path).await {
+            if let Err(libc::ENOENT) = self.stored_attr(drive, path).await {
+                let bytes = std::fs::read(copy).map_err(|_| libc::EIO)?;
+                let fh = self.create_local(drive, path).await?;
+                let mut files = self.open_files.lock().await;
+                let of = files.get_mut(&fh).ok_or(libc::EBADF)?;
+                // Nothing to save until this handle writes.
+                of.dirty = false;
+                write_perm_0600(&of.tmp_path, &bytes).map_err(|_| libc::EIO)?;
+                return Ok(fh);
+            }
+        }
         let req = Request::OpenRead {
             drive: drive.to_string(),
             path: path.to_string(),
@@ -192,19 +206,12 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// Open a file for new content: an empty working copy. The old
     /// bytes are not needed, only the version that this write replaces.
     async fn open_truncated(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
-        let req = Request::GetAttr {
-            drive: drive.to_string(),
-            path: path.to_string(),
-        };
-        let version = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => a.version,
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
+        let version = match self.stored_attr(drive, path).await {
+            Ok(a) => a.version,
+            Err(libc::ENOENT) if self.never_saved(drive, path).await.is_some() => {
+                return self.create_local(drive, path).await;
             }
-            _ => return Err(libc::EIO),
+            Err(e) => return Err(e),
         };
         let fh = self.create_local(drive, path).await?;
         if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
@@ -254,13 +261,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         size: u64,
     ) -> std::result::Result<(), i32> {
         let is_copy = |f: &OpenFile| f.is_at(drive, path);
-        let new_here = {
-            let files = self.open_files.lock().await;
-            let created = files
-                .values()
-                .any(|f| is_copy(f) && f.base_version.is_none());
-            created
-        };
+        let new_here = self.never_saved(drive, path).await.is_some();
         // A file that was created here and is still open has no stored bytes.
         let mut saved = None;
         if !new_here {
@@ -395,6 +396,16 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         })
     }
 
+    /// The newest working copy of a file that was created here and not saved.
+    async fn never_saved(&self, drive: &str, path: &str) -> Option<PathBuf> {
+        let files = self.open_files.lock().await;
+        files
+            .values()
+            .filter(|f| f.dirty && f.base_version.is_none() && f.is_at(drive, path))
+            .max_by_key(|f| f.fh)
+            .map(|f| f.tmp_path.clone())
+    }
+
     /// `path` no longer names the open copies of it, or of anything below it.
     async fn detach(&self, drive: &str, path: &str) {
         let below = format!("{path}/");
@@ -410,6 +421,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         if let Some(attr) = self.unsaved(drive, path).await {
             return Ok(attr);
         }
+        self.stored_attr(drive, path).await
+    }
+
+    /// Attributes of a path as the server has it.
+    async fn stored_attr(&self, drive: &str, path: &str) -> std::result::Result<AttrInfo, i32> {
         let req = Request::GetAttr {
             drive: drive.to_string(),
             path: path.to_string(),
@@ -1683,6 +1699,34 @@ mod tests {
         let handle = Handle::current();
         let fs = AgentFsFs::new(handle, ipc.clone(), workdir, std::process::id());
         (fs, tmp, ipc)
+    }
+
+    #[tokio::test]
+    async fn a_new_file_that_is_held_open_can_be_opened_again() {
+        let (fs, _tmp, _ipc) = build(|req| match req {
+            // The daemon answers a missing file like this.
+            Request::GetAttr { .. } => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: String::new(),
+            },
+            _ => Response::Error {
+                http_status: 500,
+                code: None,
+                message: String::new(),
+            },
+        });
+        let first = fs.create_local("d", "/new.log").await.unwrap();
+        fs.write_local(first, 0, b"one\n").await.unwrap();
+
+        let second = fs.open_for_read("d", "/new.log").await.unwrap();
+        assert_eq!(fs.read_local(second, 0, 16).await.unwrap(), b"one\n");
+        // A reader has nothing to save.
+        fs.release_close(second).await.unwrap();
+
+        let third = fs.open_and_truncate("d", "/new.log").await.unwrap();
+        assert!(fs.read_local(first, 0, 16).await.unwrap().is_empty());
+        assert!(fs.read_local(third, 0, 16).await.unwrap().is_empty());
     }
 
     #[tokio::test]

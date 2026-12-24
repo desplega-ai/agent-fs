@@ -5971,6 +5971,17 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 4c. A new file that is still open: after the kernel's 1 s cache, another writer can open it.
+  await fuseTest("write to a new file that another process holds open", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const log = "/mnt/agent-fs/current/held.log";
+    const out = runFuseCmd(`exec 3>>${log}; echo one >&3; sleep 2; echo two >> ${log} && echo OK`, { allowFailure: true });
+    assert(out, "OK");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 5. Daemon restart: writes after stop fail with EIO; reopen + write succeeds.
   await fuseTest("daemon restart: in-flight close → EIO; reopen succeeds", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
