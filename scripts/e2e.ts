@@ -4940,6 +4940,12 @@ async function localContainmentSuite(b: Backend) {
         assert(res.status, 400, `${opName}: expected 400, got ${res.status}: ${text.slice(0, 120)}`);
         assert(JSON.parse(text).error, "VALIDATION_ERROR", `${opName}: ${text.slice(0, 120)}`);
       }
+      const left = new Database(join(b.home, "agent-fs.db"), { readonly: true });
+      try {
+        assert(left.query("SELECT op, path FROM storage_intents").all().length, 0, "a refused op left a storage intent");
+      } finally {
+        left.close();
+      }
       assert(victimState(), untouched, "the victim's drive changed on disk");
       // ...and it is still the victim's, readable by them.
       const own = await post(victim.apiKey, victim.orgId, { op: "cat", path: "/secret.txt" });

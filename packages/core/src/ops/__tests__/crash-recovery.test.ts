@@ -8,6 +8,7 @@ import { createDatabase, schema } from "../../db/index.js";
 import { LocalStorageAdapter } from "../../storage/local-adapter.js";
 import { indexedContent } from "../../search/fts.js";
 import { reconcileStorageIntents } from "../storage-intent.js";
+import { dispatchOp } from "../index.js";
 import { write } from "../write.js";
 import { edit } from "../edit.js";
 import { revert } from "../revert.js";
@@ -213,5 +214,75 @@ describe("storage intents in a live process", () => {
     const h = db.select().from(schema.fileVersions).orderBy(desc(schema.fileVersions.version)).limit(1).get()!;
     expect(h.version).toBe(2);
     expect(h.contentHash).toBe(sha("b"));
+  });
+});
+
+describe("paths that storage never accepts", () => {
+  const ops: Record<string, Record<string, unknown>> = {
+    write: { path: "/./a.txt", content: "x" },
+    append: { path: "/./a.txt", content: "x" },
+    edit: { path: "/./a.txt", old_string: "old", new_string: "new" },
+    revert: { path: "/./a.txt", version: 1 },
+    rm: { path: "/./a.txt" },
+    cp: { from: "/src.txt", to: "/./a.txt" },
+    mv: { from: "/src.txt", to: "/x/../a.txt" },
+    "upload-finish": { path: "/./a.txt", size: 1 },
+  };
+
+  for (const [op, args] of Object.entries(ops)) {
+    test(`${op} refuses a dot segment without leaving an intent`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "afs-dots-"));
+      try {
+        const { ctx, db, s3 } = createTestContext();
+        const params = { ...args };
+        if (op === "upload-finish") {
+          // Only S3 takes uploads. The mock takes any key, so the op itself must refuse.
+          const { uploadId } = (await dispatchOp(ctx, "upload-start", { path: "/./a.txt", size: 1 })) as { uploadId: string };
+          s3.uploadPart(`${ctx.orgId}/drives/${ctx.driveId}/./a.txt`, uploadId, 1, "x");
+          params.uploadId = uploadId;
+        } else {
+          ctx.s3 = new LocalStorageAdapter({ root });
+          await write(ctx, { path: "/src.txt", content: "old content" });
+          // A version from before storage refused such a path, so revert gets past its lookup.
+          if (op === "revert") db.update(schema.fileVersions).set({ path: "/./a.txt" }).run();
+        }
+
+        await expect(dispatchOp(ctx, op, params)).rejects.toThrow("'.' or '..' segments");
+        expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("the sweep removes an old row for such a path and keeps one that storage failed on", async () => {
+    const root = mkdtempSync(join(tmpdir(), "afs-dots-"));
+    try {
+      const { ctx, db } = createTestContext();
+      const s3 = new LocalStorageAdapter({ root });
+      const row = { orgId: ctx.orgId, driveId: ctx.driveId, author: ctx.userId, op: "cp" as const, createdAt: new Date(0) };
+      db.insert(schema.storageIntents).values([
+        { ...row, path: "/./a.png" },
+        { ...row, path: "/x/../b.png" },
+        { ...row, path: "/ok.png" },
+      ]).run();
+      const get = s3.getObject.bind(s3);
+      s3.getObject = async (key, ...rest) => {
+        if (key.endsWith("/ok.png")) throw new Error("storage down");
+        return get(key, ...rest);
+      };
+
+      const lines: string[] = [];
+      expect(await reconcileStorageIntents({ db, s3 }, { log: (l) => lines.push(l) })).toBe(2);
+
+      expect(db.select().from(schema.storageIntents).all().map((r) => r.path)).toEqual(["/ok.png"]);
+      expect(lines).toEqual([
+        "storage intent cp /./a.png: removed, storage never accepts this path",
+        "storage intent cp /x/../b.png: removed, storage never accepts this path",
+        "storage intent cp /ok.png: not settled (will retry): storage down",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
