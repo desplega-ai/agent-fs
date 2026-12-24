@@ -25,6 +25,7 @@ import {
   countEnabledWebhookSubscriptions,
   reconcileStorageIntents,
   drainStorageIntents,
+  bootStep,
 } from "@/core";
 import type { Database } from "bun:sqlite";
 import type { EmbeddingProvider } from "@/core";
@@ -36,19 +37,22 @@ import { runPathNormalizationAtStartup } from "./startup-migrations.js";
 
 const config = getConfig();
 
+// Requests get a 502 from the proxy until the port opens, so each step before it logs its duration.
+console.log(`boot: code loaded after ${Math.round(performance.now())} ms`);
+
 // Initialize database
-const db = createDatabase();
+const db = bootStep("open database", () => createDatabase());
 const sqlite = (db as any).$client as Database;
-runPathNormalizationAtStartup(sqlite);
+bootStep("bare path check", () => runPathNormalizationAtStartup(sqlite));
 // Extend the legacy text status constraint before any indexer starts.
 // Fresh databases already admit skipped in CREATE_TABLES_SQL.
-runEmbeddingStatusMigration(sqlite);
+bootStep("embedding status migration", () => runEmbeddingStatusMigration(sqlite));
 
 // Databases from before 0.13.1 carry the old full-text index layout. Swap the
 // name over now (instant DDL) so every write from here on lands in the new
 // layout; the row copy itself runs in the background once we are listening,
 // in small batches, so /health keeps answering and a restart resumes it.
-const ftsMigrationPending = prepareFtsMigration(sqlite);
+const ftsMigrationPending = bootStep("full-text index check", () => prepareFtsMigration(sqlite));
 
 // Initialize the storage adapter for the configured backend (S3/MinIO or
 // local-FS). The factory also applies the test-only AGENT_FS_CAPABILITY_OVERRIDE
@@ -65,7 +69,7 @@ const s3 = createStorageAdapter(config.s3);
 // Object.defineProperty) shadows the `capabilities` getter, so this field write
 // cannot clobber a forced-off override used by the e2e gating tests.
 try {
-  s3.versioningEnabled = await s3.checkVersioningEnabled();
+  s3.versioningEnabled = await bootStep("storage versioning check", () => s3.checkVersioningEnabled());
   // Opt-in, since versioning keeps every overwritten object: without it a
   // bucket cannot serve revert or historical diff.
   if (!s3.versioningEnabled && process.env.S3_ENABLE_VERSIONING === "true") {
@@ -79,16 +83,16 @@ try {
 // Initialize embedding provider (graceful failure — semantic search unavailable if this fails)
 let embeddingProvider: EmbeddingProvider | null = null;
 try {
-  embeddingProvider = await createEmbeddingProviderFromEnv(config.embedding, {
+  embeddingProvider = await bootStep("embedding provider", () => createEmbeddingProviderFromEnv(config.embedding, {
     storedFormat: storedFormat(sqlite),
     hasChunks: hasChunks(sqlite),
     log: (message) => console.log(message),
-  });
+  }));
 } catch (err) {
   console.warn("Embedding provider unavailable, semantic search disabled:", err);
 }
 
-await canRenderPdfPages(embeddingProvider);
+await bootStep("PDF renderer check", () => canRenderPdfPages(embeddingProvider));
 let imageEmbeddingsPending = false;
 
 // Re-embed files whose vectors predate the current provider or vector format,
@@ -101,7 +105,7 @@ const embeddingMigration = provider
     cpuShare: migrationCpuShare(process.env.AGENT_FS_EMBEDDING_MIGRATION_CPU_SHARE),
     afterMigration: async () => {
       try {
-        imageEmbeddingsPending = await prepareImageEmbeddings(sqlite, provider);
+        imageEmbeddingsPending = await bootStep("image queue check", () => prepareImageEmbeddings(sqlite, provider));
       } catch (err) {
         console.error("image embedding preparation failed (will retry on next start):", err);
       }
@@ -116,10 +120,11 @@ if (!provider) prepareHtmlTextRefresh(sqlite);
 // unreachable store cannot hold the boot; the rest finishes in the background
 // and anything still unsettled is retried by the sweep below.
 const logIntent = (msg: string) => console.log(msg);
-await Promise.race([
+// The embedding migration above starts during this wait, so this duration includes its queue checks.
+await bootStep("interrupted writes", () => Promise.race([
   reconcileStorageIntents({ db, s3, embeddingProvider }, { log: logIntent }),
   Bun.sleep(5_000),
-]);
+]));
 // Ops that failed mid-way (a storage timeout that may still have landed) leave
 // their intent behind; settle those once they are a minute old.
 setInterval(() => {
@@ -141,6 +146,7 @@ const server = Bun.serve({
   idleTimeout: 60,
 });
 
+console.log(`boot: port open after ${Math.round(performance.now())} ms`);
 console.log(`agent-fs daemon running on http://${server.hostname}:${server.port}`);
 
 if (ftsMigrationPending) {
@@ -186,7 +192,7 @@ if (provider && embeddingMigration) {
 // Anonymized telemetry: `server.started` now, `server.heartbeat` every 24h
 // and once more on graceful shutdown.
 // Opt out with ANONYMIZED_TELEMETRY=false or DO_NOT_TRACK=1 (docs/telemetry.md).
-const stopTelemetry = startServerTelemetry(sqlite);
+const stopTelemetry = bootStep("usage counts", () => startServerTelemetry(sqlite));
 
 // Outbound webhooks. The worker runs only where AGENT_FS_WEBHOOK_WORKER is
 // set (exactly one process per database). Deliveries wait in SQLite until it
