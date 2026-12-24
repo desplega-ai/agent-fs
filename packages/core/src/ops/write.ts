@@ -5,14 +5,13 @@ import {
   getS3Key,
   assertExpectedVersion,
   getHeadContentHash,
-  createVersion,
   assertDriveBudget,
 } from "./versioning.js";
 import { detectMimeType } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
-import { indexBytesForSearch, indexContentForSearch } from "./search-index.js";
+import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
 import { withPathLock } from "./path-lock.js";
@@ -112,13 +111,13 @@ async function writeInternal(
 
     assertDriveBudget(ctx, size, [path]);
 
-    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       // 1. Write to S3
       const contentType = detectMimeType(path);
       const s3Result = await ctx.s3.putObject(s3Key, bytes, undefined, contentType);
 
-      // 2. Create version record
-      const version = await createVersion(ctx, {
+      // 2. Create version record and search index
+      const version = await createIndexedVersion(ctx, {
         path,
         s3VersionId: s3Result.versionId ?? "",
         operation: "write",
@@ -127,13 +126,7 @@ async function writeInternal(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      });
-
-      if (params.indexableText !== undefined) {
-        await indexContentForSearch(ctx, path, params.indexableText, contentType);
-      } else {
-        await indexBytesForSearch(ctx, path, bytes, contentType);
-      }
+      }, params.indexableText ?? bytes, settle);
 
       return withLinkWarnings(ctx, params, { version, path, size, contentHash, deduped: false });
     });
