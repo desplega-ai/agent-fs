@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { dispatchOp, resolveContext } from "@/core";
+import { dispatchOp, parseSource, resolveContext, SOURCE_HEADER } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import type { AppEnv } from "../types.js";
 import { resolveApiUrl } from "../public-url.js";
@@ -49,6 +49,7 @@ export function opsRoutes(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
       appUrl,
       apiUrl: resolveApiUrl(c, publicUrl),
       apiUrlSource: publicUrl ? ("configured" as const) : ("request" as const),
+      source: parseSource(c.req.header(SOURCE_HEADER)),
     };
 
     // upload-finish streams the whole object back to hash it, silent for longer

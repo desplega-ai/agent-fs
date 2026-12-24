@@ -139,6 +139,34 @@ describe("ApiClient", () => {
     expect(logResult.versions[0].message).toBe(message);
   });
 
+  test("AGENT_FS_SOURCE goes with every request, and a bad value is left out", async () => {
+    const seen: (string | null)[] = [];
+    const proxy = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen.push(req.headers.get("X-Agent-FS-Source"));
+        const { pathname, search } = new URL(req.url);
+        return fetch(`http://localhost:${port}${pathname}${search}`, req);
+      },
+    });
+    process.env.AGENT_FS_API_URL = `http://localhost:${proxy.port}`;
+    try {
+      const client = await makeClient();
+      process.env.AGENT_FS_SOURCE = "task:1";
+      await client.callOp(orgId, "write", { path: "/source.txt", content: "a" });
+      await client.putRaw(orgId, driveId, "/source.bin", new Uint8Array([1]));
+      process.env.AGENT_FS_SOURCE = "line\nbreak";
+      await client.get("/orgs");
+      delete process.env.AGENT_FS_SOURCE;
+      await client.get("/orgs");
+      expect(seen).toEqual(["task:1", "task:1", null, null]);
+    } finally {
+      delete process.env.AGENT_FS_SOURCE;
+      process.env.AGENT_FS_API_URL = `http://localhost:${port}`;
+      proxy.stop(true);
+    }
+  });
+
   test("setApiKey() changes auth", async () => {
     const client = await makeClient();
     client.setApiKey("af_invalid_key");

@@ -4,6 +4,8 @@ import {
   writeRaw,
   getHeadVersionRow,
   getS3Key,
+  parseSource,
+  SOURCE_HEADER,
 } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { normalizePath } from "@/core/ops/paths.js";
@@ -109,6 +111,7 @@ export function fileRoutes(
   //   - X-Agent-FS-Message: <message>  → version message
   //   - X-Agent-FS-Message-Encoding: percent → the message above is
   //     percent-encoded and must be decoded before use.
+  //   - X-Agent-FS-Source: <text>      → `data.source` of the file.changed webhook
   //
   // Reuses the in-process `writeRaw` helper, which enforces editor-or-better
   // drive RBAC (viewers get 403 PERMISSION_DENIED, matching the JSON `write`
@@ -208,6 +211,7 @@ export function fileRoutes(
       userId: user.id,
       embeddingProvider,
       appUrl,
+      source: parseSource(c.req.header(SOURCE_HEADER)),
     };
 
     const result = await writeRaw(ctx, {

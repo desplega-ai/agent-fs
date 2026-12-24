@@ -1,4 +1,4 @@
-import { getConfig } from "@/core";
+import { getConfig, parseSource, SOURCE_HEADER } from "@/core";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
@@ -113,6 +113,12 @@ export class ApiClient {
   private async fetchApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
     const extra = this.getExtraHeaders();
     const url = `${this.baseUrl}${path}`;
+    const source = parseSource(process.env.AGENT_FS_SOURCE);
+    if (source) {
+      const headers = new Headers(opts.headers);
+      headers.set(SOURCE_HEADER, source);
+      opts = { ...opts, headers };
+    }
     if (extra) {
       if (new URL(url).origin !== new URL(this.baseUrl).origin) {
         throw new ApiHeadersError("Extra headers can only be sent to the configured API origin");

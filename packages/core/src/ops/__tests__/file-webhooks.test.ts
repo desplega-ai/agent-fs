@@ -145,6 +145,22 @@ describe("file.changed webhook outbox", () => {
     expect(notified).toBe(expected.length);
   });
 
+  test("data.source is what the context says, and there is no key without it", async () => {
+    const { ctx, db } = createTestContext({ versioningEnabled: true });
+    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const task = { ...ctx, source: "task:1" };
+    await write(task, { path: "/a.md", content: "one" });
+    await edit(task, { path: "/a.md", old_string: "one", new_string: "two" });
+    await append(task, { path: "/a.md", content: "!" });
+    await mv(task, { from: "/a.md", to: "/b.md" });
+    await rm(task, { path: "/b.md" });
+    await write(ctx, { path: "/c.md", content: "none" });
+    const got = deliveries(db, hook).map((d) => d.envelope.data);
+    expect(got).toHaveLength(7);
+    expect(got.slice(0, 6).every((data) => data.source === "task:1")).toBe(true);
+    expect("source" in got[6]!).toBe(false);
+  });
+
   test("the delivery commits or rolls back with the version row", async () => {
     // Version write fails: no version, no delivery, no notify.
     {

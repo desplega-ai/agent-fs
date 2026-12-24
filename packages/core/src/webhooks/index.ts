@@ -39,6 +39,7 @@ export type {
   WebhookEnvelope,
   WebhookUserRef,
 } from "./outbox.js";
+export { parseSource, SOURCE_HEADER } from "./source.js";
 export {
   EgressDeniedError,
   isPrivateAddress,
