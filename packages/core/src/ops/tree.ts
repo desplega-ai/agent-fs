@@ -1,9 +1,10 @@
-import { eq, and, gte, inArray, lt, sql } from "drizzle-orm";
+import { eq, and, gte, lt, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, TreeParams, TreeResult, TreeEntry } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { normalizePrefix } from "./paths.js";
 import { foldersWithoutLiveRow, liveFolderPrefixes, readFolders } from "./path-kind.js";
+import { liveFileMetadata } from "./file-metadata.js";
 import type { S3Object } from "../storage/adapter.js";
 import { LocalStorageAdapter } from "../storage/local-adapter.js";
 
@@ -96,24 +97,7 @@ export async function tree(
     .map((object) => segments(object.key, s3Prefix))
     .filter((parts) => parts.length <= depth)
     .map((parts) => prefix + parts.join("/"))));
-  const dbFileMap = new Map<string, { size: number; author: string; modifiedAt: Date }>();
-  for (let offset = 0; offset < paths.length; offset += 400) {
-    const rows = ctx.db
-      .select({
-        path: schema.files.path,
-        size: schema.files.size,
-        author: schema.files.author,
-        modifiedAt: schema.files.modifiedAt,
-      })
-      .from(schema.files)
-      .where(and(
-        eq(schema.files.driveId, ctx.driveId),
-        inArray(schema.files.path, paths.slice(offset, offset + 400)),
-        eq(schema.files.isDeleted, false),
-      ))
-      .all();
-    for (const row of rows) dbFileMap.set(row.path, row);
-  }
+  const dbFileMap = liveFileMetadata(ctx.db, ctx.driveId, paths);
 
   // Build tree from flat S3 keys
   const root: TreeEntry[] = [];
