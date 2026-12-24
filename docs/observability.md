@@ -14,6 +14,8 @@ OTEL_EXPORTER_OTLP_HEADERS="signoz-ingestion-key=<key>"
 
 The server prints `[OTel] enabled for agent-fs-api`. Without the endpoint, the server and the CLI never load the OpenTelemetry SDK.
 
+That line does not prove that the data arrives: a failed export, for example with a wrong key, is silent. Set `OTEL_LOG_LEVEL=error` to log it.
+
 The CLI and `agent-fs mount` on macOS read the same variables. With the endpoint set, the CLI loads the SDK for each command that calls the API, and waits up to 1.5 s for the export before it exits. `agent-fs mcp` and the Linux mount helper export nothing themselves.
 
 | Variable | Default | Meaning |
