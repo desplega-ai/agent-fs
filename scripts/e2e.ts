@@ -8,7 +8,7 @@
  *   bun run scripts/e2e.ts "./packages/cli/dist/cli.js"
  *   bun run scripts/e2e.ts "agent-fs"
  */
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -1231,6 +1231,21 @@ async function runStandardTests(daemonUrl: string) {
     assert(result.version, 1);
     const cat = runJson("cat /hello.txt");
     assert(cat.content, "Hello, agent-fs!");
+    assert(run("read /hello.txt"), run("cat /hello.txt"));
+  });
+
+  await test("upload names the write command and writes nothing", () => {
+    const local = join(mkdtempSync(join(tmpdir(), "agent-fs-e2e-upload-")), "guess.md");
+    writeFileSync(local, "guessed");
+    const result = spawnSync(`${cmd} upload ${local} /guessed/guess.md`, {
+      shell: true,
+      encoding: "utf-8",
+      env: { ...testEnv(), AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`, AGENT_FS_API_KEY: apiKey },
+      timeout: 30_000,
+    });
+    assert(result.status, 1);
+    assertIncludes(result.stderr, `agent-fs write /guessed/guess.md --file ${local}`);
+    assert(runJson("ls /").entries.some((e: any) => e.name === "guessed"), false, "upload must not write");
   });
 
   await test("bare write shares metadata with slash-form stat and log", () => {
@@ -1459,6 +1474,7 @@ async function runStandardTests(daemonUrl: string) {
     const result = runJson("ls /");
     const names = result.entries.map((e: any) => e.name);
     assert(names.includes("hello.txt"), true, `Expected hello.txt in ls, got ${JSON.stringify(names)}`);
+    assert(run("list /"), run("ls /"));
   });
 
   // -- append --
