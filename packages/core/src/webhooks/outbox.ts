@@ -74,6 +74,8 @@ export interface FileChangedWebhookData {
   /** Bytes; null for a delete. */
   size: number | null;
   etag: string | null;
+  /** What the client says made the change. Omitted when it says nothing. Not verified. */
+  source?: string;
 }
 
 export type FileChangeOperation = "write" | "edit" | "append" | "delete" | "revert";
@@ -342,6 +344,7 @@ export function enqueueFileWebhooks(
     author: { id: ctx.userId, email: user?.email ?? null, displayName: user?.displayName ?? null },
     size: input.size,
     etag: input.etag,
+    ...(ctx.source ? { source: ctx.source } : {}),
   };
   const envelope: WebhookEnvelope<FileChangedWebhookData> = {
     type: "file.changed",

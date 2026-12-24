@@ -19,6 +19,8 @@ export interface OpContext {
   apiUrl?: string;
   /** Where `apiUrl` came from: `AGENT_FS_PUBLIC_URL`, or the request's Host. */
   apiUrlSource?: "configured" | "request";
+  /** The caller's own name for what makes the change (`parseSource`). Not verified. */
+  source?: string;
 }
 
 // --- Param types ---

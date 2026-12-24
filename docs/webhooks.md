@@ -132,7 +132,8 @@ A field with no value is `null`. Only `url`, `mentioned` and `thread` are left o
     "operation": "edit",
     "author": { "id": "…", "email": "ana@example.com", "displayName": "Ana" },
     "size": 1832,
-    "etag": "\"5d41402abc4b2a76b9719d911017c592\""
+    "etag": "\"5d41402abc4b2a76b9719d911017c592\"",
+    "source": "task:1234"
   }
 }
 ```
@@ -143,6 +144,9 @@ A field with no value is `null`. Only `url`, `mentioned` and `thread` are left o
 | `data.operation` | `write`, `edit`, `append`, `revert` or `delete`. A copy and the new path of a move are `write`. |
 | `data.author` | The user who made the version. |
 | `data.size`, `data.etag` | Size in bytes and storage etag of the new version. Both are `null` for a `delete`. |
+| `data.source` | What the client says made the change. Only present when the client sent it, see below. |
+
+To know which job or task wrote a file, set `AGENT_FS_SOURCE` in the environment of the CLI, for example `AGENT_FS_SOURCE=task:1234 agent-fs write /docs/plan.md --content "..."`. An HTTP client sends the header `X-Agent-FS-Source`. The value is 1 to 200 printable ASCII characters. Any other value is ignored and the write still works. agent-fs does not store it and does not check it: any client that may write can send any text, so do not use it to decide who may do something.
 
 The payload never carries file content. Fetch the file if you need it. Each version has its own `eventId`; an org webhook and a drive webhook that both match get the same one.
 

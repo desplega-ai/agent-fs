@@ -772,6 +772,10 @@ fusermount3 -u ~/mnt
 
 See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
+### Name what makes a change
+
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
+
 ### Extra API request headers
 
 Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests. A nonblank value replaces the `apiHeaders` map in the config file. Use `{}` to clear the map for one command. The CLI refuses reserved headers, including `Authorization`, `Range`, the `If-*` conditional headers, and `X-Agent-FS-*`. With extra headers set, it stops at redirects and reports recognized API error codes and HTTP status without proxy text.

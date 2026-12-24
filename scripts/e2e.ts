@@ -5040,13 +5040,15 @@ async function webhookSuite() {
      * block this process, so the in-process receiver could not answer the
      * daemon while the CLI waits (webhook test would time out).
      */
-    const cliAs = (key: string, args: string) =>
+    const cliAs = (key: string, args: string, env: Record<string, string> = {}) =>
       runAsync(`${cmd} --json --org ${orgId} --drive ${driveId} ${args}`, {
         ...b.env(),
         AGENT_FS_API_URL: daemonUrl,
         AGENT_FS_API_KEY: key,
+        ...env,
       });
-    const wh = async (args: string, key = b.apiKey): Promise<any> => JSON.parse(await cliAs(key, args));
+    const wh = async (args: string, key = b.apiKey, env?: Record<string, string>): Promise<any> =>
+      JSON.parse(await cliAs(key, args, env));
     const query = (sql: string, ...params: any[]): any[] => {
       const db = new Database(join(b.home, "agent-fs.db"), { readonly: true });
       try {
@@ -5268,7 +5270,7 @@ async function webhookSuite() {
       await wh(`write /site/index.html --content ${shQuote(secretText)}`);
       await wh(`write /sitemap.md --content ${shQuote(secretText)}`);
       await wh(`write /site/a.md --content ${shQuote(secretText)}`);
-      await wh(`append /site/a.md --content ${shQuote(" more")}`);
+      await wh(`append /site/a.md --content ${shQuote(" more")}`, b.apiKey, { AGENT_FS_SOURCE: "task:e2e" });
       await wh("mv /site/a.md /site/b.md");
       await wh("rm /site/index.html");
 
@@ -5302,6 +5304,7 @@ async function webhookSuite() {
         assert(h.json.data.driveId, driveId);
         assert(h.json.data.author.email, OWNER);
       }
+      sameList(got.map((h) => h.json.data.source ?? null), [null, null, "task:e2e", null, null, null], "file.changed source");
       assert(got[0].json.data.size, secretText.length);
       assert(typeof got[0].json.data.etag === "string", true, `Expected an etag, got ${got[0].json.data.etag}`);
       assert(got[5].json.data.size, null);

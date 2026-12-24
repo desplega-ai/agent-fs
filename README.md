@@ -53,6 +53,10 @@ bun run build
 agent-fs --help
 ```
 
+### Name what makes a change
+
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
+
 ### Extra API request headers
 
 Set `AGENT_FS_API_HEADERS` to a JSON object of HTTP header names and string values when the API needs additional credentials or other headers.
