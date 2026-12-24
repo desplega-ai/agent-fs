@@ -17,7 +17,7 @@ import { normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
 import { withPathLock } from "./path-lock.js";
 import { answerWithin } from "./answer-within.js";
-import { withStorageIntent } from "./storage-intent.js";
+import { hasStorageIntent, withStorageIntent } from "./storage-intent.js";
 
 /** Max file size: 10 MB. Protects SQLite FTS indexing and embedding costs. */
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -96,9 +96,11 @@ async function writeInternal(
       // No S3 PUT, no createVersion, no FTS5/embedding work, no mtime bump.
       // The server is the source of truth for hash, so this safely handles
       // FUSE-driven `touch`/idempotent-rewrite traffic.
+      // An open storage intent means an earlier op may have replaced the stored
+      // bytes: the sweep would then record those over this write, so store it.
       if (currentVersion > 0) {
         const headHash = await getHeadContentHash(ctx, path);
-        if (headHash !== null && headHash === contentHash) {
+        if (headHash !== null && headHash === contentHash && !hasStorageIntent(ctx, path)) {
           return withLinkWarnings(ctx, params, {
             version: currentVersion,
             path,
