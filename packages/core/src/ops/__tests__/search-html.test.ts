@@ -3,11 +3,12 @@ import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
 import { prepareEmbeddingMigration, prepareHtmlTextRefresh, runPendingEmbeddings } from "../../search/embedding-migration.js";
-import { indexFile } from "../../search/fts.js";
-import { createTestContext } from "../../test-utils.js";
+import { indexFile, indexedContent } from "../../search/fts.js";
+import { createTestContext, type MockS3Client } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import type { OpContext } from "../types.js";
 import { getS3Key } from "../versioning.js";
+import { writeRaw } from "../write.js";
 
 // An HTML page is indexed as the text a reader sees, and a page that declares
 // `noindex` stays out of search.
@@ -123,6 +124,63 @@ describe("HTML pages in search", () => {
     expect(await ftsPaths(ctx, "quay")).toEqual(["/report.html"]);
     expect(await ftsPaths(ctx, "ferry")).toEqual(["/copy.html"]);
     expect(await ftsPaths(ctx, "walrus")).toEqual([]);
+  });
+
+  // A long page is read in slices, and other requests run between them.
+  const LONG = page("<b>jetty</b> ".repeat(20_000));
+  const changes: Record<string, (ctx: OpContext) => Promise<unknown>> = {
+    write: (ctx) => dispatchOp(ctx, "write", { path: "/a.html", content: LONG }),
+    "raw write": (ctx) => writeRaw(ctx, { path: "/a.html", bytes: new TextEncoder().encode(LONG) }),
+    edit: (ctx) => dispatchOp(ctx, "edit", { path: "/a.html", old_string: "pontoon", new_string: LONG }),
+    append: (ctx) => dispatchOp(ctx, "append", { path: "/a.html", content: LONG }),
+    revert: (ctx) => dispatchOp(ctx, "revert", { path: "/a.html", version: 1 }),
+    cp: (ctx) => dispatchOp(ctx, "cp", { from: "/long.html", to: "/a.html" }),
+    mv: (ctx) => dispatchOp(ctx, "mv", { from: "/long.html", to: "/a.html" }),
+    "upload-finish": async (ctx) => {
+      const size = LONG.length;
+      const { uploadId } = (await dispatchOp(ctx, "upload-start", { path: "/a.html", size })) as { uploadId: string };
+      (ctx.s3 as MockS3Client).uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/a.html"), uploadId, 1, LONG);
+      await dispatchOp(ctx, "upload-finish", { path: "/a.html", uploadId, size });
+    },
+  };
+  // cp, mv and upload-finish store the object first: they read the page back from storage.
+  const readsBeforeStoring = ["write", "raw write", "edit", "append", "revert"];
+  test.each(Object.keys(changes))("%s of a long page: others see its version and its text at the same time", async (name) => {
+    const { ctx } = createTestContext({ versioningEnabled: true });
+    for (const path of ["/a.html", "/long.html"]) await dispatchOp(ctx, "write", { path, content: LONG });
+    await dispatchOp(ctx, "write", { path: "/a.html", content: page("pontoon") });
+
+    const versions = raw(ctx.db).query("SELECT count(*) AS n FROM file_versions WHERE path = '/a.html'");
+    const seen = new Set<string>();
+    let turns = 0;
+    let done = false;
+    let storedAhead = 0;
+    const key = getS3Key(ctx.orgId, ctx.driveId, "/a.html");
+    const change = changes[name](ctx).finally(() => { done = true; });
+    for (; !done; turns++) {
+      const stored = new TextDecoder().decode((await ctx.s3.getObject(key)).body);
+      if (stored.includes("jetty") && (versions.get() as { n: number }).n === 2) storedAhead++;
+      const text = indexedContent(ctx.db, { path: "/a.html", driveId: ctx.driveId }) ?? "";
+      seen.add(`${(versions.get() as { n: number }).n} versions, ${text.includes("jetty") ? "new" : "old"} text`);
+      await Bun.sleep(0);
+    }
+    await change;
+    expect(turns).toBeGreaterThan(3);
+    seen.delete("3 versions, new text");
+    expect([...seen]).toEqual(["2 versions, old text"]);
+    if (readsBeforeStoring.includes(name)) expect(storedAhead).toBe(0);
+    expect(await ftsPaths(ctx, "jetty")).toContain("/a.html");
+  });
+
+  test("a page changed while its text is read leaves no old text in search", async () => {
+    const { ctx } = createTestContext();
+    const first = (path: string) => dispatchOp(ctx, "write", { path, content: LONG });
+    await Promise.all([first("/over.html"), dispatchOp(ctx, "write", { path: "/over.html", content: page("pontoon") })]);
+    expect(await ftsPaths(ctx, "pontoon")).toEqual(["/over.html"]);
+    expect(await ftsPaths(ctx, "jetty")).toEqual([]);
+
+    await Promise.all([first("/gone.html"), dispatchOp(ctx, "rm", { path: "/gone.html" })]);
+    expect(await ftsPaths(ctx, "jetty")).toEqual([]);
   });
 
   test("an HTML page with no text stays searchable by nothing", async () => {

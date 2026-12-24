@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, spyOn } from "bun:test";
 import { write, writeRaw } from "../write.js";
 import { rm } from "../rm.js";
 import { extractMarkdownLinkTargets, resolveLinkTarget, MAX_LINK_TARGETS } from "../md-links.js";
@@ -109,6 +109,22 @@ describe("write: markdown link warnings", () => {
     const result = await write(ctx, { path: REPORT, content: links.join("\n") });
 
     expect(result.warnings).toHaveLength(MAX_LINK_TARGETS);
+  });
+
+  test("a target that repeats is decoded once, and the warning names its first link", async () => {
+    const { ctx } = createTestContext();
+    const links = Array.from({ length: 1_000 }, (_, i) => `[l](50%.md?v=${i}) [again](50%.md#part-${i})`);
+    const decode = spyOn(globalThis, "decodeURIComponent");
+    try {
+      const result = await write(ctx, { path: REPORT, content: `${links.join("\n")}\n[top](#50%.md) [other](51%.md)` });
+      expect(result.warnings?.map((w) => [w.link, w.resolvedPath])).toEqual([
+        ["50%.md?v=0", "/reports/50%.md"],
+        ["51%.md", "/reports/51%.md"],
+      ]);
+      expect(decode).toHaveBeenCalledTimes(2);
+    } finally {
+      decode.mockRestore();
+    }
   });
 });
 

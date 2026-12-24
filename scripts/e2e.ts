@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { Database } from "bun:sqlite";
 import { Webhook } from "standardwebhooks";
+import { MINIO_IMAGE } from "../packages/cli/src/commands/onboard.js";
 import { NfsRpcClient } from "../packages/cli/src/nfs/rpc-test-client.js";
 
 // ---------------------------------------------------------------------------
@@ -64,7 +65,11 @@ const useDockerFuse =
 
 const containerName = `agent-fs-e2e-${process.pid}-${Date.now()}`;
 const fuseContainerName = `${containerName}-fuse`;
-const fuseImageTag = "agent-fs-e2e-fuse:local";
+// CI sets both: an image that it built (with a layer cache), and the helper that it built, as a path
+// under /work. Without them the harness builds the image, and the helper inside it.
+const prebuiltFuseImage = process.env.AGENT_FS_E2E_FUSE_IMAGE;
+const prebuiltFuseBin = process.env.AGENT_FS_E2E_FUSE_BIN;
+const fuseImageTag = prebuiltFuseImage || "agent-fs-e2e-fuse:local";
 const testDir = join(tmpdir(), containerName);
 const primaryStorageRoot = join(testDir, "storage");
 let minioPort = "";
@@ -567,7 +572,7 @@ async function setup() {
         `-p 0:9000 ` +
         `-e MINIO_ROOT_USER=minioadmin ` +
         `-e MINIO_ROOT_PASSWORD=minioadmin ` +
-        `minio/minio server /data`,
+        MINIO_IMAGE,
       { stdio: "pipe" },
     );
 
@@ -760,7 +765,7 @@ async function setupFuse(): Promise<boolean> {
 
   // 1. Build the FUSE runner image (cached locally between runs).
   try {
-    execSync(
+    if (!prebuiltFuseImage) execSync(
       `docker build -f scripts/docker/Dockerfile.e2e-fuse -t ${fuseImageTag} .`,
       { stdio: ["ignore", "pipe", "pipe"], timeout: 600_000 },
     );
@@ -800,7 +805,7 @@ async function setupFuse(): Promise<boolean> {
         `-v ${fuseContainerName}-nm-core:/work/packages/core/node_modules ` +
         `-v ${fuseContainerName}-nm-server:/work/packages/server/node_modules ` +
         `-v ${fuseContainerName}-nm-mcp:/work/packages/mcp/node_modules ` +
-        `-v ${fuseContainerName}-target:/work/target ` +
+        (prebuiltFuseBin ? "" : `-v ${fuseContainerName}-target:/work/target `) +
         `-w /work ` +
         `${fuseImageTag}`,
       { stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
@@ -821,7 +826,7 @@ async function setupFuse(): Promise<boolean> {
 
   // 4. Build the FUSE helper inside the container (cargo, debug profile for speed).
   try {
-    execSync(
+    if (!prebuiltFuseBin) execSync(
       `docker exec ${fuseContainerName} bash -lc 'cd /work/packages/fuse-helper && cargo build --release 2>&1 | tail -3'`,
       { stdio: ["ignore", "pipe", "pipe"], timeout: 600_000 },
     );
@@ -849,7 +854,7 @@ async function setupFuse(): Promise<boolean> {
   //    it via its container name + internal port 9000.
   const inEnv = [
     `AGENT_FS_HOME=/root/.agent-fs`,
-    `AGENT_FS_FUSE_BIN=/work/target/release/agent-fs-fuse`,
+    `AGENT_FS_FUSE_BIN=${prebuiltFuseBin || "/work/target/release/agent-fs-fuse"}`,
     `S3_ENDPOINT=http://${containerName}:9000`,
     `S3_BUCKET=agentfs`,
     `S3_ACCESS_KEY_ID=minioadmin`,
@@ -964,7 +969,10 @@ EOF`,
 
 /** Helper: env-loaded `agent-fs` invocation inside the FUSE container. */
 function inFs(cmdStr: string, opts: { allowFailure?: boolean; timeoutMs?: number } = {}): string {
-  return runFuseCmd(`source /root/.agent-fs/test-env.sh && cd /work && bun run packages/cli/src/index.ts ${cmdStr}`, opts);
+  // With both in its env the helper talks HTTP, also without --remote. These cases test the daemon's socket;
+  // scripts/e2e-remote-mount.ts tests HTTP.
+  const env = cmdStr.startsWith("mount ") ? "unset AGENT_FS_API_URL AGENT_FS_API_KEY && " : "";
+  return runFuseCmd(`source /root/.agent-fs/test-env.sh && ${env}cd /work && bun run packages/cli/src/index.ts ${cmdStr}`, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -5858,7 +5866,9 @@ async function runFuseTests() {
   await setupFuse();
   if (!fuseReady) {
     console.log(`  ⊘ FUSE harness not ready: ${fuseSkipReason}`);
-    console.log(`  ⊘ All 10 FUSE test cases will be skipped.`);
+    console.log(`  ⊘ All FUSE test cases will be skipped.`);
+    // Alone, a run with every case skipped must not look like a pass.
+    if (fuseOnly) failures.push("FUSE harness");
   } else {
     console.log(`  FUSE container: ${fuseContainerName} (image: ${fuseImageTag})`);
     // Bug 2: start from a known-clean /mnt/agent-fs so the first test

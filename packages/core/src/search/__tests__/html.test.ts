@@ -28,9 +28,10 @@ const PAGE = `<!doctype html>
 </html>`;
 
 describe("extractHtmlText", () => {
-  const { text, noindex } = extractHtmlText(PAGE);
+  const extracted = extractHtmlText(PAGE);
 
-  test("keeps what a reader sees, one block per line", () => {
+  test("keeps what a reader sees, one block per line", async () => {
+    const { text, noindex } = await extracted;
     expect(text).toBe(
       [
         "Harbour report & notes",
@@ -56,36 +57,73 @@ describe("extractHtmlText", () => {
     expect(noindex).toBe(false);
   });
 
-  test("drops markup, styles, scripts, comments, templates and noscript", () => {
+  test("drops markup, styles, scripts, comments, templates and noscript", async () => {
+    const { text } = await extracted;
     for (const hidden of ["<", "doctype", "c0ffee", "walrus", "pelicans", "heron", "cormorant", "base64", "viewBox"]) {
       expect(text).not.toContain(hidden);
     }
   });
 
-  test("inline elements do not break a word or join two", () => {
-    expect(extractHtmlText("<p>un<b>break</b>able <i>two</i> <u>words</u></p>").text).toBe("unbreakable two words");
+  test("inline elements do not break a word or join two", async () => {
+    expect((await extractHtmlText("<p>un<b>break</b>able <i>two</i> <u>words</u></p>")).text).toBe("unbreakable two words");
   });
 
-  test("pre keeps its lines", () => {
-    expect(extractHtmlText("<pre>one\n  two</pre>").text).toBe("one\ntwo");
+  test("pre keeps its lines", async () => {
+    expect((await extractHtmlText("<pre>one\n  two</pre>")).text).toBe("one\ntwo");
   });
 
-  test("text with no markup and an empty page", () => {
-    expect(extractHtmlText("just words").text).toBe("just words");
-    expect(extractHtmlText("").text).toBe("");
-    expect(extractHtmlText("<html><head><style>p{}</style></head><body><script>1</script></body></html>").text).toBe("");
+  test("text with no markup and an empty page", async () => {
+    expect((await extractHtmlText("just words")).text).toBe("just words");
+    expect((await extractHtmlText("")).text).toBe("");
+    expect((await extractHtmlText("<html><head><style>p{}</style></head><body><script>1</script></body></html>")).text).toBe("");
   });
 
-  test("an unclosed script hides the rest, as in a browser", () => {
-    expect(extractHtmlText("<p>seen</p><script>if (a < b) { <p>unseen</p>").text).toBe("seen");
+  test("an unclosed script hides the rest, as in a browser", async () => {
+    expect((await extractHtmlText("<p>seen</p><script>if (a < b) { <p>unseen</p>")).text).toBe("seen");
   });
 
-  test("a character reference split across parser chunks is decoded", () => {
+  test("a character reference split across parser chunks is decoded", async () => {
     // Text nodes over the parser's buffer arrive in several chunks.
     const long = "tide &amp; moon ".repeat(20_000);
-    const out = extractHtmlText(`<p>${long}</p>`).text;
+    const out = (await extractHtmlText(`<p>${long}</p>`)).text;
     expect(out).not.toContain("&amp;");
     expect(out.length).toBe("tide & moon ".length * 20_000 - 1);
+  });
+
+  describe("a page longer than one slice", () => {
+    // Each section ends where the clean-up or the decoder could cut wrongly: whitespace
+    // that only `pre` keeps, references with no space between them, one word on its own.
+    const SECTION = "<h2>Berth &amp; pier</h2><p>north  <b>quay</b>\n side</p><pre>tide \n \n low\t</pre><p>&nbsp;&#8364;&amp;&nbsp;</p><p>end</p>";
+
+    test("gives the text of its sections, whatever the cuts fall on", async () => {
+      const one = (await extractHtmlText(SECTION)).text;
+      expect(one).toBe("Berth & pier\n\nnorth quay side\n\ntide\n\nlow\t\n\n€&\n\nend");
+      const many = 3_000;
+      expect((await extractHtmlText(SECTION.repeat(many))).text).toBe(Array(many).fill(one).join("\n\n"));
+    });
+
+    test.each([
+      ["references with no space", "&#8364;".repeat(40_000), "€".repeat(40_000)],
+      ["one word", "a".repeat(300_000), "a".repeat(300_000)],
+      ["blank lines in the middle", `a${" \n".repeat(150_000)}b`, `a${"\n".repeat(150_000)}b`],
+      ["blank lines at the end", `${"a ".repeat(50_000)}\n \n<b>b</b>`, `${"a ".repeat(50_000).trimEnd()}\n\nb`],
+      ["blank lines at the start", `<i>a</i>${" \n".repeat(150_000)}b`, `a${"\n".repeat(150_000)}b`],
+    ])("one long text node: %s", async (_, html, expected) => {
+      const { text } = await extractHtmlText(`<pre>${html}</pre>`);
+      expect(text === expected).toBe(true);
+    });
+
+    test("other work runs while it is read", async () => {
+      const html = SECTION.repeat(20_000);
+      let turns = 0;
+      const timer = setInterval(() => { turns++; }, 0);
+      try {
+        await extractHtmlText(html);
+      } finally {
+        clearInterval(timer);
+      }
+      expect(turns).toBeGreaterThan(3);
+    });
   });
 
   describe("noindex", () => {
@@ -106,8 +144,8 @@ describe("extractHtmlText", () => {
       ['<template><meta name="robots" content="noindex"></template>', false],
       ['<p>&lt;meta name="robots" content="noindex"&gt;</p>', false],
       ['<script>document.write(\'<meta name="robots" content="noindex">\')</script>', false],
-    ])("%s → %p", (html, expected) => {
-      expect(extractHtmlText(html).noindex).toBe(expected);
+    ])("%s → %p", async (html, expected) => {
+      expect((await extractHtmlText(html)).noindex).toBe(expected);
     });
   });
 });
@@ -123,9 +161,9 @@ describe("decodeHtmlEntities", () => {
     expect(decodeHtmlEntities("the pier&#146;s &#128;5 fee &#x97; daily")).toBe("the pier\u2019s \u20ac5 fee \u2014 daily");
   });
 
-  test("a long script is dropped without being kept in memory as text", () => {
+  test("a long script is dropped without being kept in memory as text", async () => {
     const script = `<script>${"var gauge = 'walrus';\n".repeat(200_000)}</script>`;
-    expect(extractHtmlText(`<p>before</p>${script}<p>after</p>`).text).toBe("before\n\nafter");
+    expect((await extractHtmlText(`<p>before</p>${script}<p>after</p>`)).text).toBe("before\n\nafter");
   });
 
   test("a numeric reference needs no semicolon", () => {

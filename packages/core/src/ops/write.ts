@@ -7,7 +7,7 @@ import {
   getHeadContentHash,
   assertDriveBudget,
 } from "./versioning.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
@@ -117,11 +117,12 @@ async function writeInternal(
       }
     }
 
+    const contentType = detectMimeType(path);
+    const page = await htmlPageText(params.indexableText ?? bytes, contentType);
     assertDriveBudget(ctx, size, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       // 1. Write to S3
-      const contentType = detectMimeType(path);
       const s3Result = await ctx.s3.putObject(s3Key, bytes, undefined, contentType);
 
       // 2. Create version record and search index
@@ -134,7 +135,7 @@ async function writeInternal(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      }, params.indexableText ?? bytes, settle);
+      }, params.indexableText ?? bytes, settle, page);
 
       return withLinkWarnings(ctx, params, { version, path, size, contentHash, deduped: false });
     });
