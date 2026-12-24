@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createDatabase, schema, type DB } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
-import { listDrives } from "../../identity/drives.js";
+import { createDrive, listDrives } from "../../identity/drives.js";
 import { MockS3Client } from "../../test-utils.js";
 import { search } from "../../ops/search.js";
 import { vecSearch } from "../../ops/vec-search.js";
@@ -201,6 +201,49 @@ describe("vector search worker", () => {
     await search(remote, params);
     await search(remote, params);
     expect(calls).toBe(8);
+  });
+
+  test("looks up the chunks of a small drive and scans for a larger one, with the same results", async () => {
+    const { db, path, driveId, query, orgId } = setup(4);
+    const sqlite = raw(db);
+    const small = createDrive(db, { orgId, name: "small" }).id;
+    sqlite.run("UPDATE files SET drive_id = ? WHERE path IN ('/f1.md', '/f2.md')", [small]);
+    sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f1.md'", [small]);
+    sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f2.md' AND chunk_index = 0", [small]);
+    // Two chunks at the same distance, also across the limit of the first case.
+    sqlite.run("UPDATE chunk_vectors SET embedding = (SELECT embedding FROM chunk_vectors WHERE chunk_id = 6) WHERE chunk_id = 5");
+    // Fill 2 vec0 blocks and start a third, so that a drive with up to 4 chunks is small.
+    sqlite.transaction(() => {
+      for (let id = 100; id < 2200; id++) sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
+    })();
+    // Nearest to the last chunk of the small drive, so that id order is not distance order.
+    const far = query.slice();
+    far[1] = 2;
+    const cases = [
+      { driveId: small, query: far, k: 2, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: ["/f1.md"] },
+      { driveId, query: far, k: 9, excludedPaths: [] },
+    ];
+    const exact = await Promise.all(cases.map((params) => runKnn(sqlite, params)));
+    expect(exact.map((rows) => rows.length)).toEqual([2, 4, 1, 6]);
+
+    // Mark the rows of the scan: equal results alone do not tell the two apart.
+    const post = Worker.prototype.postMessage;
+    const spy = spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, msg) {
+      if (msg.type === "open") msg = { ...msg, sql: `SELECT chunk_id, -1 AS distance FROM (${msg.sql})` };
+      return post.call(this, msg);
+    });
+    try {
+      startVectorSearchWorker(sqlite, path, { log: () => {} });
+      for (const i of [0, 1, 2]) expect(await runKnn(sqlite, cases[i])).toEqual(exact[i]);
+      expect((await runKnn(sqlite, cases[3])).map((row) => row.distance)).toEqual(Array(6).fill(-1));
+      sqlite.run("UPDATE files SET is_deleted = 1 WHERE path = '/f1.md'");
+      expect(await runKnn(sqlite, cases[0])).toEqual(exact[2]);
+    } finally {
+      spy.mockRestore();
+      stopVectorSearchWorker(sqlite);
+    }
   });
 
   test("sees rows committed after it opened", async () => {
