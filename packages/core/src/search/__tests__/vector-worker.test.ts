@@ -129,6 +129,23 @@ describe("vector search worker", () => {
     expect(plans.some(p => p.includes("SEARCH content_chunks USING INTEGER PRIMARY KEY"))).toBe(true);
   });
 
+  test("reads chunks only until it has enough files, also when one file holds the nearest ones", async () => {
+    const { db, driveId, query } = setup(10);
+    let reads = 0;
+    const traced = drizzle(raw(db), { schema, logger: { logQuery() { reads++; } } });
+    const paths = async () => (await findVectorCandidates(traced, driveId, query, 2)).map((c) => c.path);
+
+    // 2 files x 8 = 16 hits, read 4 at a time: 3 chunks of /f0.md, then 1 of /f1.md.
+    expect(await paths()).toEqual(["/f0.md", "/f1.md"]);
+    expect(reads).toBe(1);
+
+    // /f0.md takes the first 9 hits, so the second file is in the third step.
+    raw(db).run("UPDATE content_chunks SET file_path = '/f0.md', chunk_index = id WHERE file_path IN ('/f1.md', '/f2.md')");
+    reads = 0;
+    expect(await paths()).toEqual(["/f0.md", "/f3.md"]);
+    expect(reads).toBe(3);
+  });
+
   test("respects the query, drive, limit, exclusions and commits on repeated scans", async () => {
     const { db, path, driveId, query } = setup(4);
     const sqlite = raw(db);

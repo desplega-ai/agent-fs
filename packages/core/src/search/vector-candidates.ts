@@ -49,7 +49,11 @@ export async function findVectorCandidates(
 
     if (hits.length === 0) break;
     const before = candidates.length;
-    addDistinctFiles(db, driveId, hits, limit, candidates, selectedPaths);
+    // The nearest hits usually hold enough files, so read the chunks in steps on
+    // the main thread and stop there.
+    for (let i = 0; i < hits.length && candidates.length < limit; i += 2 * limit) {
+      addDistinctFiles(db, driveId, hits.slice(i, i + 2 * limit), limit, candidates, selectedPaths);
+    }
     // Fewer hits than asked for: every remaining chunk was seen.
     if (hits.length < k || candidates.length === before) break;
   }
@@ -66,7 +70,6 @@ function addDistinctFiles(
   candidates: VectorCandidate[],
   selectedPaths: Set<string>
 ): void {
-  if (hits.length === 0) return;
   const matches = db
     .select({
       id: schema.contentChunks.id,
