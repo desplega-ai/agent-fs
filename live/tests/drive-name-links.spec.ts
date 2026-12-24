@@ -46,6 +46,7 @@ async function installFixture(
     if (p === "/auth/me") json = { userId: "qa", email: "qa@example.test", defaultOrgId: opts.scopedOrgId ?? "o1", defaultDriveId: opts.scopedOrgId ? "d4" : "d1", scopedOrgId: opts.scopedOrgId }
     else if (p === "/orgs") {
       if (opts.failOrgs) return route.fulfill({ status: 500, json: { error: "boom" } })
+      if (opts.scopedOrgId) return route.fulfill({ status: 403, json: { error: "PERMISSION_DENIED" } })
       json = { orgs }
     } else if (/^\/orgs\/[^/]+$/.test(p)) json = orgs.find((o) => o.id === p.split("/")[2])
     else if (p.endsWith("/drives")) {
@@ -142,6 +143,38 @@ test("a drive only on the admin's manageable list resolves on Members", async ({
   // It is not a drive to browse.
   await page.goto("/file/acme/hidden/")
   await expect(page.getByText("None of your drives is “hidden” in “acme”.")).toBeVisible()
+})
+
+test("a reload by name reads the file while the names resolve, and shows it only once they did", async ({ page }) => {
+  const fx = await installFixture(page)
+  await page.goto("/file/acme/docs/notes.md")
+  await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible()
+
+  // The org list hangs: the read starts anyway, and nothing is shown from it.
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => { answer = resolve })
+  await page.route("http://fixture.test/orgs", async (route) => { await held; await route.fallback() })
+  fx.ops.length = 0
+  await page.reload()
+  await expect.poll(() => fx.ops.map((o) => `${o.op} ${o.drive}`)).toContain("signed-url o1")
+  await expect(page.getByRole("heading", { name: "Notes" })).toHaveCount(0)
+  answer()
+  await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible()
+})
+
+test("names that moved to another drive since the last visit never show the old drive's file", async ({ page }) => {
+  await installFixture(page)
+  await page.addInitScript(() => localStorage.setItem("agent-fs-last-drive", JSON.stringify(["qa", "solo", "team notes", "o1", "d1"])))
+  await page.route("http://fixture.test/orgs/o1/ops", (route) =>
+    route.request().postDataJSON().op === "signed-url" ? route.fulfill({ json: { url: "http://fixture.test/old" } }) : route.fallback())
+  await page.route("http://fixture.test/old", (route) => route.fulfill({ body: "# Old drive", contentType: "text/plain" }))
+
+  const oldRead = page.waitForResponse("http://fixture.test/old")
+  await page.goto("/file/solo/team%20notes/notes.md")
+  await oldRead
+  await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Old drive" })).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("agent-fs-last-drive")!))).toEqual(["qa", "solo", "team notes", "o3", "d4"])
 })
 
 test("a name pair two drives share asks which one, by ID", async ({ page }) => {

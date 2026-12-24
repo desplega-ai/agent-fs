@@ -1,6 +1,7 @@
 import { getConfig } from "@/core/config.js";
 import { parseSource, SOURCE_HEADER } from "@/core/webhooks/source.js";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
+import { fetchWithTrace } from "@/core/otel.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
@@ -130,7 +131,7 @@ export class ApiClient {
       // A redirect could forward custom credentials. Turn off Bun's wire log too.
       opts = { ...opts, headers, redirect: "manual", verbose: false };
     }
-    const res = await fetch(url, opts);
+    const res = await fetchWithTrace(url, opts);
     if (extra && !res.ok) {
       throw await safeApiError(res, context);
     }

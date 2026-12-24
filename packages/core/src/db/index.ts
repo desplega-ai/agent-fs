@@ -59,6 +59,10 @@ export function createDatabase(dbPath?: string): ReturnType<typeof drizzle> {
   // Enable WAL mode for concurrent reads during async embedding writes
   sqlite.exec("PRAGMA journal_mode=WAL;");
   sqlite.exec("PRAGMA foreign_keys=ON;");
+  // sqlite-vec keeps 1,024 vectors in one 3 MB value and SQLite reads it from
+  // the start for each vector. The default 2 MB page cache cannot hold it, so
+  // every chunk stored or deleted read it from the file again.
+  sqlite.exec("PRAGMA cache_size=-8000;");
 
   // Create all tables (idempotent)
   sqlite.exec(CREATE_TABLES_SQL);
