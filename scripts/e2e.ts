@@ -5906,8 +5906,28 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
-  // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
-  await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
+  // 3d. A save that the server refuses is an error of close(), and the bytes stay on this machine.
+  await fuseTest("a refused save fails the close and keeps the bytes; an empty new file is stored", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const dir = "/mnt/agent-fs/current";
+    runFuseCmd(`echo old > ${dir}/lost.md`);
+    const out = runFuseCmd(
+      `perl -e 'open(F, ">>", "${dir}/lost.md") or die; print F "mine\\n"; system("echo other >> ${dir}/lost.md"); close(F) or exit 5'`,
+      { allowFailure: true },
+    );
+    assertIncludes(out, "EXIT=5", "close must report the conflict");
+    assert(runFuseCmd(`cat /root/.agent-fs/unsaved/*-lost.md | tr '\\n' ' '`).trim(), "old mine");
+    runFuseCmd(`bash -c 'for i in 1 2 3; do echo $i; echo warn >&2; done' > ${dir}/build.log 2>&1`);
+    assert(JSON.parse(inFs(`--json stat /build.log`)).currentVersion, 1);
+    runFuseCmd(`: > ${dir}/empty.md`);
+    assert(JSON.parse(inFs(`--json stat /empty.md`)).size, 0);
+    inFs(`umount /mnt/agent-fs`);
+  });
+
+  // 4. Conflict: two parallel writers → exactly one wins, and the bytes of the other are kept.
+  await fuseTest("conflict: parallel writers → 1 winner + 1 kept copy", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
     inFs(`mount /mnt/agent-fs`);
     await Bun.sleep(500);
@@ -5919,10 +5939,8 @@ async function runFuseTests() {
       { allowFailure: true, timeoutMs: 15_000 },
     );
     await Bun.sleep(500);
-    const conflicts = runFuseCmd(`cat /mnt/agent-fs/.agent-fs/conflicts.ndjson 2>/dev/null || echo ''`, { allowFailure: true });
-    const conflictLines = conflicts.split("\n").filter((l) => l.trim().length > 0).length;
-    // We expect at least 1 conflict record. Implementation may emit 1 or many depending on close ordering.
-    assert(conflictLines >= 1, true, `expected ≥1 conflict record, got ${conflictLines} (${conflicts.slice(0, 200)})`);
+    const kept = runFuseCmd(`ls /root/.agent-fs/unsaved | grep -c -- '-race.md$' || true`).trim();
+    assert(kept, "1", "the refused writer's bytes must be kept");
     // The on-disk file is one of the two contents (not empty).
     const head = runFuseCmd(`cat /mnt/agent-fs/current/race.md`, { allowFailure: true });
     assert(head === "A" || head === "B" || head === "seed", true, `expected winner content, got ${JSON.stringify(head)}`);
