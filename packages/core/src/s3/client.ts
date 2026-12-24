@@ -161,6 +161,9 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       endpoint: config.publicEndpoint ?? config.endpoint,
       credentials: this.credentialProvider,
       forcePathStyle: true,
+      // A presigned URL is signed before its body exists. The SDK default would sign the
+      // checksum of an empty body into a part URL, and the store then refuses the part.
+      requestChecksumCalculation: "WHEN_REQUIRED",
     });
     this.versioningEnabled = config.versioningEnabled ?? false;
   }
