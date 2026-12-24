@@ -2,13 +2,12 @@ import { createHash } from "node:crypto";
 import type { OpContext, EditParams, EditResult } from "./types.js";
 import {
   getS3Key,
-  createVersion,
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError, EditConflictError } from "../errors.js";
-import { detectMimeType, indexableTextOf } from "./mime.js";
-import { indexContentForSearch } from "./search-index.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
+import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -70,10 +69,10 @@ export async function edit(
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
-    const text = await indexableTextOf(newContent, contentType);
+    const page = await htmlPageText(newContent, contentType);
 
     assertDriveBudget(ctx, size, [path]);
-    return withStorageIntent(ctx, [{ path, op: "edit", message: params.message }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "edit", message: params.message }], async (settle) => {
       const s3Result = await ctx.s3.putObject(s3Key, newContent, undefined, contentType);
 
       // 4. Create version with diff summary
@@ -82,7 +81,7 @@ export async function edit(
         new: params.new_string,
       });
 
-      const version = await createVersion(ctx, {
+      const version = await createIndexedVersion(ctx, {
         path,
         s3VersionId: s3Result.versionId ?? "",
         operation: "edit",
@@ -92,9 +91,7 @@ export async function edit(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      });
-
-      await indexContentForSearch(ctx, path, text);
+      }, newContent, settle, page);
 
       return { version, path, changes: 1 };
     });

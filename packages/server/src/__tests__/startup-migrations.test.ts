@@ -97,6 +97,9 @@ describe("startup path normalization migration", () => {
         expect(output).toContain(
           "file path migration: 1 renamed, 0 merged, 0 versions renumbered, 0 comments remapped, 0 skipped"
         );
+        for (const step of ["code loaded after", "open database took", "bare path check took", "interrupted writes took", "port open after"]) {
+          expect(output).toMatch(new RegExp(`^boot: ${step} \\d+ ms$`, "m"));
+        }
 
         let health: Response | undefined;
         const deadline = Date.now() + 5_000;

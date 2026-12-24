@@ -62,7 +62,7 @@ describe("grep reads the index inside its worker", () => {
   test("same matches as posting the rows, without a main-thread read", async () => {
     const { file, memory, sqlite } = setup(DOCS);
     forbidMainThreadRead(sqlite);
-    for (const path of ["/", "/a_b", "/docs", "/Docs/", "/nothing"]) {
+    for (const path of ["/", "/a_b", "/docs", "/Docs/", "/top.txt", "/nothing"]) {
       for (const pattern of ["beta", "^beta$", "^$", "語", "(alpha|gamma)", "absent"]) {
         const got = await grep(file, { path, pattern });
         expect(got, `${path} ${pattern}`).toEqual(await grep(memory, { path, pattern }));

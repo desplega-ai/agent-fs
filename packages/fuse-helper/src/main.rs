@@ -100,6 +100,7 @@ fn main() -> Result<()> {
     // touch `Self`. We pick `UnixIpcClient` so we don't have to spell out
     // the trait-object form.
     AgentFsFs::<UnixIpcClient>::gc_dead_pid_dirs(&home);
+    AgentFsFs::<UnixIpcClient>::gc_unsaved(&home);
 
     // Build a multi-thread runtime separate from the FUSE thread.
     let runtime = tokio::runtime::Builder::new_multi_thread()

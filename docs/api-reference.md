@@ -186,6 +186,8 @@ The raw route preserves bytes exactly. Text indexing runs only for valid, indexa
 
 `GET /raw` sends `Accept-Ranges: bytes` and honors one `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`: `206 Partial Content` with `Content-Range`, and the same `ETag` and `X-Agent-FS-*` headers as a whole read. A range outside the file returns `416` with `Content-Range: bytes */<size>`. Several ranges or another unit are ignored (`200`, the whole file). A request with `If-Range` gets the whole file (`200`): the validator is not checked, so a resumed download never mixes two versions. If the file is replaced between the size check and the read, the range is evaluated again against the size of the file the bytes came from, and re-read when they no longer match (at most 3 tries, then the whole file).
 
+A body over 1 MiB is streamed from storage as the client reads it. It arrives with `Transfer-Encoding: chunked` and without `Content-Length` (send a `HEAD` for the size), and a storage failure in the middle breaks the connection, so a cut-off download never looks complete.
+
 ## Access control
 
 All routes authenticate via API key and authorize against explicit memberships:

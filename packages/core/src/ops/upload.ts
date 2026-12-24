@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, WriteResult } from "./types.js";
@@ -66,6 +67,18 @@ function forgetUpload(ctx: OpContext, path: string, uploadId: string): void {
     .delete(t)
     .where(and(eq(t.orgId, ctx.orgId), eq(t.driveId, ctx.driveId), eq(t.path, path), eq(t.uploadId, uploadId)))
     .run();
+}
+
+const HASH_STEP_BYTES = 4 * 1024 * 1024;
+
+/** SHA-256 in steps: one call over a 100 MiB body holds every other request until it ends. */
+async function sha256InSteps(body: Uint8Array): Promise<string> {
+  const hash = createHash("sha256");
+  for (let at = 0; at < body.byteLength; at += HASH_STEP_BYTES) {
+    hash.update(body.subarray(at, at + HASH_STEP_BYTES));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return hash.digest("hex");
 }
 
 function assertSize(size: number): void {
@@ -157,7 +170,11 @@ export async function uploadFinish(
     return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async () => {
       const result = await s3.completeMultipartUpload(key, params.uploadId, parts);
       forgetUpload(ctx, path, params.uploadId);
-      const contentHash = await s3.hashObject(key, result.versionId);
+      // One read for the hash and the index. Files under the raw cap are indexed like a
+      // raw write; bigger ones (video, archives) are hashed as a stream, never held in
+      // memory, and drop the old version's index.
+      const body = size <= getMaxUploadBytes() ? (await s3.getObject(key, result.versionId)).body : null;
+      const contentHash = body ? await sha256InSteps(body) : await s3.hashObject(key, result.versionId);
       const contentType = detectMimeType(path);
       const version = await createVersion(ctx, {
         path,
@@ -169,10 +186,7 @@ export async function uploadFinish(
         contentType,
         contentHash,
       });
-      // Files under the raw cap are indexed like a raw write; bigger ones (video,
-      // archives) are not read back into memory and drop the old version's index.
-      if (size <= getMaxUploadBytes()) {
-        const { body } = await s3.getObject(key, result.versionId);
+      if (body) {
         await indexBytesForSearch(ctx, path, body, contentType);
       } else {
         clearSearchData(ctx, path, "all");

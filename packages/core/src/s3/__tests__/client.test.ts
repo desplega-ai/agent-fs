@@ -290,6 +290,11 @@ describe("S3 Client", () => {
     expect(presignedUrlExpiry(await s3.getPresignedUploadPartUrl("some/key.txt", "upload-id", 1, 900))?.expiresIn).toBe(900);
   });
 
+  test("a presigned part URL carries no checksum, so the store accepts whatever part is sent", async () => {
+    const url = new URL(await createClient().getPresignedUploadPartUrl("some/key.txt", "upload-id", 1, 900));
+    expect([...url.searchParams.keys()].filter((name) => name.includes("checksum"))).toEqual([]);
+  });
+
   test("sets bounded connection and idle socket timeouts", async () => {
     const client = createClient() as unknown as {
       client: {

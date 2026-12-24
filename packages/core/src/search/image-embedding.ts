@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { getEmbeddingExcludeDrives } from "../config.js";
 import type { OpContext } from "../ops/types.js";
 import type { DB } from "../db/index.js";
+import { IMAGE_VECTOR_TYPES_SQL } from "../db/raw.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import { getS3Key } from "../ops/versioning.js";
 import { EmbeddingInitializationError, type EmbeddingProvider } from "./embeddings/provider.js";
@@ -60,12 +61,14 @@ export async function prepareImageEmbeddings(
       }
       sqlite.prepare("DELETE FROM meta WHERE key = ?").run(CURRENT_KEY);
     }
-    const mimes = (sqlite.prepare("SELECT DISTINCT content_type AS mime FROM files WHERE is_deleted = 0").all() as { mime: string | null }[])
-      .map((row) => row.mime ?? "")
+    // The WHERE of idx_files_image_unqueued.
+    const unqueued = `image_embedding_status IS NULL AND is_deleted = 0 AND ${IMAGE_VECTOR_TYPES_SQL}`;
+    const mimes = (sqlite.prepare(`SELECT DISTINCT content_type AS mime FROM files WHERE ${unqueued}`).all() as { mime: string }[])
+      .map((row) => row.mime)
       .filter((mime) => mime === "application/pdf" ? pdfPageImages : !!provider.supportsMime?.(mime));
     if (mimes.length > 0) {
       sqlite.prepare(
-        `UPDATE files SET image_embedding_status = 'pending' WHERE image_embedding_status IS NULL AND is_deleted = 0 AND content_type IN (${mimes.map(() => "?").join(",")}) AND drive_id NOT IN (SELECT value FROM json_each(?))`
+        `UPDATE files SET image_embedding_status = 'pending' WHERE ${unqueued} AND content_type IN (${mimes.map(() => "?").join(",")}) AND drive_id NOT IN (SELECT value FROM json_each(?))`
       ).run(...mimes, JSON.stringify(excludedDrives));
     }
   })();

@@ -1,7 +1,7 @@
 // This JavaScript source runs as text in a blob worker without compilation.
 // Keep it self-contained. Do not add relative imports.
 // Import packages only through the absolute paths in the runtime options.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 class EmbeddingProviderError extends Error {
@@ -49,6 +49,103 @@ export function embeddingGemmaSource(cacheDir, vision) {
   return files.every((file) => existsSync(join(cached, file))) ? cached : MODEL;
 }
 
+// ONNX files are protobuf. These walk just enough of it to add one node attribute.
+function varint(n) {
+  const out = [];
+  for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128);
+  out.push(n);
+  return Buffer.from(out);
+}
+
+function* fields(bytes) {
+  let at = 0;
+  const read = () => {
+    let value = 0;
+    let scale = 1;
+    let byte;
+    do {
+      byte = bytes[at++];
+      value += (byte & 127) * scale;
+      scale *= 128;
+    } while (byte & 128);
+    return value;
+  };
+  while (at < bytes.length) {
+    const start = at;
+    const key = read();
+    const wire = key % 8;
+    let data = null;
+    if (wire === 0) read();
+    else if (wire === 2) {
+      const length = read();
+      data = bytes.subarray(at, at + length);
+      at += length;
+    } else if (wire === 1) at += 8;
+    else if (wire === 5) at += 4;
+    else throw new Error(`Unreadable ONNX file (wire type ${wire})`);
+    if (at > bytes.length) throw new Error("Truncated ONNX file");
+    yield { field: Math.floor(key / 8), data, raw: bytes.subarray(start, at) };
+  }
+}
+
+const message = (field, data) => Buffer.concat([varint(field * 8 + 2), varint(data.length), data]);
+
+const ACCURACY_LEVEL = Buffer.from("accuracy_level");
+// NodeProto.attribute { name: "accuracy_level", i: 4 (int8), type: INT }
+const INT8_ATTRIBUTE = message(5, Buffer.concat([message(1, ACCURACY_LEVEL), Buffer.from([0x18, 4, 0xa0, 0x01, 2])]));
+
+/**
+ * Whether `/proc/cpuinfo` lists AVX-512 VNNI. Without it the int8 kernel makes a 2,000-character
+ * chunk about 40% slower (AVX2), so those CPUs keep the published graph.
+ * shortcut: x86-64 Linux only, add ARM64 and AVX-VNNI after measuring them.
+ */
+export function hasVnni(cpuinfo = "/proc/cpuinfo") {
+  try {
+    return /\bavx512_vnni\b/.test(readFileSync(cpuinfo, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sets `accuracy_level=4` on every MatMulNBits node of an ONNX model. ONNX Runtime has no CPU
+ * kernel for 8-bit weights with float32 inputs, so without it each call unpacks all the weights.
+ * With it the inputs are quantized to int8, and vectors differ by less than 0.001 in cosine.
+ */
+export function int8Graph(model) {
+  const node = (bytes) => {
+    let op;
+    for (const { field, data } of fields(bytes)) {
+      if (field === 4) op = data.toString();
+      if (field === 5 && [...fields(data)].some((part) => part.field === 1 && part.data.equals(ACCURACY_LEVEL))) return bytes;
+    }
+    return op === "MatMulNBits" ? Buffer.concat([bytes, INT8_ATTRIBUTE]) : bytes;
+  };
+  const graph = (bytes) => Buffer.concat([...fields(bytes)].map((f) => (f.field === 1 ? message(1, node(f.data)) : f.raw)));
+  return Buffer.concat([...fields(model)].map((f) => (f.field === 7 ? message(7, graph(f.data)) : f.raw)));
+}
+
+/**
+ * Writes the int8 graph next to the downloaded one, which stays as published. Both read the same
+ * weights file. Returns the `model_file_name` to load.
+ */
+export function int8ModelName(modelDir) {
+  try {
+    const path = join(modelDir, "onnx/model_int8_quantized.onnx");
+    const graph = int8Graph(readFileSync(join(modelDir, "onnx/model_quantized.onnx")));
+    // Built from the downloaded graph every time, so a new download cannot leave an old copy in use.
+    if (!existsSync(path) || !graph.equals(readFileSync(path))) {
+      const temporary = `${path}.${process.pid}.tmp`;
+      writeFileSync(temporary, graph);
+      renameSync(temporary, path);
+    }
+    return "model_int8";
+  } catch (err) {
+    console.error(`[agent-fs] Embedding stays slow, the int8 model graph was not written: ${err.message}`);
+    return "model";
+  }
+}
+
 /** Reads the declared size of a PNG, JPEG, WebP or GIF without decoding it. Returns null for anything else. */
 export function imageSize(data) {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -91,6 +188,7 @@ export class EmbeddingGemmaRuntime {
   visionModel = null;
   visionProcessor = null;
   rawImage = null;
+  int8 = hasVnni();
   visionImages = 0;
   visionIdleTimer = null;
   transformers;
@@ -147,13 +245,21 @@ export class EmbeddingGemmaRuntime {
     return { ...result.module, source, cache_dir, config };
   }
 
+  async loadModel(AutoModel, source, options) {
+    if (!this.int8) return AutoModel.from_pretrained(source, options);
+    const cached = join(this.options.cacheDir, MODEL);
+    // The first run has nothing to copy from: load the published graph once to download it.
+    if (source === MODEL) await (await AutoModel.from_pretrained(source, options)).dispose();
+    return AutoModel.from_pretrained(cached, { ...options, model_file_name: int8ModelName(cached) });
+  }
+
   async _doInit() {
     console.error("[agent-fs] Resolving local embedding model...");
     const { AutoProcessor, AutoModel, source, cache_dir, config } = await this.loader(false);
     // Disable the vision session for text embeddings.
     config.vision_config = null;
     this.processor = await AutoProcessor.from_pretrained(source, { cache_dir });
-    this.model = await AutoModel.from_pretrained(source, { config, dtype: "q8", device: "cpu", cache_dir });
+    this.model = await this.loadModel(AutoModel, source, { config, dtype: "q8", device: "cpu", cache_dir });
     console.error("[agent-fs] Model ready: embeddinggemma-2");
   }
 
@@ -194,12 +300,7 @@ export class EmbeddingGemmaRuntime {
     const { AutoProcessor, AutoModel, RawImage, source, cache_dir, config } = await this.loader(true);
     const processor = await AutoProcessor.from_pretrained(source, { cache_dir });
     processor.image_processor.max_soft_tokens = IMAGE_TOKEN_BUDGET;
-    const model = await AutoModel.from_pretrained(source, {
-      config,
-      dtype: { model: "q8", vision_encoder: "q8" },
-      device: "cpu",
-      cache_dir,
-    });
+    const model = await this.loadModel(AutoModel, source, { config, dtype: "q8", device: "cpu", cache_dir });
     this.visionProcessor = processor;
     this.visionModel = model;
     this.rawImage = RawImage;

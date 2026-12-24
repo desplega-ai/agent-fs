@@ -13,6 +13,7 @@ import { search } from "../../ops/search.js";
 import { vecSearch } from "../../ops/vec-search.js";
 import type { OpContext } from "../../ops/types.js";
 import { indexFile } from "../fts.js";
+import { indexFileEmbeddings } from "../pipeline.js";
 import { findVectorCandidates } from "../vector-candidates.js";
 import { runKnn, startVectorSearchWorker, stopVectorSearchWorker } from "../vector-worker.js";
 
@@ -406,7 +407,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("uses HNSW when ready and scans when too few live candidates remain", async () => {
-    const { db, driveId, query, path } = setup(10);
+    const { db, driveId, query, path } = setup(100);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const exact = await runKnn(sqlite, params);
@@ -420,14 +421,62 @@ describe("HNSW on the vector worker", () => {
       return post.call(this, msg);
     });
     try {
-      await startGraph(sqlite, path, 30);
+      await startGraph(sqlite, path, 300);
       forbidInlineKnn(db);
       expect(await runKnn(sqlite, params)).toEqual(exact);
-      sqlite.run("UPDATE files SET is_deleted=1 WHERE path!='/f9.md'");
+      // The 255 nearest chunks are gone: a wider graph search still finds the next ones.
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE CAST(substr(path, 3) AS INTEGER) < 85");
+      expect((await runKnn(sqlite, params)).map(row => Math.floor(row.distance))).toEqual([85, 85, 85]);
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE path!='/f99.md'");
       const fallback = await runKnn(sqlite, { ...params, k: 4 });
       expect(fallback.map(row => row.distance)).toEqual([-1, -1, -1]);
     } finally {
       spy.mockRestore();
+      stopVectorSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
+  test("scans while the graph is empty and keeps the graph on", async () => {
+    const { db, driveId, query, path } = setup(10);
+    const sqlite = raw(db);
+    const vectors = sqlite.prepare("SELECT chunk_id, embedding FROM chunk_vectors").all() as { chunk_id: number; embedding: Uint8Array }[];
+    sqlite.run("DELETE FROM chunk_vectors");
+    try {
+      const logs = await startGraph(sqlite, path, 0);
+      const insert = sqlite.prepare("INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)");
+      for (const row of vectors) insert.run(row.chunk_id, row.embedding);
+      const hits = await runKnn(sqlite, { driveId, query, k: 3, excludedPaths: [] });
+      expect(hits.map(row => Math.floor(row.distance))).toEqual([0, 0, 0]);
+      expect(logs.filter(line => line.includes("disabled"))).toEqual([]);
+    } finally {
+      stopVectorSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
+  // The graph keeps its own distances, so a rewrite must never reuse a chunk id.
+  test("ranks a rewritten file by its new vector", async () => {
+    const { db, driveId, query, path } = setup(10);
+    const sqlite = raw(db);
+    const params = { driveId, query, k: 3, excludedPaths: [] };
+    const nearest = async () => (await runKnn(sqlite, params)).map(row => row.distance);
+    const rewrite = (path: string, vector: number[]) => indexFileEmbeddings(db, {
+      name: "test", dimensions: 768,
+      embedQuery: async () => vector,
+      embedDocuments: async texts => texts.map(() => vector),
+    }, { path, driveId, content: "rewritten", version: null });
+    try {
+      await startGraph(sqlite, path, 30);
+      expect((await nearest())[0]).toBe(0);
+      await rewrite("/f0.md", [0, 0, 1, ...Array(765).fill(0)]);
+      expect((await nearest())[0]).toBe(1);
+      await rewrite("/f9.md", Array.from(query));
+      expect((await nearest())[0]).toBe(0);
+      const viaGraph = await nearest();
+      stopVectorSearchWorker(sqlite);
+      expect(viaGraph).toEqual(await nearest());
+    } finally {
       stopVectorSearchWorker(sqlite);
       sqlite.close();
     }

@@ -626,6 +626,55 @@ describe("file path normalization migration", () => {
     ).toEqual(beforeVersions);
   });
 
+  test("finds every bare path in every table without scanning an index", () => {
+    const { db, driveId, userId, orgId } = createTestContext();
+    const sqlite = rawDb(db);
+    sqlite.exec("PRAGMA foreign_keys=OFF");
+    const insert: Record<string, (drive: string, path: string) => void> = {
+      files: (drive, path) => insertFile(sqlite, drive, path, userId, 1),
+      file_versions: (drive, path) =>
+        void insertVersion(sqlite, { driveId: drive, path, storageVersionId: "v", author: userId, createdAt: 1 }),
+      comments: (drive, path) =>
+        void sqlite.query("INSERT INTO comments (id, org_id, drive_id, path, body, author, created_at, updated_at) VALUES (?, ?, ?, ?, 'b', ?, 1, 1)")
+          .run(crypto.randomUUID(), orgId, drive, path, userId),
+      shares: (drive, path) =>
+        void sqlite.query("INSERT INTO shares (id, org_id, drive_id, path, token_hash, expires_at, created_by, created_at) VALUES (?1, ?2, ?3, ?4, ?1, 1, ?5, 1)")
+          .run(crypto.randomUUID(), orgId, drive, path, userId),
+      content_chunks: (drive, path) =>
+        void sqlite.query("INSERT INTO content_chunks (drive_id, file_path, chunk_index, content, char_offset, token_count) VALUES (?, ?, 0, 'x', 0, 1)")
+          .run(drive, path),
+      files_fts_docs: (drive, path) =>
+        void sqlite.query("INSERT INTO files_fts_docs (drive_id, path, content) VALUES (?, ?, 'x')").run(drive, path),
+    };
+    // Around the '/' to '0' range, in the first, a middle and the last drive. An unsafe path stays
+    // where it is, so the summary counts what the check found. The empty path becomes "/".
+    const unsafe = [".//a", "0//a", "A//a", "~//a", "é//a"];
+    const drives = ["!first", driveId, "~last"];
+    for (const [table, add] of Object.entries(insert)) {
+      for (const drive of drives) {
+        add(drive, `/${table}/canonical.md`);
+        add(drive, "");
+        for (const path of unsafe) add(drive, `${path}-${table}`);
+      }
+    }
+
+    const query = sqlite.query.bind(sqlite);
+    const plans: string[] = [];
+    sqlite.query = ((sql: string) => {
+      if (!/^\s*(SELECT|WITH)/.test(sql) || sql.includes("?")) return query(sql);
+      plans.push(...(query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail));
+      return query(sql);
+    }) as typeof sqlite.query;
+
+    expect(runPathNormalizationMigration(sqlite)).toMatchObject({
+      renamedPaths: drives.length,
+      skippedPaths: drives.length * unsafe.length * Object.keys(insert).length,
+    });
+    // `d` is the list of drives.
+    expect(plans.filter((detail) => detail.startsWith("SCAN") && detail !== "SCAN d")).toEqual([]);
+    expect(plans.some((detail) => detail.startsWith("SEARCH"))).toBe(true);
+  });
+
   test("detects new bare rows after an earlier successful run", () => {
     const { db, driveId, userId } = createTestContext();
     const sqlite = rawDb(db);

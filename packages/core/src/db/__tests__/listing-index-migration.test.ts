@@ -35,3 +35,20 @@ test("existing databases receive both listing indexes without changing rows", ()
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a database from before image embeddings receives the embedding queue indexes", () => {
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.exec(CREATE_TABLES_SQL);
+    sqlite.exec("ALTER TABLE files DROP COLUMN image_embedding_status");
+    sqlite.exec("INSERT INTO files (path, drive_id, size, author, created_at, modified_at) VALUES ('/a.txt', 'd', 1, 'u', 1, 1)");
+    const before = sqlite.query("SELECT * FROM files").get() as object;
+    runMigrations(sqlite);
+    runMigrations(sqlite);
+    expect(sqlite.query("SELECT * FROM files").all()).toEqual([{ ...before, image_embedding_status: null }]);
+    expect(sqlite.query("SELECT name FROM sqlite_schema WHERE type = 'index' AND (name LIKE 'idx_files_%_pending' OR name LIKE 'idx_files_%_unqueued') ORDER BY name").all())
+      .toEqual(["embedding_pending", "image_pending", "image_unqueued", "pdf_unqueued"].map((name) => ({ name: `idx_files_${name}` })));
+  } finally {
+    sqlite.close();
+  }
+});

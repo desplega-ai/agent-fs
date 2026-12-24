@@ -9,32 +9,18 @@ export async function recent(
 ): Promise<RecentResult> {
   const limit = params.limit ?? 50;
 
-  let query = ctx.db
-    .select()
-    .from(schema.fileVersions)
-    .where(eq(schema.fileVersions.driveId, ctx.driveId))
-    .$dynamic();
-
+  // One where() for all filters: a second call replaces the first.
+  const conditions = [eq(schema.fileVersions.driveId, ctx.driveId)];
   if (params.path) {
     const prefix = withLeadingSlash(params.path);
-    query = query.where(
-      and(
-        eq(schema.fileVersions.driveId, ctx.driveId),
-        sql`${schema.fileVersions.path} LIKE ${likePrefix(prefix)} ESCAPE '\\'`
-      )
-    );
+    conditions.push(sql`${schema.fileVersions.path} LIKE ${likePrefix(prefix)} ESCAPE '\\'`);
   }
+  if (params.since) conditions.push(gte(schema.fileVersions.createdAt, params.since));
 
-  if (params.since) {
-    query = query.where(
-      and(
-        eq(schema.fileVersions.driveId, ctx.driveId),
-        gte(schema.fileVersions.createdAt, params.since)
-      )
-    );
-  }
-
-  const rows = query
+  const rows = ctx.db
+    .select()
+    .from(schema.fileVersions)
+    .where(and(...conditions))
     .orderBy(desc(schema.fileVersions.createdAt))
     .limit(limit)
     .all();

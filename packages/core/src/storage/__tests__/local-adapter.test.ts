@@ -70,6 +70,32 @@ describe("LocalStorageAdapter", () => {
     }
   });
 
+  test("getObjectStream streams a large file, whole and by range, and reads a small one whole", async () => {
+    const big = new Uint8Array(3 * 1024 * 1024 + 10).map((_, i) => i % 251);
+    for (const name of ["movie.mp4", "movie.fls-tmp"]) {
+      await adapter.putObject(key(name), big, undefined, "video/mp4");
+      const whole = await adapter.getObjectStream(key(name));
+      expect(whole.body, name).toBeInstanceOf(ReadableStream);
+      expect(whole, name).toMatchObject({ size: big.length, contentType: "video/mp4" });
+      // A write during the read replaces the file: the open stream keeps its bytes.
+      const reader = (whole.body as ReadableStream<Uint8Array>).getReader();
+      const parts = [(await reader.read()).value!];
+      await adapter.putObject(key(name), "replaced", undefined, "video/mp4");
+      for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
+      expect(Buffer.concat(parts).equals(big), name).toBe(true);
+
+      await adapter.putObject(key(name), big);
+      const range = await adapter.getObjectStream(key(name), { start: 7, end: big.length + 99 });
+      expect(range, name).toMatchObject({ size: big.length - 7, totalSize: big.length });
+      expect(Buffer.from(await new Response(range.body as ReadableStream).arrayBuffer()).equals(big.subarray(7)), name).toBe(true);
+
+      const small = await adapter.getObjectStream(key(name), { start: 1, end: 3 });
+      expect(small.body, name).toEqual(new Uint8Array([1, 2, 3]));
+      expect(small.totalSize, name).toBe(big.length);
+    }
+    await expect(adapter.getObjectStream(key("nope.mp4"))).rejects.toMatchObject({ name: "NoSuchKey" });
+  });
+
   test("put → get round-trip returns identical bytes + a hash version handle", async () => {
     const put = await adapter.putObject(key("a.txt"), "hello world", undefined, "text/plain");
     expect(put.versionId).toMatch(/^[0-9a-f]{64}$/); // sha-256 hex

@@ -38,4 +38,20 @@ describe("plainSnippet with long term lists", () => {
     expect(performance.now() - started).toBeLessThan(250);
     expect(s).toContain("<b>needle</b>");
   });
+
+  test("a quoted term with many braces stays bounded in time", () => {
+    const started = performance.now();
+    const s = plainSnippet(content, `"${"{".repeat(100_000)}" OR needle`);
+    expect(performance.now() - started).toBeLessThan(250);
+    expect(s).toContain("<b>needle</b>");
+  });
+
+  test.each([
+    ["{alpha beta}: gamma", "alpha beta <b>gamma</b> delta"],
+    ['"{alpha {beta}:" OR gamma', "alpha beta <b>gamma</b> delta"], // from the first brace
+    ['"{alpha: beta" OR gamma', "alpha <b>beta</b> <b>gamma</b> delta"], // no closing brace
+    ['"{alpha: beta} {gamma}:" OR delta', "alpha <b>beta</b> gamma <b>delta</b>"],
+  ])("%s highlights the same terms as before", (pattern, expected) => {
+    expect(plainSnippet("alpha beta gamma delta", pattern)).toBe(expected);
+  });
 });

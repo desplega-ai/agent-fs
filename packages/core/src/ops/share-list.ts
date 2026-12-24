@@ -13,6 +13,8 @@ import { listDrivesForUser } from "../identity/drives.js";
 
 export const SHARE_LIST_DEFAULT_LIMIT = 100;
 export const SHARE_LIST_MAX_LIMIT = 500;
+/** The S3 object key limit in bytes. Keeps `coveringFolders`, one string and SQL parameter per folder, small. */
+export const SHARE_LIST_MAX_PATH_BYTES = 1024;
 
 export interface ShareListParams {
   /** `drive` (default): links in the active drive. `mine`: the caller's links in every drive of the org they are a member of. */
@@ -114,6 +116,12 @@ export async function shareList(
       });
     }
     path = normalizePath(params.path);
+    if (Buffer.byteLength(path) > SHARE_LIST_MAX_PATH_BYTES) {
+      throw new ValidationError(`share-list path is limited to ${SHARE_LIST_MAX_PATH_BYTES} bytes`, {
+        field: "path",
+        suggestion: "Drop path to list all links in the drive",
+      });
+    }
     assertPathInsideDrive(path);
   }
 

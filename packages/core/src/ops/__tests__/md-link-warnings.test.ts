@@ -168,6 +168,7 @@ describe("markdown link extraction on large input", () => {
     ["a long backtick run after other text", "x" + "`".repeat(N)],
     ["many unclosed <img tags", "<img ".repeat(N / 5)],
     ["many unclosed angle-bracket destinations", "](<".repeat(N / 3)],
+    ["many HTML comments on one line", "<!-->".repeat(2 * N)],
   ])("%s is scanned in linear time", (_, md) => {
     expect(timed(() => extractMarkdownLinkTargets(md))).toBeLessThan(BUDGET_MS);
   });
@@ -178,6 +179,11 @@ describe("markdown link extraction on large input", () => {
     const result = await write(ctx, { path: REPORT, content: "x" + "`".repeat(N) });
     expect(performance.now() - start).toBeLessThan(BUDGET_MS * 2);
     expect(result.version).toBe(1);
+  });
+
+  test("line breaks inside and between HTML comments keep their place", () => {
+    const md = "<!-- a --> <!-- b\n--> c\n\n<!-- d --><!-- e\n\n-->[one]: one.md\nx <!-- f -->[no]: no.md\n<!-- g -->[two]: two.md";
+    expect(extractMarkdownLinkTargets(md)).toEqual(["one.md", "two.md"]);
   });
 
   test("code spans close only on a run of the same length", () => {

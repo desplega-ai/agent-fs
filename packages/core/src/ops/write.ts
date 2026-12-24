@@ -5,15 +5,14 @@ import {
   getS3Key,
   assertExpectedVersion,
   getHeadContentHash,
-  createVersion,
   assertDriveBudget,
 } from "./versioning.js";
-import { detectMimeType, htmlPageText, indexableTextOf } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
 import { setActiveSpanAttributes, withSpan } from "../otel.js";
-import { indexBytesForSearch, indexContentForSearch } from "./search-index.js";
+import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
 import { withPathLock } from "./path-lock.js";
@@ -119,16 +118,15 @@ async function writeInternal(
     }
 
     const contentType = detectMimeType(path);
-    const text = params.indexableText === undefined ? undefined : await indexableTextOf(params.indexableText, contentType);
-    const page = text === undefined ? await htmlPageText(bytes, contentType) : undefined;
+    const page = await htmlPageText(params.indexableText ?? bytes, contentType);
     assertDriveBudget(ctx, size, [path]);
 
-    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       // 1. Write to S3
       const s3Result = await ctx.s3.putObject(s3Key, bytes, undefined, contentType);
 
-      // 2. Create version record
-      const version = await createVersion(ctx, {
+      // 2. Create version record and search index
+      const version = await createIndexedVersion(ctx, {
         path,
         s3VersionId: s3Result.versionId ?? "",
         operation: "write",
@@ -137,13 +135,7 @@ async function writeInternal(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      });
-
-      if (text !== undefined) {
-        await indexContentForSearch(ctx, path, text);
-      } else {
-        await indexBytesForSearch(ctx, path, bytes, contentType, page);
-      }
+      }, params.indexableText ?? bytes, settle, page);
 
       return withLinkWarnings(ctx, params, { version, path, size, contentHash, deduped: false });
     });

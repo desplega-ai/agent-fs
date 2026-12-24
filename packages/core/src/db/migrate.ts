@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import {
+  FILES_EMBEDDING_QUEUE_INDEXES_SQL,
   FILES_LIVE_INDEX_SQL,
   FILE_VERSIONS_RECENT_INDEX_SQL,
   ORG_INVITES_SQL,
@@ -183,4 +184,7 @@ export function runMigrations(sqlite: Database): void {
   // Migration 5: bound live-file summaries and recent activity reads.
   sqlite.exec(FILES_LIVE_INDEX_SQL);
   sqlite.exec(FILE_VERSIONS_RECENT_INDEX_SQL);
+
+  // Migration 6: find the files that wait for embedding without a scan of `files` on every boot.
+  sqlite.exec(FILES_EMBEDDING_QUEUE_INDEXES_SQL);
 }

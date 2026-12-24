@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { OpContext, CpParams, CpResult } from "./types.js";
 import {
   getS3Key,
@@ -13,6 +12,7 @@ import { normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
+import { copiedContent } from "./copied-content.js";
 
 export async function cp(
   ctx: OpContext,
@@ -57,10 +57,9 @@ export async function cp(
       );
       invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
 
-      // Fetch destination bytes once for both content hash + FTS5 indexing.
-      const obj = await ctx.s3.getObject(toKey);
-      const contentHash = createHash("sha256").update(obj.body).digest("hex");
-      const page = await htmlPageText(obj.body, contentType);
+      // 2. Hash and searchable bytes of the copy
+      const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: true });
+      const page = body ? await htmlPageText(body, contentType) : undefined;
 
       // 3. Create version on new path
       const version = await createVersion(ctx, {
@@ -74,7 +73,7 @@ export async function cp(
         contentHash,
       });
 
-      await indexBytesForSearch(ctx, to, obj.body, contentType, page);
+      await indexBytesForSearch(ctx, to, body ?? new Uint8Array(), contentType, page);
 
       return { from, to, version };
     });
