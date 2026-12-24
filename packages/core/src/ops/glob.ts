@@ -1,8 +1,8 @@
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, gte, lt, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, GlobParams, GlobResult, GlobMatch } from "./types.js";
 import { getS3Key } from "./versioning.js";
-import { likePrefix, normalizePrefix } from "./paths.js";
+import { normalizePrefix } from "./paths.js";
 import { getCachedDriveListing } from "./glob-cache.js";
 
 /**
@@ -73,38 +73,36 @@ export async function glob(
     () => ctx.s3.listObjects(s3Prefix),
   );
 
-  // Get metadata from SQLite
+  const isMatch = globToMatcher(params.pattern);
+  const matches: GlobMatch[] = [];
+  for (const obj of objects) {
+    const relativePath = obj.key.slice(s3Prefix.length);
+    if (!relativePath || relativePath.endsWith("/") || !isMatch(relativePath)) continue;
+    matches.push({ path: prefix + relativePath, size: obj.size, modifiedAt: obj.lastModified });
+  }
+
+  // Take size and date from SQLite where it has the file. A few matches are looked
+  // up one by one. Many matches read the folder's index range, up to its last "/"
+  // bumped to "0": a row costs less there than a lookup.
+  const { path } = schema.files;
+  const byPath = new Map(matches.map((match) => [match.path, match]));
+  const fewMatches = matches.length * 4 < objects.length;
   const dbFiles = ctx.db
-    .select()
+    .select({ path, size: schema.files.size, modifiedAt: schema.files.modifiedAt })
     .from(schema.files)
     .where(
       and(
         eq(schema.files.driveId, ctx.driveId),
-        sql`${schema.files.path} LIKE ${likePrefix(prefix)} ESCAPE '\\'`,
-        eq(schema.files.isDeleted, false)
+        eq(schema.files.isDeleted, false),
+        fewMatches
+          ? sql`${path} IN (SELECT value FROM json_each(${JSON.stringify([...byPath.keys()])}))`
+          : and(gte(path, prefix), lt(path, prefix.slice(0, -1) + "0"))
       )
     )
     .all();
-
-  const dbFileMap = new Map(dbFiles.map((f) => [f.path, f]));
-
-  const isMatch = globToMatcher(params.pattern);
-  const matches: GlobMatch[] = [];
-
-  for (const obj of objects) {
-    const relativePath = obj.key.slice(s3Prefix.length);
-    if (!relativePath || relativePath.endsWith("/")) continue;
-
-    // Test the relative path against the glob pattern
-    if (isMatch(relativePath)) {
-      const fullPath = prefix + relativePath;
-      const dbFile = dbFileMap.get(fullPath);
-      matches.push({
-        path: fullPath,
-        size: dbFile?.size ?? obj.size,
-        modifiedAt: dbFile?.modifiedAt ?? obj.lastModified,
-      });
-    }
+  for (const file of dbFiles) {
+    const match = byPath.get(file.path);
+    if (match) Object.assign(match, file);
   }
 
   return { matches };

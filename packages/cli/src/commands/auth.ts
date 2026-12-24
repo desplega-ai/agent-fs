@@ -15,8 +15,8 @@ export function authCommands(client: ApiClient) {
       try {
         const result = await client.post("/auth/register", { email });
         printRegistration(result, client);
-      } catch (err) {
-        if (err instanceof ApiHeadersError) {
+      } catch (err: any) {
+        if (!err.message.includes("Cannot connect")) {
           console.error(`Error: ${err.message}`);
           process.exit(1);
         }

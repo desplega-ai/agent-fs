@@ -21,6 +21,7 @@ export {
 } from "./config.js";
 export { isLocalStorageConfig } from "./config.js";
 export { startServerTelemetry } from "./telemetry.js";
+export { bootStep } from "./boot-log.js";
 export type {
   AgentFSConfig,
   AgentFSStorageConfig,
@@ -38,6 +39,7 @@ export type {
 export type {
   StorageAdapter,
   StorageCapabilities,
+  GetObjectStreamResult,
   ByteRange,
 } from "./storage/adapter.js";
 export { LocalStorageAdapter } from "./storage/local-adapter.js";

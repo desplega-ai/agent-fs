@@ -7,12 +7,13 @@ import { join } from "node:path";
 import { createDatabase, schema, type DB } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
-import { listDrives } from "../../identity/drives.js";
+import { createDrive, listDrives } from "../../identity/drives.js";
 import { MockS3Client } from "../../test-utils.js";
 import { search } from "../../ops/search.js";
 import { vecSearch } from "../../ops/vec-search.js";
 import type { OpContext } from "../../ops/types.js";
 import { indexFile } from "../fts.js";
+import { indexFileEmbeddings } from "../pipeline.js";
 import { findVectorCandidates } from "../vector-candidates.js";
 import { runKnn, startVectorSearchWorker, stopVectorSearchWorker } from "../vector-worker.js";
 
@@ -128,6 +129,23 @@ describe("vector search worker", () => {
     expect(plans.some(p => p.includes("SEARCH content_chunks USING INTEGER PRIMARY KEY"))).toBe(true);
   });
 
+  test("reads chunks only until it has enough files, also when one file holds the nearest ones", async () => {
+    const { db, driveId, query } = setup(10);
+    let reads = 0;
+    const traced = drizzle(raw(db), { schema, logger: { logQuery() { reads++; } } });
+    const paths = async () => (await findVectorCandidates(traced, driveId, query, 2)).map((c) => c.path);
+
+    // 2 files x 8 = 16 hits, read 4 at a time: 3 chunks of /f0.md, then 1 of /f1.md.
+    expect(await paths()).toEqual(["/f0.md", "/f1.md"]);
+    expect(reads).toBe(1);
+
+    // /f0.md takes the first 9 hits, so the second file is in the third step.
+    raw(db).run("UPDATE content_chunks SET file_path = '/f0.md', chunk_index = id WHERE file_path IN ('/f1.md', '/f2.md')");
+    reads = 0;
+    expect(await paths()).toEqual(["/f0.md", "/f3.md"]);
+    expect(reads).toBe(3);
+  });
+
   test("respects the query, drive, limit, exclusions and commits on repeated scans", async () => {
     const { db, path, driveId, query } = setup(4);
     const sqlite = raw(db);
@@ -183,6 +201,49 @@ describe("vector search worker", () => {
     await search(remote, params);
     await search(remote, params);
     expect(calls).toBe(8);
+  });
+
+  test("looks up the chunks of a small drive and scans for a larger one, with the same results", async () => {
+    const { db, path, driveId, query, orgId } = setup(4);
+    const sqlite = raw(db);
+    const small = createDrive(db, { orgId, name: "small" }).id;
+    sqlite.run("UPDATE files SET drive_id = ? WHERE path IN ('/f1.md', '/f2.md')", [small]);
+    sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f1.md'", [small]);
+    sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f2.md' AND chunk_index = 0", [small]);
+    // Two chunks at the same distance, also across the limit of the first case.
+    sqlite.run("UPDATE chunk_vectors SET embedding = (SELECT embedding FROM chunk_vectors WHERE chunk_id = 6) WHERE chunk_id = 5");
+    // Fill 2 vec0 blocks and start a third, so that a drive with up to 4 chunks is small.
+    sqlite.transaction(() => {
+      for (let id = 100; id < 2200; id++) sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
+    })();
+    // Nearest to the last chunk of the small drive, so that id order is not distance order.
+    const far = query.slice();
+    far[1] = 2;
+    const cases = [
+      { driveId: small, query: far, k: 2, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: ["/f1.md"] },
+      { driveId, query: far, k: 9, excludedPaths: [] },
+    ];
+    const exact = await Promise.all(cases.map((params) => runKnn(sqlite, params)));
+    expect(exact.map((rows) => rows.length)).toEqual([2, 4, 1, 6]);
+
+    // Mark the rows of the scan: equal results alone do not tell the two apart.
+    const post = Worker.prototype.postMessage;
+    const spy = spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, msg) {
+      if (msg.type === "open") msg = { ...msg, sql: `SELECT chunk_id, -1 AS distance FROM (${msg.sql})` };
+      return post.call(this, msg);
+    });
+    try {
+      startVectorSearchWorker(sqlite, path, { log: () => {} });
+      for (const i of [0, 1, 2]) expect(await runKnn(sqlite, cases[i])).toEqual(exact[i]);
+      expect((await runKnn(sqlite, cases[3])).map((row) => row.distance)).toEqual(Array(6).fill(-1));
+      sqlite.run("UPDATE files SET is_deleted = 1 WHERE path = '/f1.md'");
+      expect(await runKnn(sqlite, cases[0])).toEqual(exact[2]);
+    } finally {
+      spy.mockRestore();
+      stopVectorSearchWorker(sqlite);
+    }
   });
 
   test("sees rows committed after it opened", async () => {
@@ -406,7 +467,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("uses HNSW when ready and scans when too few live candidates remain", async () => {
-    const { db, driveId, query, path } = setup(10);
+    const { db, driveId, query, path } = setup(100);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const exact = await runKnn(sqlite, params);
@@ -420,14 +481,62 @@ describe("HNSW on the vector worker", () => {
       return post.call(this, msg);
     });
     try {
-      await startGraph(sqlite, path, 30);
+      await startGraph(sqlite, path, 300);
       forbidInlineKnn(db);
       expect(await runKnn(sqlite, params)).toEqual(exact);
-      sqlite.run("UPDATE files SET is_deleted=1 WHERE path!='/f9.md'");
+      // The 255 nearest chunks are gone: a wider graph search still finds the next ones.
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE CAST(substr(path, 3) AS INTEGER) < 85");
+      expect((await runKnn(sqlite, params)).map(row => Math.floor(row.distance))).toEqual([85, 85, 85]);
+      sqlite.run("UPDATE files SET is_deleted=1 WHERE path!='/f99.md'");
       const fallback = await runKnn(sqlite, { ...params, k: 4 });
       expect(fallback.map(row => row.distance)).toEqual([-1, -1, -1]);
     } finally {
       spy.mockRestore();
+      stopVectorSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
+  test("scans while the graph is empty and keeps the graph on", async () => {
+    const { db, driveId, query, path } = setup(10);
+    const sqlite = raw(db);
+    const vectors = sqlite.prepare("SELECT chunk_id, embedding FROM chunk_vectors").all() as { chunk_id: number; embedding: Uint8Array }[];
+    sqlite.run("DELETE FROM chunk_vectors");
+    try {
+      const logs = await startGraph(sqlite, path, 0);
+      const insert = sqlite.prepare("INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)");
+      for (const row of vectors) insert.run(row.chunk_id, row.embedding);
+      const hits = await runKnn(sqlite, { driveId, query, k: 3, excludedPaths: [] });
+      expect(hits.map(row => Math.floor(row.distance))).toEqual([0, 0, 0]);
+      expect(logs.filter(line => line.includes("disabled"))).toEqual([]);
+    } finally {
+      stopVectorSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
+  // The graph keeps its own distances, so a rewrite must never reuse a chunk id.
+  test("ranks a rewritten file by its new vector", async () => {
+    const { db, driveId, query, path } = setup(10);
+    const sqlite = raw(db);
+    const params = { driveId, query, k: 3, excludedPaths: [] };
+    const nearest = async () => (await runKnn(sqlite, params)).map(row => row.distance);
+    const rewrite = (path: string, vector: number[]) => indexFileEmbeddings(db, {
+      name: "test", dimensions: 768,
+      embedQuery: async () => vector,
+      embedDocuments: async texts => texts.map(() => vector),
+    }, { path, driveId, content: "rewritten", version: null });
+    try {
+      await startGraph(sqlite, path, 30);
+      expect((await nearest())[0]).toBe(0);
+      await rewrite("/f0.md", [0, 0, 1, ...Array(765).fill(0)]);
+      expect((await nearest())[0]).toBe(1);
+      await rewrite("/f9.md", Array.from(query));
+      expect((await nearest())[0]).toBe(0);
+      const viaGraph = await nearest();
+      stopVectorSearchWorker(sqlite);
+      expect(viaGraph).toEqual(await nearest());
+    } finally {
       stopVectorSearchWorker(sqlite);
       sqlite.close();
     }

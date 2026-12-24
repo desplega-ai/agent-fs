@@ -65,15 +65,25 @@ interface FtsTables {
 
 function collectBarePaths(sqlite: Database): BarePath[] {
   const seen = new Map<string, BarePath>();
-  // These are covering-index scans. Do not scan the FTS virtual tables here.
-  // Their rows are reconciled for paths found through the indexed source tables.
+  // Runs on every boot, so it must not read whole indexes: those are cold after a restart.
+  // Paths that start with '/' sort from '/' up to '0', the next character. Bare paths are the
+  // two index ranges around that. Do not scan the FTS virtual tables here. Their rows are
+  // reconciled for paths found through the indexed source tables.
+  const bare = (select: string, path: string) =>
+    `${select} ${path} < '/' UNION ALL ${select} ${path} >= '0'`;
   const queries = [
-    "SELECT drive_id AS driveId, path FROM files WHERE path NOT LIKE '/%'",
-    "SELECT drive_id AS driveId, path FROM file_versions WHERE path NOT LIKE '/%'",
-    "SELECT drive_id AS driveId, path FROM comments WHERE path NOT LIKE '/%'",
-    "SELECT drive_id AS driveId, path FROM shares WHERE path NOT LIKE '/%'",
-    "SELECT drive_id AS driveId, file_path AS path FROM content_chunks WHERE file_path NOT LIKE '/%'",
-    "SELECT drive_id AS driveId, path FROM files_fts_docs WHERE path NOT LIKE '/%'",
+    bare("SELECT drive_id AS driveId, path FROM files WHERE", "path"),
+    bare("SELECT drive_id AS driveId, path FROM file_versions WHERE", "path"),
+    // These indexes start with drive_id: step from one drive to the next, then seek inside it.
+    ...[["comments", "path"], ["shares", "path"], ["content_chunks", "file_path"], ["files_fts_docs", "path"]].map(
+      ([table, path]) =>
+        `WITH RECURSIVE d(id) AS (
+           SELECT min(drive_id) FROM ${table}
+           UNION ALL
+           SELECT (SELECT min(drive_id) FROM ${table} WHERE drive_id > d.id) FROM d WHERE d.id IS NOT NULL
+         ) ` +
+        bare(`SELECT d.id AS driveId, t.${path} AS path FROM d CROSS JOIN ${table} t WHERE t.drive_id = d.id AND`, `t.${path}`)
+    ),
   ];
 
   for (const query of queries) {

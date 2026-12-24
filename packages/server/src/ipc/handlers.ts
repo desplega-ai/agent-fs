@@ -26,6 +26,8 @@ import {
   getS3Key,
   withSpan,
 } from "@/core";
+import { liveFolderPrefixes } from "@/core/ops/path-kind.js";
+import { normalizePrefix } from "@/core/ops/paths.js";
 import type { DB, OtelSpan, StorageAdapter, EmbeddingProvider } from "@/core";
 
 export interface IpcContext {
@@ -292,8 +294,9 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       } catch (e: any) {
         if (String(e?.name) === "NotFoundError") {
           try {
-            const lsRes = (await dispatchOp(opCtx, "ls", { path })) as any;
-            if (lsRes && Array.isArray(lsRes.entries) && lsRes.entries.length > 0) {
+            // The rule `ls` has for a subfolder. A listing would tell the same, at the cost of every entry.
+            const prefix = getS3Key(orgId, driveId, normalizePrefix(path));
+            if ((await liveFolderPrefixes(opCtx, [prefix])).length > 0) {
               return {
                 attr: {
                   kind: "Dir",
@@ -336,9 +339,11 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const key = getS3Key(orgId, driveId, path);
-      const object = await ctx.s3.getObject(key);
-      // Pull head metadata for version + hash. Falls back to nulls if missing.
+      // The version before the bytes: a write in between then makes the save of
+      // this reader a conflict. The other way round, old bytes would carry the
+      // new version, and the save would overwrite that write.
       const head = getHeadVersionRow({ db: ctx.db, driveId }, path);
+      const object = await ctx.s3.getObject(key);
       return {
         open_read: {
           bytes: object.body,

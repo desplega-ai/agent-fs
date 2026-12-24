@@ -48,6 +48,29 @@ WHERE embedding MATCH ?
 ORDER BY distance
 LIMIT ?`;
 
+// KNN_SQL compares the query with the vectors of every drive in the database
+// and filters afterwards. A small drive has few chunks to look up one by one.
+// KNN_SQL gives the newest of several equal distances first, so this does too.
+const SMALL_DRIVE_KNN_SQL = `SELECT c.id AS chunk_id, vec_distance_L2(v.embedding, ?) AS distance
+FROM content_chunks AS c
+CROSS JOIN files AS f ON f.drive_id = c.drive_id AND f.path = c.file_path
+CROSS JOIN chunk_vectors AS v ON v.chunk_id = c.id
+WHERE c.drive_id = ?
+  AND f.is_deleted = 0
+  AND c.file_path NOT IN (
+    SELECT value FROM json_each(?)
+  )
+ORDER BY distance, c.id DESC
+LIMIT ?`;
+
+// vec0 stores 1,024 vectors per block and scans every block. A lookup reads its
+// block from the start, half of it on average, so 2 lookups per block read about
+// as much as the scan. The last block can be nearly empty.
+const IS_SMALL_DRIVE_SQL = `SELECT NOT EXISTS (
+  SELECT 1 FROM content_chunks WHERE drive_id = ?
+  LIMIT 1 OFFSET (SELECT 2 * (count(*) - 1) FROM chunk_vectors_chunks)
+) AS small`;
+
 // The worker is plain JavaScript in a string so it survives bundling into the
 // single-file CLI. The caller resolves the optional native module.
 const WORKER_SOURCE = `
@@ -71,7 +94,7 @@ function runIO(fn) {
   });
 }
 
-let knn, version, lastVersion, approximate;
+let knn, smallDriveKnn, isSmallDrive, version, lastVersion, approximate;
 // Cover the default Hybrid pool (30 files x 8 chunks), but bound memory
 // even for large limits or follow-up scans with many excluded paths.
 const MAX_CACHED_HITS = 256;
@@ -82,7 +105,8 @@ const recent = new Map();
 // and change PRAGMA data_version. Read it BEFORE the scan: if a commit races
 // with this query, the next request discards the old results.
 function nearest(msg) {
-  const scan = () => knn.all(msg.query, msg.driveId, msg.excluded, msg.k);
+  const scan = () =>
+    (isSmallDrive.get(msg.driveId).small ? smallDriveKnn : knn).all(msg.query, msg.driveId, msg.excluded, msg.k);
   if (msg.excluded !== "[]" || msg.k > MAX_CACHED_HITS) return scan();
   const current = version.get()?.data_version;
   if (!Number.isInteger(current)) return scan();
@@ -115,7 +139,11 @@ self.onmessage = (event) => {
       const db = new Database(msg.dbPath, { readonly: true });
       db.loadExtension(msg.extensionPath);
       db.exec("PRAGMA busy_timeout = 5000");
+      // Holds one 3 MB vec0 block, so that lookups in the same block read it once.
+      db.exec("PRAGMA cache_size = -8000");
       knn = db.prepare(msg.sql);
+      smallDriveKnn = db.prepare(msg.smallDriveSql);
+      isSmallDrive = db.prepare(msg.isSmallDriveSql);
       version = db.prepare("PRAGMA data_version");
       postMessage({ type: "ready" });
       if (msg.modulePath) {
@@ -237,6 +265,8 @@ export function startVectorSearchWorker(
     dbPath,
     extensionPath: sqliteVec.getLoadablePath(),
     sql: KNN_SQL,
+    smallDriveSql: SMALL_DRIVE_KNN_SQL,
+    isSmallDriveSql: IS_SMALL_DRIVE_SQL,
     dimensions: opts.dimensions ?? 768,
   };
   state.worker.postMessage(open);

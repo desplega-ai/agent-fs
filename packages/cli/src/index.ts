@@ -133,7 +133,7 @@ async function getDriveId(orgId?: string): Promise<string> {
 // the API offline, so the flags are left alone for them.
 const LOCAL_COMMANDS = new Set([
   "docs", "auth", "profile", "daemon", "config", "org", "init", "onboard",
-  "invite", "umount", "open", "update", "mcp", "server",
+  "invite", "umount", "open", "update", "mcp", "server", "upload",
   "mount status", "drive current", "drive switch",
 ]);
 
@@ -217,11 +217,17 @@ async function registerCommands(only?: string): Promise<void> {
       await import("@/server/index.js");
     })
   );
+  if (!only || only === "upload") {
+    program.addCommand((await import("./commands/upload.js")).uploadCommand(program), { hidden: true });
+  }
 }
 
 await registerCommands(requestedCommand());
 // Help, a flag, an unknown name or no name: every command.
-if (program.commands.length === 0) await registerCommands();
+if (program.commands.length === 0) {
+  await registerCommands();
+  (await import("./lib/short-help.js")).shortenHelp(program);
+}
 
 // Show global options in subcommand help
 const globalHelp = `

@@ -20,7 +20,7 @@ test("adds the API key hash index to old databases and uses it for auth lookup",
     const index = db.prepare("PRAGMA index_list(users)").all() as Array<{ name: string }>;
     expect(index.some(({ name }) => name === "idx_users_api_key_hash")).toBe(true);
 
-    // This equality predicate matches getUserByApiKey's Drizzle query.
+    // The first lookup of getUserByApiKey; api-key-lookup.test.ts checks its own text.
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id, email FROM users WHERE api_key_hash = ?").all("hash") as Array<{ detail: string }>;
     expect(plan.some(({ detail }) => detail.includes("idx_users_api_key_hash"))).toBe(true);
   } finally {

@@ -149,8 +149,9 @@ describe("ls metadata", () => {
     expect(after.plans.some((plan) =>
       /USING INDEX .*\((drive_id=\? AND path=\?|path=\? AND drive_id=\?)\)/.test(plan)
     )).toBe(true);
+    // `json_each` is the list of paths that the query gets, not a table.
     expect(after.plans.every((plan) =>
-      plan.includes("USING INDEX") && plan.includes("path") && !plan.includes("SCAN")
+      plan.includes("USING INDEX") && plan.includes("path") && !plan.replace("SCAN json_each", "").includes("SCAN")
     )).toBe(true);
   });
 

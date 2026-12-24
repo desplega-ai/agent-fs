@@ -163,6 +163,8 @@ describe("fts search worker", () => {
       "東京",
       '"alpha beta"',
       "alpha NOT missing",
+      '"{beta {near}:" OR alpha',
+      '"{content: beta} {near}:" OR alpha',
       many.join(" OR "),
     ];
     const inline: unknown[] = [];
@@ -177,6 +179,23 @@ describe("fts search worker", () => {
       expect(viaWorker, pattern).toEqual(inline[i] as typeof viaWorker);
     }
     stopFtsSearchWorker(raw(db));
+  });
+
+  // "beta" is in the content of the first file, but only in the path of the second one.
+  test.each([
+    ["NEAR(beta beta, 2) OR alpha", "x x x beta"],
+    ["alpha NOT NEAR(beta beta, 2)", "x x x beta alpha"],
+    ["NEAR(beta beta, 2) OR alpha", "beta"],
+  ])("%s takes no match position from a file with '%s'", async (pattern, other) => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, [["/x.md", other], ["/beta.md", "gamma alpha"]]);
+    const inline = await runFts(db, { pattern, driveId });
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const viaWorker = await runFts(db, { pattern, driveId });
+    stopFtsSearchWorker(raw(db));
+
+    expect(viaWorker).toEqual(inline);
+    expect(inline.find((row) => row.path === "/beta.md")?.snippet).toBe("gamma <b>alpha</b>");
   });
 
   test("the main thread keeps answering while a slow FTS query runs", async () => {
@@ -237,10 +256,11 @@ describe("fts search worker", () => {
     indexDocs(db, driveId, docs);
     startFtsSearchWorker(raw(db), path, { log: () => {} });
 
+    // The parentheses keep the snippet lookup per row (see NESTED_PATTERN).
     let empty = 0;
     for (let round = 0; round < 20; round++) {
       let done = false;
-      const search = runFts(db, { pattern: "target", driveId }).finally(() => {
+      const search = runFts(db, { pattern: "(target)", driveId }).finally(() => {
         done = true;
       });
       while (!done) {

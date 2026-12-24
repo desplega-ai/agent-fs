@@ -36,11 +36,11 @@ describe("folder validation", () => {
       };
     };
 
-    expect(await liveFolderPrefixes(ctx, prefixes)).toEqual(live);
-    expect(calls).toBe(prefixes.length);
+    // The limit covers all calls, so that parallel ones leave connections to other requests.
+    expect(await Promise.all([1, 2, 3].map(() => liveFolderPrefixes(ctx, prefixes)))).toEqual([live, live, live]);
+    expect(calls).toBe(3 * prefixes.length);
     expect(active).toBe(0);
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(8);
+    expect(peak).toBe(32);
   });
 
   test("uses literal database prefixes and checks storage for missing or deleted metadata", async () => {
@@ -68,8 +68,14 @@ describe("folder validation", () => {
   test("propagates storage errors", async () => {
     const { ctx, key } = setup();
     const failure = new Error("storage unavailable");
+    const list = ctx.s3.listObjects;
     ctx.s3.listObjects = async () => { throw failure; };
-    await expect(liveFolderPrefixes(ctx, [key("/unknown/")])).rejects.toBe(failure);
+    const prefixes = Array.from({ length: 40 }, (_, i) => key(`/unknown-${i}/`));
+    await expect(liveFolderPrefixes(ctx, prefixes)).rejects.toBe(failure);
+
+    // Failed checks give their slot back.
+    ctx.s3.listObjects = list.bind(ctx.s3);
+    expect(await liveFolderPrefixes(ctx, prefixes)).toEqual([]);
   });
 
   test("keeps file, directory, marker, and missing path resolution", async () => {

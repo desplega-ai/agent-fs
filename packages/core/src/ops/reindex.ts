@@ -7,7 +7,7 @@ import { indexFile } from "../search/fts.js";
 import { clearSearchData } from "./search-index.js";
 import { readHtmlUnderUploadCap } from "../search/embedding-migration.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "./mime.js";
-import { likePrefix, normalizePrefix } from "./paths.js";
+import { likePrefix, normalizePath, normalizePrefix } from "./paths.js";
 import { queueImageEmbeddings } from "../search/image-embedding.js";
 
 export interface ReindexParams {
@@ -31,7 +31,8 @@ export async function reindex(
 
   if (params.path) {
     const prefix = normalizePrefix(params.path);
-    fileConditions.push(sql`${schema.files.path} LIKE ${likePrefix(prefix)} ESCAPE '\\'`);
+    // The path can name one file or a folder.
+    fileConditions.push(sql`(${schema.files.path} = ${normalizePath(params.path)} OR ${schema.files.path} LIKE ${likePrefix(prefix)} ESCAPE '\\')`);
   }
 
   if (ctx.embeddingProvider?.supportsMime?.("image/png")) {

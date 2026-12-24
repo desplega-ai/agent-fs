@@ -28,7 +28,7 @@ import {
 import { onWebhooksEnqueued } from "./outbox.js";
 import { runDetached, withSpan } from "../otel.js";
 import { sendWebhook, type SendWebhookResult } from "./sender.js";
-import { disableSubscription } from "./subscriptions.js";
+import { disableSubscription, failPendingDeliveries } from "./subscriptions.js";
 
 export const WEBHOOK_POLL_MS_ENV = "AGENT_FS_WEBHOOK_POLL_MS";
 export const WEBHOOK_AUTO_DISABLE_MS_ENV = "AGENT_FS_WEBHOOK_AUTO_DISABLE_MS";
@@ -374,6 +374,8 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
           stopped: opts.signal?.aborted ?? false,
         });
         if (outcome) summary[outcome] += 1;
+        // Does nothing unless this result disabled the subscription.
+        if (outcome === "failed") await failPendingDeliveries(db, claim.subscriptionId, opts.signal);
       } catch (err) {
         console.error(
           `[webhooks] delivery ${claim.id} failed to record (lease expires, then it is retried):`,
@@ -445,6 +447,28 @@ function prune(): void {
   }
 }
 
+/** Fail the pending deliveries of disabled hooks that a crash or an error left behind. */
+async function finishDisables(): Promise<void> {
+  const db = workerDb;
+  const signal = stopController?.signal;
+  if (!db) return;
+  try {
+    const disabled = rawOf(db).query("SELECT id FROM webhook_subscriptions WHERE enabled = 0").all() as Array<{ id: string }>;
+    for (const { id } of disabled) {
+      await failPendingDeliveries(db, id, signal);
+      await Bun.sleep(0);
+      if (signal?.aborted) return;
+    }
+  } catch (err) {
+    console.error("[webhooks] failing the deliveries of disabled webhooks failed:", err);
+  }
+}
+
+function hourly(): void {
+  prune();
+  void finishDisables();
+}
+
 function scheduleEarlyTick(): void {
   if (!interval || earlyTick) return;
   earlyTick = setTimeout(() => {
@@ -457,7 +481,8 @@ function scheduleEarlyTick(): void {
  * Start delivering. Idempotent. Throws on an invalid
  * `AGENT_FS_WEBHOOK_ALLOWED_HOSTS`, so a misconfigured server fails at boot
  * rather than silently delivering nothing. An enqueue triggers an early tick.
- * Prunes the delivery log at start and then once an hour.
+ * At start and then once an hour it prunes the delivery log and finishes
+ * interrupted disables.
  */
 export function startWebhookWorker(db: DB, opts: WebhookWorkerOptions = {}): void {
   if (interval) return;
@@ -469,9 +494,9 @@ export function startWebhookWorker(db: DB, opts: WebhookWorkerOptions = {}): voi
   unregisterEnqueued = onWebhooksEnqueued(() => runDetached(scheduleEarlyTick));
   interval = setInterval(() => void tick(), opts.pollMs ?? pollMsFromEnv(env));
   interval.unref?.();
-  pruneInterval = setInterval(prune, PRUNE_INTERVAL_MS);
+  pruneInterval = setInterval(hourly, PRUNE_INTERVAL_MS);
   pruneInterval.unref?.();
-  prune();
+  hourly();
   void tick();
 }
 

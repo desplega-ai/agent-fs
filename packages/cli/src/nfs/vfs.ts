@@ -22,6 +22,8 @@ export const NFS3ERR_NOTEMPTY = 66;
 export const NFS3ERR_STALE = 70;
 export const NFS3ERR_BADHANDLE = 10001;
 export const NFS3ERR_NOTSUPP = 10004;
+/** "Try later": the macOS client sends the call again after 4, 8 and 16 s, then it fails. */
+export const NFS3ERR_JUKEBOX = 10008;
 
 export class FsError extends Error {
   constructor(public status: number, message = `NFS status ${status}`) {
@@ -94,6 +96,8 @@ interface Listing {
   entries: Map<string, DriveEntry>;
   /** Entries on the drive that NFS cannot name. Not listed, but the folder is not empty. */
   hidden: number;
+  /** Names uploaded by this mount since the load. The drive has them, with a time that this listing does not know. */
+  saved: Set<string>;
 }
 
 interface Cached {
@@ -279,9 +283,11 @@ export class Vfs {
 
   // ---- metadata ----------------------------------------------------------
 
-  private async listing(dir: string): Promise<Listing> {
+  /** The listing of a folder. With `name`, one that can answer for that name; else one that can answer for all. */
+  private async listing(dir: string, name?: string): Promise<Listing> {
     const cached = this.listings.get(dir);
-    if (cached && Date.now() - cached.at < this.listTtlMs) return cached;
+    const complete = name === undefined ? !cached?.saved.size : !cached?.saved.has(name);
+    if (cached && complete && Date.now() - cached.at < this.listTtlMs) return cached;
     let load = this.listingLoads.get(dir);
     if (!load) {
       load = (async () => {
@@ -289,7 +295,12 @@ export class Vfs {
         // NFS cannot address such a name, so hide it: one bad entry must not fail the whole folder.
         const all = isLocalOnly(dir) ? [] : await this.api.list(dir);
         const entries = all.filter((e) => nameStatus(e.name) === NFS3_OK);
-        const listing = { at: Date.now(), entries: new Map(entries.map((e) => [e.name, e])), hidden: all.length - entries.length };
+        const listing = {
+          at: Date.now(),
+          entries: new Map(entries.map((e) => [e.name, e])),
+          hidden: all.length - entries.length,
+          saved: new Set<string>(),
+        };
         // A load that dropListing unregistered is older than a change of the folder: do not keep it.
         if (this.listingLoads.get(dir) === load) this.listings.set(dir, listing);
         return listing;
@@ -310,6 +321,25 @@ export class Vfs {
     this.dirTimes.set(dir, Date.now());
   }
 
+  /**
+   * This mount saved or removed one file: only that name changed, so the listing stays for the other
+   * names, until it gets old. A loop that writes or removes n files then does not list the folder n times.
+   * Without `change`, the file was not on the drive, or it stays there: the listing is still right.
+   */
+  private patchListing(path: string, change?: "saved" | "removed"): void {
+    const dir = parentOf(path);
+    const listing = this.listings.get(dir);
+    this.dropListing(dir);
+    if (!listing) return;
+    const name = baseName(path);
+    if (change === "saved") listing.saved.add(name);
+    else if (change === "removed") {
+      listing.saved.delete(name);
+      listing.entries.delete(name);
+    }
+    this.listings.set(dir, listing);
+  }
+
   /** The time of a folder: the drive stores none, so the mount time, or the last change seen here. */
   private dirTime(path: string, stored = 0): number {
     return Math.max(stored || this.startedMs, this.dirTimes.get(path) ?? 0);
@@ -322,7 +352,8 @@ export class Vfs {
     if (d) return { id: this.idFor(path), type: "file", size: d.len, mtimeMs: d.mtimeMs };
     if (this.virtualDirs.has(path)) return { id: this.idFor(path), type: "directory", size: 0, mtimeMs: this.dirTime(path) };
     if (this.setAside.has(path)) throw new FsError(NFS3ERR_NOENT);
-    const e = (await this.listing(parentOf(path))).entries.get(baseName(path));
+    const name = baseName(path);
+    const e = (await this.listing(parentOf(path), name)).entries.get(name);
     if (!e) {
       // A stored folder is gone with its last file. While the Mac still holds something under it
       // in memory (unsaved bytes, the temp names of a save), it is a folder: that save must end.
@@ -723,8 +754,9 @@ export class Vfs {
       // A memory-only buffer is never on the drive: its remove must work with the server away.
       // Finder metadata that some other client stored stays there. A safe-save file on the
       // drive is a leftover of a mount before these names were memory-only: it can go.
+      let onServer = false;
       try {
-        const onServer = !d?.localOnly && (!isLocalOnly(path) || SAFE_SAVE.test(name)) && (await this.listing(dir)).entries.has(name);
+        onServer = !d?.localOnly && (!isLocalOnly(path) || SAFE_SAVE.test(name)) && (await this.listing(dir, name)).entries.has(name);
         if (onServer) await this.api.remove(path);
       } catch (err) {
         // NOENT: an agent deleted the file, or an earlier remove landed and its reply was lost.
@@ -737,7 +769,7 @@ export class Vfs {
       this.dirty.delete(path);
       this.base.delete(path);
       this.forget(path);
-      this.dropListing(dir);
+      this.patchListing(path, onServer ? "removed" : undefined);
       this.dropId(path);
       this.standInMoved(path);
     });
@@ -765,6 +797,8 @@ export class Vfs {
     if (attr.type !== "directory") throw new FsError(NFS3ERR_NOTDIR);
     let names: Array<{ name: string }>;
     try {
+      // Ask the drive: after an rm of each file the kept listing is empty, also when an agent just made one.
+      this.dropListing(path);
       names = await this.readdir(path);
     } catch (err) {
       // The folder went away since the check above. STALE would be about the handle of `dir`.
@@ -1049,10 +1083,10 @@ export class Vfs {
     this.base.set(path, version);
     d.flushedGen = gen;
     this.remember(path, snapshot, d.mtimeMs, version);
-    // The folder changed: its listing goes, with each load in flight (it started before this
-    // upload landed, and would hide the file). The next one shows the file with the time of the
-    // drive. A patched entry would hold the time of the Mac until the listing got old.
-    this.dropListing(parentOf(path));
+    // The folder changed: each load in flight goes (it started before this upload landed, and would
+    // hide the file). The next question about this file loads a listing with the time of the drive.
+    // A patched entry would hold the time of the Mac until the listing got old.
+    this.patchListing(path, "saved");
     if (d.gen === gen && this.dirty.get(path) === d) this.dirty.delete(path);
   }
 

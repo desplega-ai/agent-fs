@@ -56,6 +56,18 @@ export interface GetObjectResult {
   etag?: string;
 }
 
+/**
+ * A body up to this size is read whole, so a storage failure is still a clean
+ * error and the HTTP answer keeps its `Content-Length` (Bun.serve sends any
+ * stream chunked, without one).
+ */
+export const STREAM_ABOVE_BYTES = 1024 * 1024;
+
+/** `GetObjectResult` whose body is a stream when it is over `STREAM_ABOVE_BYTES` or its size is unknown. */
+export interface GetObjectStreamResult extends Omit<GetObjectResult, "body"> {
+  body: Uint8Array | ReadableStream<Uint8Array>;
+}
+
 /** Inclusive 0-based byte range, as on the HTTP `Range` wire: `{ start: 0, end: 99 }` is the first 100 bytes. */
 export interface ByteRange {
   start: number;
@@ -138,6 +150,14 @@ export interface StorageAdapter {
     versionId?: string,
     opts?: { abortSignal?: AbortSignal; range?: ByteRange },
   ): Promise<GetObjectResult>;
+
+  /**
+   * `getObject` for a body that goes straight to a client: a large one is never
+   * held in memory. The caller reads the stream to its end or cancels it, which
+   * ends the storage read. A stream that cannot deliver every byte errors, it
+   * never just ends early.
+   */
+  getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult>;
 
   deleteObject(key: string): Promise<void>;
 

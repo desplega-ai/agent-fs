@@ -212,7 +212,7 @@ describe("orgs.swarm_url migration", () => {
       CREATE TABLE comments (id TEXT PRIMARY KEY);
       CREATE TABLE shares (id TEXT PRIMARY KEY);
       CREATE TABLE content_chunks (id TEXT PRIMARY KEY);
-      CREATE TABLE files (path TEXT, drive_id TEXT, is_deleted INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE files (path TEXT, drive_id TEXT, content_type TEXT, is_deleted INTEGER NOT NULL DEFAULT 0, embedding_status TEXT);
     `);
     sqlite.exec("INSERT INTO orgs (id, name, created_at) VALUES ('o1', 'old', 0)");
     runMigrations(sqlite);

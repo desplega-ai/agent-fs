@@ -9,6 +9,7 @@ import {
   FTS_SNIPPET_MAX_BYTES,
   ftsCandidateQuery,
   ftsQuery,
+  hasStalePositions,
   HTML_ESCAPES,
   MARK_CLOSE,
   MARK_OPEN,
@@ -81,7 +82,9 @@ function markedToHtml(marked) {
 function queryTerms(pattern) {
   const terms = [];
   const seen = new Set();
-  const stripped = pattern.replace(/\\{[^}]*\\}\\s*:|\\b\\w+\\s*:/g, " ");
+  const stripped = pattern.replace(/\\{[^}]*(\\}\\s*:)?|\\b\\w+\\s*:/g, (match, close) =>
+    match[0] === "{" && !close ? match.replace(/\\b\\w+\\s*:/g, " ") : " "
+  );
   for (const m of stripped.matchAll(/[\\p{L}\\p{N}]+(\\*)?/gu)) {
     const text = m[0].replace(/\\*$/, "");
     if (["AND", "OR", "NOT", "NEAR"].includes(text)) continue;
@@ -148,12 +151,14 @@ function runQuery(msg) {
 function rankAndSnippet(msg) {
   // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
-  const top = prepare(msg.sql).all(...msg.binds);
+  // Each step builds one snippet, so a cancelled search stops between rows.
   const out = [];
-  for (const row of top) {
+  for (const row of prepare(msg.sql).iterate(...msg.binds)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
-    if (row.bytes <= snippetMaxBytes) {
+    if (row.snippet !== null) {
+      snippet = markedToHtml(row.snippet);
+    } else if (row.bytes <= snippetMaxBytes && !msg.stalePositions) {
       const hit = prepare(snippetSql).get(msg.pattern, row.id);
       snippet = markedToHtml(hit ? hit.snippet : "");
     } else {
@@ -329,6 +334,8 @@ async function queryFts(db: DB, params: FtsWorkerParams, span: OtelSpan, signal?
   return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
     const sentAt = performance.timeOrigin + performance.now();
     state.pending.set(id, { resolve, reject, db, params, signal, span, sentAt });
-    state.worker.postMessage({ id, sql, binds, cancelled, ...params });
+    state.worker.postMessage({
+      id, sql, binds, cancelled, stalePositions: hasStalePositions(params.pattern), ...params,
+    });
   }), () => state.pending.delete(id));
 }
