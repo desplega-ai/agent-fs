@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { drivePathFor, encodeDrivePath, isAddressableName, namesFor, pairsNamed, type DriveLists } from "../drive-route"
+import { drivePathFor, encodeDrivePath, isAddressableName, lastDriveEntry, lastDriveIds, namesFor, pairsNamed, type DriveLists } from "../drive-route"
 
 const orgs = [
   { id: "o1", name: "acme" },
@@ -60,5 +60,24 @@ describe("namesFor", () => {
     expect(namesFor(orgs, lists, { orgId: "o3", driveId: "d7" })).toBeNull()
     expect(namesFor(orgs, (id) => (id === "o2" ? undefined : drives[id]), { orgId: "o1", driveId: "d1" })).toBeNull()
     expect(namesFor(orgs, lists, { orgId: "o9", driveId: "d1" })).toBeNull()
+  })
+})
+
+describe("lastDriveIds", () => {
+  const names = { org: "acme", drive: "docs" }
+  const ids = { orgId: "o1", driveId: "d1" }
+  const entry = lastDriveEntry("cred", names, ids)
+
+  test("returns the drive for the same account and names only", () => {
+    expect(lastDriveIds(entry, "cred", names)).toEqual(ids)
+    expect(lastDriveIds(entry, "other", names)).toBeNull()
+    expect(lastDriveIds(entry, "cred", { org: "acme", drive: "work" })).toBeNull()
+    expect(lastDriveIds(entry, "cred", { org: "solo", drive: "docs" })).toBeNull()
+  })
+
+  test("anything it did not write reads as no hint", () => {
+    for (const bad of [null, "", "{", "{}", "[]", '["cred","acme","docs","o1"]', '["cred","acme","docs","o1",1]']) {
+      expect(lastDriveIds(bad, "cred", names)).toBeNull()
+    }
   })
 })

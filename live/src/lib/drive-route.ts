@@ -83,3 +83,23 @@ export function namesFor(orgs: Org[], lists: DriveLists, ids: DriveScopeIds): Dr
   if (!org || !drive || !isAddressableName(org.name) || !isAddressableName(drive.name)) return null
   return pairsNamed(orgs, lists, org.name, drive.name)?.length === 1 ? { org: org.name, drive: drive.name } : null
 }
+
+/** The drive the last address opened, as `lastDriveIds` reads it back. */
+export function lastDriveEntry(credentialId: string, names: DriveNames, ids: DriveScopeIds): string {
+  return JSON.stringify([credentialId, names.org, names.drive, ids.orgId, ids.driveId])
+}
+
+/**
+ * Where these names led this account last time, or null. A hint only: a
+ * rename can have moved them since, so nothing may be shown from it.
+ */
+export function lastDriveIds(entry: string | null, credentialId: string, names: DriveNames): DriveScopeIds | null {
+  try {
+    const last: unknown = JSON.parse(entry ?? "null")
+    if (!Array.isArray(last) || last.length !== 5 || last.some((part) => typeof part !== "string")) return null
+    const [credential, org, drive, orgId, driveId] = last as string[]
+    return credential === credentialId && org === names.org && drive === names.drive ? { orgId, driveId } : null
+  } catch {
+    return null
+  }
+}
