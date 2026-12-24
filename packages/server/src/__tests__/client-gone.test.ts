@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { AgentS3Client } from "../../../core/src/s3/client.js";
+import { indexFile } from "../../../core/src/search/fts.js";
 import { createTestContext } from "../../../core/src/test-utils.js";
 import { createApp } from "../app.js";
 
@@ -31,7 +32,20 @@ const s3 = new AgentS3Client({
   provider: "s3", bucket: "b", region: "us-east-1", versioningEnabled: true,
   endpoint: `http://127.0.0.1:${storage.port}`, accessKeyId: "k", secretAccessKey: "s",
 });
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: createApp(db, s3).fetch });
+const app = createApp(db, s3);
+// What the server did with a request, also when its client no longer listens.
+let onRequest = () => {};
+let onAnswer = (_status: number) => {};
+const server = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(req, srv) {
+    onRequest();
+    const res = await app.fetch(req, srv);
+    onAnswer(res.status);
+    return res;
+  },
+});
 afterAll(() => {
   server.stop(true);
   storage.stop(true);
@@ -56,12 +70,42 @@ test.each([
   onList = () => { if (lists === 3) controller.abort(); };
   await expect(call(body, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
 
-  // The page on its way may still arrive. Then storage gets no more requests.
+  expect(await listingStops()).toBe(true);
+});
+
+/** The page on its way may still arrive. Then storage gets no more requests. */
+async function listingStops() {
   const settled = async () => { const before = lists; await Bun.sleep(150); return lists === before; };
   const until = Date.now() + 2_000;
   let stopped = false;
   while (!(stopped = await settled()) && Date.now() < until);
-  expect(stopped).toBe(true);
+  return stopped;
+}
+
+test("a dropped grep stops matching", async () => {
+  // Each line backtracks for milliseconds, so matching all of them takes seconds.
+  // One longer line would not do: the engine gives up on it after about a second.
+  indexFile(db, { path: "/slow.txt", driveId, content: Array(400).fill("a".repeat(22) + "!").join("\n") });
+  const controller = new AbortController();
+  onRequest = () => { setTimeout(() => controller.abort(), 100); };
+  const answered = new Promise<number>((resolve) => { onAnswer = resolve; });
+  await expect(call({ op: "grep", pattern: "^(a+)+$", path: "/" }, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  onRequest = () => {};
+
+  // Far below the 10 s limit of grep.
+  expect(await Promise.race([answered, Bun.sleep(3_000).then(() => "still matching")])).toBe(499);
+}, 15_000);
+
+test("the glob listing of an sql query stops at its deadline", async () => {
+  process.env.AGENT_FS_SQL_TIMEOUT_MS = "300";
+  try {
+    const res = await call({ op: "sql", query: "SELECT * FROM t", tables: { t: "/**/*.csv" } });
+    expect(((await res.json()) as { message: string }).message).toContain("timed out");
+  } finally {
+    delete process.env.AGENT_FS_SQL_TIMEOUT_MS;
+  }
+  expect(lists).toBeGreaterThan(0);
+  expect(await listingStops()).toBe(true);
 });
 
 test("a write whose client left still finishes", async () => {
