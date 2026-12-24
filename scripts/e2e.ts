@@ -1567,6 +1567,15 @@ async function runStandardTests(daemonUrl: string) {
     assert(names.includes("docs"), true, `Expected docs dir in tree, got ${JSON.stringify(names)}`);
   });
 
+  await test("tree --depth shows the folders at the limit without their contents", () => {
+    const top = runJson("tree / --depth 1").tree;
+    assert(JSON.stringify(top.find((e: any) => e.name === "docs")), '{"name":"docs","type":"directory","children":[]}');
+    assert(top.some((e: any) => e.name === "hello.txt" && e.type === "file"), true, "Files above the limit stay listed");
+    const docs = runJson("tree /docs --depth 1").tree;
+    assert(JSON.stringify(docs.find((e: any) => e.name === "gtm")), '{"name":"gtm","type":"directory","children":[]}');
+    assert(docs.some((e: any) => e.name === "readme.md" && e.type === "file"), true, "The path's own files stay listed");
+  });
+
   // -- glob --
 
   await test("glob", () => {
