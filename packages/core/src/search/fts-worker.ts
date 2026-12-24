@@ -4,6 +4,7 @@ import type { DB } from "../db/index.js";
 import { hasLegacyFts } from "../db/fts-migration.js";
 import {
   FTS_CONTENT_FOR_ROW_SQL,
+  FTS_MAX_RESULTS,
   FTS_SNIPPET_FOR_ROW_SQL,
   FTS_SNIPPET_MAX_BYTES,
   ftsCandidateQuery,
@@ -69,6 +70,7 @@ let maxSnippetTerms = 32;
 let snippetMaxBytes = 32768;
 let snippetSql = "";
 let contentSql = "";
+let maxResults = 50;
 
 function markedToHtml(marked) {
   return marked
@@ -134,6 +136,35 @@ function prepare(sql) {
   return stmt;
 }
 
+// Hybrid search and the web preview send quoted terms joined with OR. bm25
+// floors the weight of a term found in half of all documents or more at 1e-6,
+// so such a term decides only near ties, but it makes MATCH rank most of the
+// index. Rank without it. The lookup stops at half of the index entry and reads
+// the same snapshot as the ranking, so it sees the same counts as bm25.
+const TERM = '"(?:[^"]|"")*"';
+const ANY_TERM = new RegExp("^" + TERM + "(?: OR " + TERM + ")+$");
+
+function withoutCommonTerms(pattern) {
+  if (!ANY_TERM.test(pattern)) return pattern;
+  const half = Math.ceil(prepare("SELECT count(*) AS n FROM files_fts_docs").get().n / 2);
+  const nth = prepare("SELECT rowid FROM files_fts WHERE content MATCH ? LIMIT 1 OFFSET ?");
+  const rare = pattern.match(new RegExp(TERM, "g")).filter((term) => nth.get(term, half - 1) === null);
+  return rare.join(" OR ") || pattern;
+}
+
+function rankCandidates(msg) {
+  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
+  // statement is cached per SQL string rather than prepared once at open.
+  const rank = prepare(msg.sql);
+  const rare = withoutCommonTerms(msg.pattern);
+  if (rare !== msg.pattern) {
+    const top = rank.all(rare, ...msg.binds.slice(1));
+    // A shorter list would lose the documents that hold only common terms.
+    if (top.length === maxResults) return top;
+  }
+  return rank.all(...msg.binds);
+}
+
 // Ranking and snippets read one snapshot. Outside a transaction each statement
 // sees the latest commit, so a file reindexed between the two (new rowid) would
 // come back with an empty snippet. Inline, both run before any write can land.
@@ -145,11 +176,8 @@ function runQuery(msg) {
 }
 
 function rankAndSnippet(msg) {
-  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
-  // statement is cached per SQL string rather than prepared once at open.
-  const top = prepare(msg.sql).all(...msg.binds);
   const out = [];
-  for (const row of top) {
+  for (const row of rankCandidates(msg)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
     if (row.bytes <= snippetMaxBytes) {
@@ -179,6 +207,7 @@ self.onmessage = (event) => {
       snippetMaxBytes = cfg.snippetMaxBytes;
       snippetSql = cfg.snippetSql;
       contentSql = cfg.contentSql;
+      maxResults = cfg.maxResults;
       db = new Database(msg.dbPath, { readonly: true });
       db.exec("PRAGMA busy_timeout = 5000");
       postMessage({ type: "ready" });
@@ -262,6 +291,7 @@ export function startFtsSearchWorker(
       snippetMaxBytes: FTS_SNIPPET_MAX_BYTES,
       snippetSql: FTS_SNIPPET_FOR_ROW_SQL,
       contentSql: FTS_CONTENT_FOR_ROW_SQL,
+      maxResults: FTS_MAX_RESULTS,
     },
   });
   workers.set(sqlite, state);

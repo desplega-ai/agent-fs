@@ -7,7 +7,7 @@ import { createDatabase } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
 import { listDrives } from "../../identity/drives.js";
-import { indexFile } from "../fts.js";
+import { indexFile, type FtsMatch } from "../fts.js";
 import { LEGACY_FTS_TABLE } from "../../db/fts-migration.js";
 import {
   ftsWorkerRunning,
@@ -294,5 +294,56 @@ describe("fts search worker", () => {
 
     const merged = await runFts(db, { pattern: "brown", driveId });
     expect(merged.map((r) => r.path)).toEqual(["/a.md"]);
+  });
+});
+
+describe("ranking without common terms", () => {
+  const filler = (i: number) => `the ${"straw ".repeat(i % 7)}`;
+  const pattern = '"the" OR "needle"';
+
+  test("skips a term found in most documents and keeps the order and the highlights", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [
+      `/d${i}.md`, filler(i) + (i % 3 ? "" : "needle ".repeat(1 + (i % 11))),
+    ]));
+    const inline = await runFts(db, { pattern, driveId });
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const viaWorker = await runFts(db, { pattern, driveId });
+    stopFtsSearchWorker(raw(db));
+
+    expect(viaWorker).toHaveLength(50);
+    expect(viaWorker.map((r) => [r.path, r.snippet])).toEqual(inline.map((r) => [r.path, r.snippet]));
+    expect(viaWorker[0].snippet).toContain("<b>the</b>");
+    // The dropped term carried only the bm25 floor, so the rank moves by less than 1e-5 and not by zero.
+    expect(viaWorker[0].rank).not.toBe(inline[0].rank);
+    expect(Math.abs(viaWorker[0].rank - inline[0].rank)).toBeLessThan(1e-5);
+  });
+
+  test("ranks by a term again as soon as an import makes it rare", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, Array.from({ length: 10 }, (_, i) => [`/old${i}.md`, "needle notes"]));
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const pattern = '"needle" OR "report"';
+    await runFts(db, { pattern, driveId });
+    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/new${i}.md`, i % 3 ? "weekly" : "weekly report"]));
+    const viaWorker = await runFts(db, { pattern, driveId });
+    stopFtsSearchWorker(raw(db));
+    expect(viaWorker.slice(0, 10).map((r) => r.path).sort()).toEqual(Array.from({ length: 10 }, (_, i) => `/old${i}.md`));
+    expect(viaWorker).toEqual(await runFts(db, { pattern, driveId }));
+  });
+
+  test("answers like inline when it cannot rank without them", async () => {
+    const { db, path, driveId } = setup();
+    // Only 2 documents hold "needle": the other 48 rows hold "the" alone.
+    indexDocs(db, driveId, Array.from({ length: 80 }, (_, i) => [`/d${i}.md`, filler(i) + (i < 2 ? "needle" : "")]));
+    const patterns = [pattern, '"the" OR "the"', '"the straw" OR "nothing"', '"the" AND "needle"', '"the OR needle" OR "the"', '"?" OR "the"'];
+    const inline: unknown[] = [];
+    for (const pattern of patterns) inline.push(await runFts(db, { pattern, driveId }));
+    expect(inline[0]).toHaveLength(50);
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    for (const [i, pattern] of patterns.entries()) {
+      expect(await runFts(db, { pattern, driveId }), pattern).toEqual(inline[i] as FtsMatch[]);
+    }
+    stopFtsSearchWorker(raw(db));
   });
 });
