@@ -1,12 +1,11 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getRegisteredOps, getOpDefinition, dispatchOp } from "@/core";
 import type { OpContext } from "@/core";
-import type { Extra } from "./server.js";
+import type { Extra, ToolRegistry } from "./server.js";
 
 // Register all ops from the core registry as MCP tools
 export function registerTools(
-  server: McpServer,
+  server: ToolRegistry,
   getContext: (extra: Extra) => OpContext
 ) {
   const ops = getRegisteredOps();
