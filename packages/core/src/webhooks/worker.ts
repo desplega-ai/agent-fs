@@ -27,7 +27,7 @@ import {
 } from "./events.js";
 import { onWebhooksEnqueued } from "./outbox.js";
 import { sendWebhook, type SendWebhookResult } from "./sender.js";
-import { disableSubscription } from "./subscriptions.js";
+import { disableSubscription, failPendingDeliveries } from "./subscriptions.js";
 
 export const WEBHOOK_POLL_MS_ENV = "AGENT_FS_WEBHOOK_POLL_MS";
 export const WEBHOOK_AUTO_DISABLE_MS_ENV = "AGENT_FS_WEBHOOK_AUTO_DISABLE_MS";
@@ -367,6 +367,8 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
           stopped: opts.signal?.aborted ?? false,
         });
         if (outcome) summary[outcome] += 1;
+        // Does nothing unless this result disabled the subscription.
+        if (outcome === "failed") await failPendingDeliveries(db, claim.subscriptionId, opts.signal);
       } catch (err) {
         console.error(
           `[webhooks] delivery ${claim.id} failed to record (lease expires, then it is retried):`,
@@ -380,19 +382,30 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
 
 // IN rather than `!= 'pending'` (the same set, by the status CHECK): the
 // planner can only search idx_webhook_deliveries_prune with an IN.
-export const PRUNE_DELIVERIES_SQL =
-  "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed') AND created_at < $cutoff";
+export const PRUNE_DELIVERIES_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
+    SELECT rowid FROM webhook_deliveries
+     WHERE status IN ('delivered', 'failed') AND created_at < $cutoff LIMIT $batch)`;
+
+/** Rows deleted per turn of the event loop: SQLite runs on the thread that serves every request. */
+export const PRUNE_BATCH = 500;
 
 /**
  * Delete delivered and failed rows created more than 30 days before `now`.
  * Pending rows are kept whatever their age: they are still owed a send.
- * Returns the number of rows deleted.
+ * Returns the number of rows deleted. After an abort the next prune does the rest.
  */
-export function pruneWebhookDeliveries(db: DB, opts: { now?: number } = {}): number {
+export async function pruneWebhookDeliveries(
+  db: DB,
+  opts: { now?: number; signal?: AbortSignal } = {}
+): Promise<number> {
   const cutoff = (opts.now ?? Date.now()) - DELIVERY_RETENTION_MS;
-  return rawOf(db)
-    .query(PRUNE_DELIVERIES_SQL)
-    .run({ $cutoff: cutoff }).changes;
+  for (let deleted = 0; ; ) {
+    const { changes } = rawOf(db).query(PRUNE_DELIVERIES_SQL).run({ $cutoff: cutoff, $batch: PRUNE_BATCH });
+    deleted += changes;
+    if (changes < PRUNE_BATCH) return deleted;
+    await new Promise((resolve) => setImmediate(resolve));
+    if (opts.signal?.aborted) return deleted;
+  }
 }
 
 // --- Loop -------------------------------------------------------------------
@@ -430,12 +443,34 @@ async function tick(): Promise<void> {
 
 function prune(): void {
   if (!workerDb) return;
+  pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)(), signal: stopController?.signal }).then(
+    (deleted) => {
+      if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
+    },
+    (err) => console.error("[webhooks] delivery prune failed:", err)
+  );
+}
+
+/** Fail the pending deliveries of disabled hooks that a crash or an error left behind. */
+async function finishDisables(): Promise<void> {
+  const db = workerDb;
+  const signal = stopController?.signal;
+  if (!db) return;
   try {
-    const deleted = pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)() });
-    if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
+    const disabled = rawOf(db).query("SELECT id FROM webhook_subscriptions WHERE enabled = 0").all() as Array<{ id: string }>;
+    for (const { id } of disabled) {
+      await failPendingDeliveries(db, id, signal);
+      await Bun.sleep(0);
+      if (signal?.aborted) return;
+    }
   } catch (err) {
-    console.error("[webhooks] delivery prune failed:", err);
+    console.error("[webhooks] failing the deliveries of disabled webhooks failed:", err);
   }
+}
+
+function hourly(): void {
+  prune();
+  void finishDisables();
 }
 
 function scheduleEarlyTick(): void {
@@ -450,7 +485,8 @@ function scheduleEarlyTick(): void {
  * Start delivering. Idempotent. Throws on an invalid
  * `AGENT_FS_WEBHOOK_ALLOWED_HOSTS`, so a misconfigured server fails at boot
  * rather than silently delivering nothing. An enqueue triggers an early tick.
- * Prunes the delivery log at start and then once an hour.
+ * At start and then once an hour it prunes the delivery log and finishes
+ * interrupted disables.
  */
 export function startWebhookWorker(db: DB, opts: WebhookWorkerOptions = {}): void {
   if (interval) return;
@@ -462,9 +498,9 @@ export function startWebhookWorker(db: DB, opts: WebhookWorkerOptions = {}): voi
   unregisterEnqueued = onWebhooksEnqueued(scheduleEarlyTick);
   interval = setInterval(() => void tick(), opts.pollMs ?? pollMsFromEnv(env));
   interval.unref?.();
-  pruneInterval = setInterval(prune, PRUNE_INTERVAL_MS);
+  pruneInterval = setInterval(hourly, PRUNE_INTERVAL_MS);
   pruneInterval.unref?.();
-  prune();
+  hourly();
   void tick();
 }
 

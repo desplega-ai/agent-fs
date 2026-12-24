@@ -93,6 +93,23 @@ describe("pending invites", () => {
     expect(listInvites(db, t.orgId)).toEqual([]);
   });
 
+  test("a drive listed twice keeps its place and its last role; the first unknown drive is reported", () => {
+    const t = setup("pend-repeat");
+    const grants: DriveGrant[] = [
+      { driveId: t.ledgerId, role: "admin" },
+      { driveId: t.workId, role: "viewer" },
+      { driveId: t.ledgerId, role: "viewer" },
+    ];
+    expect(invitePending(t, "pend-repeat-new@example.com", grants).drives).toEqual([
+      { driveId: t.ledgerId, role: "viewer" },
+      { driveId: t.workId, role: "viewer" },
+    ]);
+    const unknown = ["no-1", "no-2", "no-1"].map((driveId): DriveGrant => ({ driveId, role: "viewer" }));
+    expect(() => invitePending(t, "pend-repeat-new@example.com", [...grants, ...unknown])).toThrow(
+      "Drive not found in org: no-1"
+    );
+  });
+
   test("drives omitted stores the default drive with the org role", () => {
     const t = setup("pend-default");
     const result = inviteToOrg(db, {

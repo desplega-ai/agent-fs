@@ -41,6 +41,7 @@ import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
+import { MINIO_IMAGE } from "../packages/cli/src/commands/onboard.js";
 
 // ---------------------------------------------------------------------------
 // State
@@ -181,7 +182,7 @@ async function setup(): Promise<void> {
       `-p 0:9000 ` +
       `-e MINIO_ROOT_USER=minioadmin ` +
       `-e MINIO_ROOT_PASSWORD=minioadmin ` +
-      `minio/minio server /data`,
+      MINIO_IMAGE,
     { stdio: "pipe", timeout: 60_000 },
   );
 

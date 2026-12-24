@@ -9,7 +9,7 @@ import {
 import { indexFile, indexedContent, removeFromIndex } from "../search/fts.js";
 import { readCurrentVersion } from "../search/pipeline.js";
 import { schema } from "../db/index.js";
-import { extractIndexableText, copiedMimeType, isHtmlMimeType } from "./mime.js";
+import { extractIndexableText, copiedMimeType, htmlPageText, isHtmlMimeType } from "./mime.js";
 import { clearSearchData, indexTextForSearch } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
@@ -72,6 +72,7 @@ export async function mv(
       const preserveText = contentType === "application/pdf" || preserveImages;
       // 2. Hash and searchable bytes of the copy
       const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: !preserveText });
+      const page = body ? await htmlPageText(body, contentType) : undefined;
       const pdfText = contentType === "application/pdf"
         ? indexedContent(ctx.db, { path: from, driveId: ctx.driveId })
         : null;
@@ -110,7 +111,9 @@ export async function mv(
       removeFromIndex(ctx.db, { path: from, driveId: ctx.driveId });
       // A PDF moves with its search text, so only one that still waits for its embedding is read.
       const textBytes = body ?? (preserveText && textPending ? (await ctx.s3.getObject(toKey)).body : null);
-      const extracted = textBytes && (!preserveText || textPending) ? await extractIndexableText(textBytes, contentType) : null;
+      const extracted = textBytes && (!preserveText || textPending)
+        ? page === undefined ? await extractIndexableText(textBytes, contentType) : page
+        : null;
       // Not dead under the path lock: it still guards a writer in another process (the lock is per-process).
       if (readCurrentVersion(ctx.db, { path: to, driveId: ctx.driveId }) === targetVersion) {
         clearSearchData(ctx, to, "all");

@@ -176,7 +176,7 @@ fn one_file(bytes: &[u8]) -> (impl Fn(Request) -> Response, Stored) {
                 size: file.1.len() as u64,
                 mtime_unix: 100,
                 version: Some(file.0),
-                content_hash: None,
+                content_hash: Some(sha256_hex(&file.1)),
             }),
             Request::OpenRead { .. } => Response::OpenRead {
                 bytes: file.1.clone(),
@@ -225,6 +225,32 @@ async fn open_with_truncate_drops_the_old_bytes() {
         assert_eq!(*stored.lock().unwrap(), (4, new.to_vec()));
         let log = ipc.log.lock().await;
         assert!(!log.iter().any(|r| matches!(r, Request::OpenRead { .. })));
+    }
+}
+
+/// `cp` of an unchanged file over itself: nothing is sent, unless the server does not tell the hash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_with_truncate_does_not_upload_the_same_bytes() {
+    for (bytes, hash_known, uploads) in
+        [(&b"abcd"[..], true, 0), (b"", true, 0), (b"abcd", false, 1)]
+    {
+        let (handler, stored) = one_file(bytes);
+        let (fs, _tmp, ipc) = build_fs(move |req| match handler(req) {
+            Response::Attr(a) if !hash_known => Response::Attr(AttrInfo {
+                content_hash: None,
+                ..a
+            }),
+            resp => resp,
+        });
+        let fh = fs.open_and_truncate("brain", "/x.md").await.unwrap();
+        fs.write_local(fh, 0, bytes).await.unwrap();
+        fs.release_close(fh).await.unwrap();
+        assert_eq!(stored.lock().unwrap().1, bytes);
+        let log = ipc.log.lock().await;
+        let sent = log
+            .iter()
+            .filter(|r| matches!(r, Request::OpenWrite { .. }));
+        assert_eq!(sent.count(), uploads);
     }
 }
 

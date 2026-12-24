@@ -61,6 +61,11 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
   const traced = isOtelEnabled();
   if (traced) app.use("*", traceRequest);
   app.use("*", requestLogMiddleware());
+  // Hono answers HEAD with the GET handler and drops the body: end the storage read behind it.
+  app.use("*", async (c, next) => {
+    await next();
+    if (c.req.method === "HEAD") await c.res.body?.cancel();
+  });
   app.use("*", (c, next) => {
     // Only raw PUTs need the configurable cap; other routes keep the default.
     const isRawUpload = c.req.method === "PUT"

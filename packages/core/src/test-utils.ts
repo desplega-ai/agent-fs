@@ -19,6 +19,7 @@ import type {
   UploadedPart,
   PutObjectResult,
   GetObjectResult,
+  GetObjectStreamResult,
   HeadObjectResult,
   ByteRange,
   S3Object,
@@ -156,6 +157,11 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
       versionId: resolvedVersionId,
       etag: `"mock-etag"`,
     };
+  }
+
+  /** Through `getObject`, so a test that replaces that one also covers streamed reads. */
+  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+    return this.getObject(key, undefined, { range });
   }
 
   async deleteObject(key: string): Promise<void> {

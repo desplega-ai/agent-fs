@@ -134,6 +134,7 @@ async fn get_attr_posts_stat_op_with_drive_id() {
             "author": "test",
             "createdAt": "2026-05-18T18:30:00.000Z",
             "isDeleted": false,
+            "contentHash": "abc123",
         })))
         .expect(1)
         .mount(&server)
@@ -152,6 +153,7 @@ async fn get_attr_posts_stat_op_with_drive_id() {
             assert_eq!(a.size, 42);
             assert_eq!(a.kind, NodeKind::File);
             assert_eq!(a.version, Some(3));
+            assert_eq!(a.content_hash.as_deref(), Some("abc123"));
         }
         other => panic!("expected Attr, got {:?}", other),
     }

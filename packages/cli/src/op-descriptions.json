@@ -4,7 +4,7 @@
   "edit": "Replace a specific string in a file (surgical find-and-replace). Captures the edit intent as a diff summary in version history. Returns { version, path, changes }.",
   "append": "Append content to the end of an existing file. Creates a new version. Returns { version, size }.",
   "ls": "List immediate children of a directory. Returns { entries } where each entry has name, type (file/directory), size, author, modifiedAt.",
-  "stat": "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality). Embedding status is pending, indexed, failed, or skipped.",
+  "stat": "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality), contentHash (sha256 of the current bytes, absent when unknown). Embedding status is pending, indexed, failed, or skipped.",
   "reveal": "Everything needed to show one file in a tree, in one call: the ls listing of every ancestor directory (root first) plus the file's stat. The path is at most 4096 characters and 128 levels deep. Returns { path, stat, listings } where each listing is { path, entries } with entries shaped exactly like ls.",
   "rm": "Delete a file. Removes from S3, cleans up FTS5 index and vector embeddings. Returns { path, deleted }.",
   "mv": "Move or rename a file. Preserves version history at the new path. Returns { from, to, version }.",

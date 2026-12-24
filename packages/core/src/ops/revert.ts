@@ -4,14 +4,13 @@ import { schema } from "../db/index.js";
 import type { OpContext, RevertParams, RevertResult } from "./types.js";
 import {
   getS3Key,
-  createVersion,
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError, AgentFSError } from "../errors.js";
 import { assertCapability } from "../storage/capabilities.js";
-import { detectMimeType } from "./mime.js";
-import { indexBytesForSearch } from "./search-index.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
+import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -66,16 +65,17 @@ export async function revert(
     const s3Key = getS3Key(ctx.orgId, ctx.driveId, path);
     const oldContent = await ctx.s3.getObject(s3Key, targetVersion.s3VersionId);
     const contentType = detectMimeType(path);
+    const page = await htmlPageText(oldContent.body, contentType);
     assertDriveBudget(ctx, oldContent.body.length, [path]);
 
-    return withStorageIntent(ctx, [{ path, op: "revert", message: `Reverted to version ${params.version}` }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "revert", message: `Reverted to version ${params.version}` }], async (settle) => {
       // 3. Write it as the new current version
       const s3Result = await ctx.s3.putObject(s3Key, oldContent.body, undefined, contentType);
       const size = oldContent.body.length;
       const contentHash = createHash("sha256").update(oldContent.body).digest("hex");
 
       // 4. Create version record
-      const version = await createVersion(ctx, {
+      const version = await createIndexedVersion(ctx, {
         path,
         s3VersionId: s3Result.versionId ?? "",
         operation: "revert",
@@ -84,9 +84,7 @@ export async function revert(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      });
-
-      await indexBytesForSearch(ctx, path, oldContent.body, contentType);
+      }, oldContent.body, settle, page);
 
       return { version, revertedTo: params.version };
     });

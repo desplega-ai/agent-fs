@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { Database } from "bun:sqlite";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
@@ -362,13 +362,16 @@ export function scheduleEmbedding(
 ): boolean {
   if (!provider) return true;
 
-  // Set pending synchronously so status is accurate during async window
+  // Set pending synchronously so status is accurate during async window.
+  // A write already did, in its own commit: rewriting the value costs one more
+  // commit once an index holds the column.
   db.update(schema.files)
     .set({ embeddingStatus: "pending" })
     .where(
       and(
         eq(schema.files.path, params.path),
-        eq(schema.files.driveId, params.driveId)
+        eq(schema.files.driveId, params.driveId),
+        sql`${schema.files.embeddingStatus} IS NOT 'pending'`
       )
     )
     .run();

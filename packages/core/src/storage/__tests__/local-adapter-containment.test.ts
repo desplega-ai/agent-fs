@@ -244,6 +244,7 @@ describe("LocalStorageAdapter — tenant containment", () => {
       for (const [name, call] of [
         ["putObject", () => s3.putObject(k, "PWNED")],
         ["getObject", () => s3.getObject(k)],
+        ["getObjectStream", () => s3.getObjectStream(k)],
         ["headObject", () => s3.headObject(k)],
         ["deleteObject", () => s3.deleteObject(k)],
         ["copyObject (source)", () => s3.copyObject(k, `${own()}/copy.txt`)],
@@ -339,6 +340,7 @@ describe("S3 adapter runs the same key guard", () => {
       () => client.putObject("o/drives/d/a\\..\\b", "x"),
       () => client.putObject("o/drives/d/nul\u0000name", "x"),
       () => client.getObject(k),
+      () => client.getObjectStream(k),
       () => client.headObject(k),
       () => client.deleteObject(k),
       () => client.copyObject(k, "o/drives/d/copy.txt"),

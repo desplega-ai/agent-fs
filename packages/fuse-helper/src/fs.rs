@@ -206,8 +206,8 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// Open a file for new content: an empty working copy. The old
     /// bytes are not needed, only the version that this write replaces.
     async fn open_truncated(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
-        let version = match self.stored_attr(drive, path).await {
-            Ok(a) => a.version,
+        let (version, hash) = match self.stored_attr(drive, path).await {
+            Ok(a) => (a.version, a.content_hash),
             Err(libc::ENOENT) if self.never_saved(drive, path).await.is_some() => {
                 return self.create_local(drive, path).await;
             }
@@ -216,8 +216,9 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let fh = self.create_local(drive, path).await?;
         if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
             of.base_version = version;
-            // Not the hash of the old bytes: an empty result must be uploaded too.
-            of.base_hash = String::new();
+            // The hash of the old bytes: the same bytes again are not uploaded. If it
+            // is not known, no hash is equal to this one, and everything is.
+            of.base_hash = hash.unwrap_or_default();
         }
         Ok(fh)
     }

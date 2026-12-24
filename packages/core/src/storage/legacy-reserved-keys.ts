@@ -48,6 +48,7 @@ import type { ByteRange } from "./adapter.js";
 const TMP_SUFFIX = ".fls-tmp";
 const SIDECAR_SUFFIX = ".meta.json";
 const DEFAULT_CONTENT_TYPE = "application/octet-stream";
+const STREAM_CHUNK_BYTES = 256 * 1024;
 /** files-sdk's own check strips trailing dots/spaces before matching. */
 const FS_TRAILING_NOISE = /(?<![. ])[. ]+$/u;
 /** The shape of files-sdk 3's staging files (`<final name>.<randomUUID()>.fls-tmp`). */
@@ -195,6 +196,49 @@ export async function readRangeUnderRoot(
     const realBody = await realpath(bodyPath);
     if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
     return await readSlice(realBody, range);
+  } catch (err) {
+    if (isMissing(err) || (err as { code?: unknown } | null)?.code === "EISDIR") return undefined;
+    throw err;
+  }
+}
+
+/** `readRangeUnderRoot` as a stream, of the whole file without a `range`. The open handle closes when the stream ends or is cancelled. */
+export async function streamUnderRoot(
+  root: string,
+  key: string,
+  range?: ByteRange,
+): Promise<{ body: ReadableStream<Uint8Array>; size: number; total: number } | undefined> {
+  const bodyPath = keyPath(root, key);
+  try {
+    const realBody = await realpath(bodyPath);
+    if (!isInside(await realpath(root), realBody)) throw outsideRoot(key);
+    const handle = await open(realBody, "r");
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      await handle.close();
+      return undefined;
+    }
+    let position = range?.start ?? 0;
+    const end = Math.min(range ? range.end + 1 : info.size, info.size);
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (position >= end) {
+          await handle.close();
+          return controller.close();
+        }
+        try {
+          const { bytesRead, buffer } = await handle.read(new Uint8Array(Math.min(STREAM_CHUNK_BYTES, end - position)), 0, null, position);
+          if (bytesRead === 0) throw new Error(`File truncated while it was read: ${JSON.stringify(key)}`);
+          position += bytesRead;
+          controller.enqueue(buffer.subarray(0, bytesRead));
+        } catch (err) {
+          await handle.close();
+          throw err;
+        }
+      },
+      cancel: () => handle.close(),
+    }, { highWaterMark: 0 });
+    return { body, size: Math.max(0, end - position), total: info.size };
   } catch (err) {
     if (isMissing(err) || (err as { code?: unknown } | null)?.code === "EISDIR") return undefined;
     throw err;

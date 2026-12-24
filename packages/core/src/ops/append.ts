@@ -2,13 +2,12 @@ import { createHash } from "node:crypto";
 import type { OpContext, AppendParams, AppendResult } from "./types.js";
 import {
   getS3Key,
-  createVersion,
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError } from "../errors.js";
-import { detectMimeType } from "./mime.js";
-import { indexContentForSearch } from "./search-index.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
+import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -45,13 +44,14 @@ export async function append(
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
+    const page = await htmlPageText(newContent, contentType);
 
     assertDriveBudget(ctx, size, [path]);
-    return withStorageIntent(ctx, [{ path, op: "append", message: params.message }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "append", message: params.message }], async (settle) => {
       const s3Result = await ctx.s3.putObject(s3Key, newContent, undefined, contentType);
 
       // 3. Create version
-      const version = await createVersion(ctx, {
+      const version = await createIndexedVersion(ctx, {
         path,
         s3VersionId: s3Result.versionId ?? "",
         operation: "append",
@@ -60,9 +60,7 @@ export async function append(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      });
-
-      await indexContentForSearch(ctx, path, newContent, contentType);
+      }, newContent, settle, page);
 
       return { version, size };
     });

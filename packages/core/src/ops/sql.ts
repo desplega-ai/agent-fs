@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import type { DuckDBListVector, DuckDBStructVector, DuckDBVector } from "@duckdb/node-api";
 import { eq, and } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type {
@@ -17,6 +18,13 @@ import { glob } from "./glob.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 
 const DEFAULT_MAX_ROWS = 1000;
+
+/** Path lookups per turn of the event loop. */
+const LOOKUPS_PER_TURN = 100;
+/** Bytes of result converted per turn of the event loop, about 2 ms of numbers. */
+const RESULT_BYTES_PER_TURN = 64 * 1024;
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 const EXT_FORMATS: Record<string, SqlFormat> = {
   csv: "csv",
@@ -254,19 +262,18 @@ function findFileByPath(
 
 const FILE_FORMAT_LIST = "csv, tsv, parquet, xlsx, json, ndjson";
 
+/** The live documents that each glob pattern of one query matches. */
+type ListedGlobs = Map<string, Array<{ path: string; size: number }>>;
+
 /**
- * Resolve a glob through the `glob` op into the live documents it matches, all
- * of one file format. No match is a NotFoundError; mixed or unknown formats,
- * database formats and more than AGENT_FS_SQL_MAX_GLOB_FILES matches are
- * refused.
+ * The live documents that a glob matches, through the `glob` op, sorted by
+ * path. More than AGENT_FS_SQL_MAX_GLOB_FILES matches are refused.
  */
-async function resolveGlob(
+async function listGlob(
   ctx: OpContext,
-  raw: string,
-  explicitFormat: SqlFormat | undefined
-): Promise<{ pattern: string; format: SqlFormat; sources: BoundSource[] }> {
+  { pattern, prefix, rest }: ReturnType<typeof normalizeGlob>
+): Promise<Array<{ path: string; size: number }>> {
   const maxFiles = envInt("AGENT_FS_SQL_MAX_GLOB_FILES", 200);
-  const { pattern, prefix, rest } = normalizeGlob(raw);
   const { matches } = await glob(ctx, { pattern: rest, path: prefix });
   matches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
@@ -283,6 +290,24 @@ async function resolveGlob(
       });
     }
   }
+  return found;
+}
+
+/**
+ * Resolve a glob into the documents it matches, all of one file format. No
+ * match is a NotFoundError; mixed or unknown formats and database formats are
+ * refused. `listed` keeps the matches of each pattern for the next table on it.
+ */
+async function resolveGlob(
+  ctx: OpContext,
+  raw: string,
+  explicitFormat: SqlFormat | undefined,
+  listed: ListedGlobs
+): Promise<{ pattern: string; format: SqlFormat; sources: BoundSource[] }> {
+  const parts = normalizeGlob(raw);
+  const { pattern } = parts;
+  const found = listed.get(pattern) ?? (await listGlob(ctx, parts));
+  listed.set(pattern, found);
   if (found.length === 0) {
     throw new NotFoundError(`No files match ${pattern}`, { path: pattern });
   }
@@ -328,9 +353,20 @@ async function resolveGlob(
   };
 }
 
-async function collectBindings(ctx: OpContext, params: SqlParams): Promise<Binding[]> {
+/** `pause` gives other requests a turn, and throws once the query has timed out. */
+async function collectBindings(
+  ctx: OpContext,
+  params: SqlParams,
+  pause: () => Promise<void>
+): Promise<Binding[]> {
   const bindings: Binding[] = [];
   const usedNames = new Set<string>();
+  const listed: ListedGlobs = new Map();
+  let lookups = 0;
+  const findFile = async (path: string) => {
+    if (++lookups % LOOKUPS_PER_TURN === 0) await pause();
+    return findFileByPath(ctx, path);
+  };
 
   for (const [name, value] of Object.entries(params.tables ?? {})) {
     if (!TABLE_NAME_RE.test(name)) {
@@ -349,7 +385,8 @@ async function collectBindings(ctx: OpContext, params: SqlParams): Promise<Bindi
     const includeFilename = typeof value === "string" ? false : value.includeFilename === true;
 
     if (GLOB_CHARS_RE.test(rawPath)) {
-      const resolved = await resolveGlob(ctx, rawPath, explicitFormat);
+      const resolved = await resolveGlob(ctx, rawPath, explicitFormat, listed);
+      await pause();
       bindings.push({
         table: name,
         path: resolved.pattern,
@@ -381,7 +418,7 @@ async function collectBindings(ctx: OpContext, params: SqlParams): Promise<Bindi
       });
     }
 
-    const file = findFileByPath(ctx, path);
+    const file = await findFile(path);
     if (!file) {
       throw new NotFoundError(`File not found: ${path}`, { path });
     }
@@ -421,7 +458,8 @@ async function collectBindings(ctx: OpContext, params: SqlParams): Promise<Bindi
       const key = literalKey(raw);
       if (seenPaths.has(key)) continue;
       seenPaths.add(key);
-      const resolved = await resolveGlob(ctx, raw, undefined);
+      const resolved = await resolveGlob(ctx, raw, undefined, listed);
+      await pause();
       bindings.push({
         table: nextName(),
         path: resolved.pattern,
@@ -441,7 +479,7 @@ async function collectBindings(ctx: OpContext, params: SqlParams): Promise<Bindi
     if (seenPaths.has(path)) continue;
     seenPaths.add(path);
 
-    const file = findFileByPath(ctx, path);
+    const file = await findFile(path);
     if (!file) continue;
 
     bindings.push({
@@ -524,9 +562,80 @@ function jsonSize(v: unknown): number {
   return 8;
 }
 
+/** Bytes left for the result, and the point where the event loop gets its next turn. */
+interface ResultBudget {
+  left: number;
+  pauseAt: number;
+}
+
+/** True when the event loop is due a turn, and sets the point of the next one. */
+function turnIsDue(budget: ResultBudget): boolean {
+  if (budget.left > budget.pauseAt) return false;
+  budget.pauseAt = budget.left - RESULT_BYTES_PER_TURN;
+  return true;
+}
+
+const isNested = (vector: DuckDBVector) => "getItemVector" in vector || "entryVectorAt" in vector;
+
+/** `cellToJson` for a vector that is not nested, without the cost of a generator per value. */
+function simpleToJson(vector: DuckDBVector, index: number, budget: ResultBudget): unknown {
+  const value = toJsonValue(vector.getItem(index));
+  budget.left -= jsonSize(value);
+  return value;
+}
+
+/**
+ * `toJsonValue` of one result cell, which takes the `jsonSize` of the value from
+ * the budget. It yields where the caller should let other requests run, and it
+ * stops when nothing is left, so one list of millions of items neither blocks
+ * the server nor is converted to the end.
+ * shortcut: MAP, ARRAY, UNION and VARIANT values convert in one step; walk them
+ * here too if a query with a huge one stalls the server.
+ */
+function* cellToJson(vector: DuckDBVector, index: number, budget: ResultBudget): Generator<void, unknown> {
+  if (turnIsDue(budget)) yield;
+  const items = (vector as Partial<DuckDBListVector>).getItemVector?.(index);
+  if (items) {
+    budget.left -= 2;
+    const list: unknown[] = [];
+    const nested = isNested(items);
+    for (let i = 0; i < items.itemCount && budget.left >= 0; i++) {
+      if (turnIsDue(budget)) yield;
+      list.push(nested ? yield* cellToJson(items, i, budget) : simpleToJson(items, i, budget));
+      budget.left -= 1;
+    }
+    return list;
+  }
+  const struct = vector as DuckDBStructVector;
+  // The fields of a row(...) all have the name "", so they are not walked.
+  if (struct.entryVectorAt && struct.isItemValid(index) && struct.type.entryNames[0] !== "") {
+    const { entryNames } = struct.type;
+    budget.left -= 2;
+    const row: Record<string, unknown> = {};
+    for (let i = 0; i < entryNames.length && budget.left >= 0; i++) {
+      // An object cannot hold a field of this name, so the result never had it.
+      if (entryNames[i] === "__proto__") continue;
+      row[entryNames[i]] = yield* cellToJson(struct.entryVectorAt(i), index, budget);
+      budget.left -= entryNames[i].length + 4;
+    }
+    return row;
+  }
+  return simpleToJson(vector, index, budget);
+}
+
 // Each query opens its own DuckDB instance with its own memory limit, so the
 // number in flight is what bounds the process total.
 let activeQueries = 0;
+
+/** The error for a load or query over the memory limit, or null for any other DuckDB error. */
+function outOfMemoryError(message: string, prefix = ""): ValidationError | null {
+  if (!message.startsWith("Out of Memory Error")) return null;
+  // The other lines advise SET statements that the locked configuration refuses.
+  return new ValidationError(prefix + message.split("\n")[0], {
+    suggestion:
+      "Use a smaller file or fewer columns and rows, or raise AGENT_FS_SQL_MEMORY_LIMIT on the server",
+  });
+}
 
 function wrapDuckDbError(err: unknown, timedOut: boolean, timeoutMs: number): ValidationError {
   if (timedOut) {
@@ -535,6 +644,8 @@ function wrapDuckDbError(err: unknown, timedOut: boolean, timeoutMs: number): Va
     });
   }
   const message = err instanceof Error ? err.message : String(err);
+  const outOfMemory = outOfMemoryError(message);
+  if (outOfMemory) return outOfMemory;
   if (/disabled by configuration|has been locked|external access/i.test(message)) {
     return new ValidationError(message, {
       suggestion:
@@ -629,7 +740,10 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     // shortcut: the glob op takes no abort signal, so a listing still running
     // at the deadline is abandoned (its result ignored), not cancelled; thread
     // an AbortSignal through glob -> listObjects if abandoned listings pile up.
-    const listing = collectBindings(ctx, params);
+    const listing = collectBindings(ctx, params, async () => {
+      await nextTurn();
+      checkTimeout();
+    });
     listing.catch(() => {});
     const bindings = await Promise.race([listing, deadline]);
     let totalBytes = 0;
@@ -690,6 +804,8 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     instance = await DuckDBInstance.create(":memory:");
     conn = await instance.connect();
     await conn.run(`SET memory_limit=${lit(memoryLimit())}`);
+    // No spill files: closing an instance that has some throws after the lockdown and aborts the process.
+    await conn.run("SET temp_directory=''");
 
     if (bindings.some((b) => b.format === "xlsx")) {
       await conn.run("INSTALL excel");
@@ -751,7 +867,8 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
           b,
           tempDir
         );
-        throw new ValidationError(`Failed to load ${b.path} as ${b.format}: ${message}`);
+        const prefix = `Failed to load ${b.path} as ${b.format}: `;
+        throw outOfMemoryError(message, prefix) ?? new ValidationError(prefix + message);
       }
     }
     checkTimeout();
@@ -792,43 +909,57 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
         await prepared.run();
       }
       const prepared = await extracted.prepare(extracted.count - 1);
-      const reader = await prepared.runAndReadUntil(maxRows + 1);
+      const result = await prepared.run();
 
       // Uniquify duplicate column names (e.g. a join projecting two `id`s) so
       // building row objects never drops data by key collision.
       const seenCols = new Map<string, number>();
-      const columnNames = reader.columnNames().map((name) => {
+      const columnNames = result.columnNames().map((name) => {
         const n = seenCols.get(name) ?? 0;
         seenCols.set(name, n + 1);
         return n === 0 ? name : `${name}_${n + 1}`;
       });
-      const columnTypes = reader.columnTypes();
+      const columnTypes = result.columnTypes();
       const columns: SqlColumn[] = columnNames.map((name, i) => ({
         name,
         type: String(columnTypes[i] ?? "UNKNOWN"),
       }));
 
       // Convert value by value against a byte budget, so a few huge computed
-      // values cannot produce an unbounded JSON result. The rows already read
-      // into DuckDB chunks above are not covered by this budget.
-      const available = Math.min(reader.currentRowCount, maxRows);
-      let truncated = reader.currentRowCount > maxRows || !reader.done;
-      let resultBytes = 0;
+      // values cannot produce an unbounded JSON result. The rows DuckDB holds in
+      // memory for this query are not covered by this budget.
+      const budget: ResultBudget = { left: maxResultBytes, pauseAt: maxResultBytes - RESULT_BYTES_PER_TURN };
+      let truncated = false;
       const rows: Record<string, unknown>[] = [];
-      convert: for (let r = 0; r < available; r++) {
-        const row: Record<string, unknown> = {};
-        for (let i = 0; i < columnNames.length; i++) {
-          const value = toJsonValue(reader.value(i, r));
-          resultBytes += columnNames[i].length + 4 + jsonSize(value);
-          if (resultBytes > maxResultBytes) {
-            truncated = true;
-            break convert;
+      convert: for (;;) {
+        const chunk = await result.fetchChunk();
+        if (!chunk || chunk.rowCount === 0) break;
+        const vectors = columnNames.map((_, i) => chunk.getColumnVector(i));
+        const nested = vectors.map(isNested);
+        for (let r = 0; r < chunk.rowCount; r++) {
+          truncated = rows.length === maxRows;
+          if (truncated) break convert;
+          const row: Record<string, unknown> = {};
+          for (let i = 0; i < columnNames.length; i++) {
+            let value: unknown;
+            if (nested[i]) {
+              const cell = cellToJson(vectors[i], r, budget);
+              let step = cell.next();
+              for (; !step.done; step = cell.next()) await nextTurn();
+              value = step.value;
+            } else {
+              if (turnIsDue(budget)) await nextTurn();
+              value = simpleToJson(vectors[i], r, budget);
+            }
+            budget.left -= columnNames[i].length + 4;
+            truncated = budget.left < 0;
+            if (truncated) break convert;
+            row[columnNames[i]] = value;
           }
-          row[columnNames[i]] = value;
+          rows.push(row);
         }
-        rows.push(row);
       }
-      if (rows.length === 0 && truncated && available > 0) {
+      if (rows.length === 0 && truncated) {
         throw new ValidationError(
           `Result row exceeds the result size limit (${maxResultBytes} bytes)`,
           {

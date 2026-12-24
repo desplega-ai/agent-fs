@@ -45,7 +45,7 @@ curl http://localhost:7433/health
 
 Readiness check. No auth required. Like `/health`, and also checks that the storage backend answers (cached for 5 s). `200 {"ok":true,"storage":"ok"}`, or `503 {"ok":false,"storage":"unavailable"}` while storage is down. Use `/health` for liveness and `/ready` to decide whether to route traffic.
 
-When storage is unreachable or does not answer within 15 s (plus 1 s per MiB of body), a request fails with `503 {"error":"STORAGE_UNAVAILABLE","retryable":true}` and a `Retry-After` header, never a bare `500`. A write that got this error is not cancelled: it may still be applied, and the server then records it as usual.
+When storage is unreachable or does not answer within 15 s (plus 1 s per MiB of body, plus up to 30 s in which the server itself was too busy to read the answer), a request fails with `503 {"error":"STORAGE_UNAVAILABLE","retryable":true}` and a `Retry-After` header, never a bare `500`. A write that got this error is not cancelled: it may still be applied, and the server then records it as usual.
 
 ### `POST /auth/register`
 
@@ -185,6 +185,8 @@ The raw route preserves bytes exactly. Text indexing runs only for valid, indexa
 `PUT /raw` requires the **editor** role (or better) on the target drive — viewers get `403 PERMISSION_DENIED`, matching the JSON `write` op. `GET /raw` is viewer-accessible. As with the ops route, the `driveId` in the path must belong to the `orgId` in the path; mismatches return `404`.
 
 `GET /raw` sends `Accept-Ranges: bytes` and honors one `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`: `206 Partial Content` with `Content-Range`, and the same `ETag` and `X-Agent-FS-*` headers as a whole read. A range outside the file returns `416` with `Content-Range: bytes */<size>`. Several ranges or another unit are ignored (`200`, the whole file). A request with `If-Range` gets the whole file (`200`): the validator is not checked, so a resumed download never mixes two versions. If the file is replaced between the size check and the read, the range is evaluated again against the size of the file the bytes came from, and re-read when they no longer match (at most 3 tries, then the whole file).
+
+A body over 1 MiB is streamed from storage as the client reads it. It arrives with `Transfer-Encoding: chunked` and without `Content-Length` (send a `HEAD` for the size), and a storage failure in the middle breaks the connection, so a cut-off download never looks complete.
 
 ## Access control
 
