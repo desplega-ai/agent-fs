@@ -9,6 +9,8 @@ import { NfsServer } from "../server.js";
 import {
   ConflictError,
   FsError,
+  NFS3ERR_ACCES,
+  NFS3ERR_JUKEBOX,
   NFS3ERR_NOENT,
   Vfs,
   conflictCopyName,
@@ -489,6 +491,24 @@ describe("write durability and ordering against the drive", () => {
     expect((await stableWrite(server, fh, "new", 2)).status).toBe(5);
     expect(vfs.pending()).toEqual(["/a.md"]);
     expect(await readAll(server, fh)).toBe("new");
+  });
+
+  test("the upload at the end repeats what fails, and one refused file does not stop the others", async () => {
+    const files = ["/refused.md", "/limited.md", "/offline.md", "/plain.md"];
+    const { drive, vfs } = setup(Object.fromEntries(files.map((f) => [f, "old"])));
+    for (const f of files) await vfs.write(f, 0, enc("new"));
+    const write = drive.write.bind(drive);
+    const tries: Record<string, number> = {};
+    drive.write = async (path, bytes, base) => {
+      const n = (tries[path] = (tries[path] ?? 0) + 1);
+      if (path === "/refused.md") throw new FsError(NFS3ERR_ACCES);
+      if (path === "/limited.md" && n < 4) throw new FsError(NFS3ERR_JUKEBOX);
+      if (path === "/offline.md" && n < 3) throw new Error("offline");
+      return write(path, bytes, base);
+    };
+    await vfs.flushAll();
+    expect(tries).toMatchObject({ "/limited.md": 4, "/offline.md": 3, "/plain.md": 1 });
+    expect(vfs.pending()).toEqual(["/refused.md"]);
   });
 
   test("a failed remove keeps the unsaved bytes", async () => {

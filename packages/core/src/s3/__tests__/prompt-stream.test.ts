@@ -27,6 +27,9 @@ test("downloads that nobody reads leave storage connections for the ops", async 
     expect(open.filter((o) => o.status === "rejected").length).toBeGreaterThan(0);
     const { body } = await client.getObjectStream("o/drives/d/small", undefined, { prompt: true });
     expect(new TextDecoder().decode(body as Uint8Array)).toBe("small");
+    // A large one too: it must not wait behind the paused downloads.
+    const large = await client.getObjectStream("o/drives/d/big", undefined, { prompt: true });
+    expect((await new Response(large.body).bytes()).length).toBe(big.length);
   } finally {
     // Left open, they slow the paused reads of the tests that follow.
     await Promise.all(open.map((o) => o.status === "fulfilled" && (o.value.body as ReadableStream).cancel()));
