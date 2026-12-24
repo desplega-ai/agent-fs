@@ -37,11 +37,11 @@ Every read runs before the first write, so all three transports read the same dr
 
 Both sides start from the same drive, written by the base. Every round starts a fresh daemon for each side, and the two sides take turns call by call, so a busy machine slows both. Each round gives one ratio per op, the median over its call pairs.
 
-An op differs when the 99.9% interval of the rounds leaves out "no change" and the difference is at least 5%, in the caller's time, the daemon time or the CPU time. A different number of storage calls counts too. The ops that differ are then measured a second time with fresh daemons, and the report lists only those that differ again.
+An op differs when the 99% interval of the rounds leaves out "no change" and the difference is at least 5%, in the caller's time, the daemon time or the CPU time. A different number of storage calls counts too. The ops that differ are then measured a second time with fresh daemons, and the report lists a difference only when it shows up again in the same measure and direction.
 
 "No difference" is not proof of "equal". The report names the ops that were too noisy to judge, with the size of change that could hide there.
 
-Two saved results did not take turns and are not measured a second time, so anything that changed on the machine between them shows up as a difference. Compare refs when you can.
+Two saved results have to meet a 99.9% interval, because they cannot be measured a second time. They also did not take turns, so anything that changed on the machine between them shows up as a difference. Compare refs when you can.
 
 A change that only pays off for data the new code wrote does not show, because the base writes the drive. Run each side on its own and compare the two JSON files.
 

@@ -10,7 +10,7 @@ import { cpus, loadavg, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { Daemon, isolatedEnv, track } from "./daemon.js";
-import { changedOps, compareReport, runReport, type BenchResult, type OpResult } from "./report.js";
+import { compareReport, differences, runReport, type BenchResult, type OpResult } from "./report.js";
 import { buildDataset, buildScenarios, NOT_COVERED, SIZES, type Scenario, type Size } from "./scenarios.js";
 
 const { values: flags, positionals } = parseArgs({
@@ -273,19 +273,22 @@ if (!command) {
   const files = targets.every((t) => t.endsWith(".json"));
   const sides = files ? [] : targets.map(checkout);
   const [base, change]: BenchResult[] = files ? await Promise.all(targets.map((t) => Bun.file(t).json())) : await measure(sides);
-  let confirmed: string[] | undefined;
+  // Two files cannot be measured again, so they have to meet the stricter level.
+  const level = files ? 99.9 : 99;
+  let found = differences(base, change, level);
   if (!files) {
     save(`${out}-base.json`, JSON.stringify(base));
     save(`${out}-change.json`, JSON.stringify(change));
-    // With about 80 ops, chance alone makes one look different now and then. It does not do so twice.
-    const suspects = changedOps(base, change);
+    const suspects = Object.keys(base.ops).filter((name) => found.some((d) => d.startsWith(`${name} `)));
     if (suspects.length > 0) {
-      console.error(`measuring again: ${suspects.join(", ")}`);
-      const [baseAgain, changeAgain] = await measure(sides, suspects);
-      confirmed = changedOps(baseAgain, changeAgain);
+      // With about 80 ops and 3 measures, chance alone makes some look different. It rarely does so twice.
+      console.error(`measuring again: ${found.join(", ")}`);
+      const again = await measure(sides, suspects) as [BenchResult, BenchResult];
+      const foundAgain = differences(...again, level);
+      found = found.filter((d) => foundAgain.includes(d));
     }
   }
-  const report = compareReport(base, change, confirmed);
+  const report = compareReport(base, change, found, level);
   save(`${out}.md`, report);
   console.log(report);
 } else {

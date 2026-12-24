@@ -1,4 +1,4 @@
-import { compare, median, percentile, type Comparison, type Rounds } from "./stats.js";
+import { compare, median, percentile, type Comparison, type Level, type Rounds } from "./stats.js";
 
 export interface OpResult {
   /** What the caller waited, start to last byte. */
@@ -48,27 +48,35 @@ export function runReport(result: BenchResult): string {
 }
 
 const percent = (ratio: number) => `${ratio >= 1 ? "+" : ""}${((ratio - 1) * 100).toFixed(0)}%`;
-const cell = (c: Comparison) => (c.changed ? `**${percent(c.ratio)}** (${percent(c.low)} to ${percent(c.high)})` : "no change");
+const cell = (c: Comparison, confirmed: boolean) => (confirmed ? `**${percent(c.ratio)}** (${percent(c.low)} to ${percent(c.high)})` : "no change");
 
-function compareOp(a: OpResult, b: OpResult) {
-  const time = compare(a.ms, b.ms);
+function compareOp(a: OpResult, b: OpResult, level: Level) {
+  const time = compare(a.ms, b.ms, level);
   // `agent-fs --version` sends no request, so it has no daemon time.
-  const daemon = [a, b].every((op) => op.serverMs.flat().every((v) => v > 0)) ? compare(a.serverMs, b.serverMs) : time;
-  const cpu = compare(a.cpuMs.map((v) => [v]), b.cpuMs.map((v) => [v]));
+  const daemon = [a, b].every((op) => op.serverMs.flat().every((v) => v > 0)) ? compare(a.serverMs, b.serverMs, level) : time;
+  const cpu = compare(a.cpuMs.map((v) => [v]), b.cpuMs.map((v) => [v]), level);
   // Storage calls have no noise, unless a cache with a time limit sits in front: then the rounds overlap.
   const [callsA, callsB] = [a, b].map((op) => op.calls.map((c) => Object.values(c).reduce((x, y) => x + y, 0)));
   const calls = Math.min(...callsA) > Math.max(...callsB) || Math.min(...callsB) > Math.max(...callsA);
-  return { time, daemon, cpu, calls, changed: time.changed || daemon.changed || cpu.changed || calls };
+  return { time, daemon, cpu, calls };
 }
 
-export const changedOps = (base: BenchResult, change: BenchResult): string[] =>
-  Object.keys(base.ops).filter((name) => name in change.ops && compareOp(base.ops[name], change.ops[name]).changed);
+/** What differs, as `<op> <measure> <direction>`. */
+export function differences(base: BenchResult, change: BenchResult, level: Level): string[] {
+  return Object.keys(base.ops).filter((name) => name in change.ops).flatMap((name) => {
+    const { calls, ...measures } = compareOp(base.ops[name], change.ops[name], level);
+    return [
+      ...Object.entries(measures).filter(([, c]) => c.changed).map(([measure, c]) => `${name} ${measure} ${c.ratio > 1 ? "up" : "down"}`),
+      ...(calls ? [`${name} storage calls`] : []),
+    ];
+  });
+}
 
 /** A difference this big could hide in the noise of an op that is listed as unclear. */
 const UNCLEAR = 1.25;
 
-/** `confirmed` holds the ops that differed again when measured a second time. Without it, one measurement decides. */
-export function compareReport(base: BenchResult, change: BenchResult, confirmed = changedOps(base, change)): string {
+/** `confirmed` holds the differences to report, from `differences`. */
+export function compareReport(base: BenchResult, change: BenchResult, confirmed: string[], level: Level): string {
   for (const key of ["size", "latencyMs", "bun", "cpu", "transports", "only", "samples"] as const) {
     if (base.meta[key] !== change.meta[key]) throw new Error(`the two results differ in ${key}: ${base.meta[key]} and ${change.meta[key]}`);
   }
@@ -76,11 +84,12 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed 
   const unclear: string[] = [];
   const rows = names.flatMap((name) => {
     const [a, b] = [base.ops[name], change.ops[name]];
-    const { time, daemon, cpu, calls } = compareOp(a, b);
-    if (confirmed.includes(name)) {
+    const { time, daemon, cpu } = compareOp(a, b, level);
+    const has = (measure: string) => confirmed.some((d) => d.startsWith(`${name} ${measure}`));
+    if (["time", "daemon", "cpu", "storage calls"].some(has)) {
       return [[
-        name, ms(median(a.ms.flat())), ms(median(b.ms.flat())), cell(time), cell(daemon), cell(cpu),
-        calls ? `**${storageCalls(a).toFixed(1)} to ${storageCalls(b).toFixed(1)}**` : "no change",
+        name, ms(median(a.ms.flat())), ms(median(b.ms.flat())), cell(time, has("time")), cell(daemon, has("daemon")), cell(cpu, has("cpu")),
+        has("storage calls") ? `**${storageCalls(a).toFixed(1)} to ${storageCalls(b).toFixed(1)}**` : "no change",
       ]];
     }
     // The steadier of the two decides: either one would have shown the change.

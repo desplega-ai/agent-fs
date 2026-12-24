@@ -21,27 +21,27 @@ describe("percentile and median", () => {
 
 describe("compare", () => {
   test("stays silent on 200 pairs of equal runs", () => {
-    const alarms = Array.from({ length: 200 }, (_, i) => compare(fake(2, 1 + i), fake(2, 5_000 + i))).filter((c) => c.changed);
+    const alarms = Array.from({ length: 200 }, (_, i) => compare(fake(2, 1 + i), fake(2, 5_000 + i), 99.9)).filter((c) => c.changed);
     expect(alarms).toHaveLength(0);
   });
 
   test("finds 30% more time, and 30% less", () => {
-    expect(compare(fake(2, 1), fake(2.6, 2))).toMatchObject({ changed: true, ratio: expect.closeTo(1.3, 1) });
-    expect(compare(fake(2.6, 1), fake(2, 2))).toMatchObject({ changed: true, ratio: expect.closeTo(0.77, 1) });
+    expect(compare(fake(2, 1), fake(2.6, 2), 99)).toMatchObject({ changed: true, ratio: expect.closeTo(1.3, 1) });
+    expect(compare(fake(2.6, 1), fake(2, 2), 99)).toMatchObject({ changed: true, ratio: expect.closeTo(0.77, 1) });
   });
 
   test("ignores a difference that one round out of five shows", () => {
     const change = fake(2, 2);
     change[3] = change[3].map((ms) => ms * 3);
-    expect(compare(fake(2, 1), change).changed).toBe(false);
+    expect(compare(fake(2, 1), change, 99).changed).toBe(false);
   });
 
   test("ignores a sure difference below 5%", () => {
     const base = Array.from({ length: 5 }, () => [100, 100, 100]);
-    expect(compare(base, base.map((round) => round.map((ms) => ms * 1.03))).changed).toBe(false);
+    expect(compare(base, base.map((round) => round.map((ms) => ms * 1.03)), 99).changed).toBe(false);
   });
 
   test("needs 3 rounds", () => {
-    expect(() => compare([[1], [1]], [[1], [1]])).toThrow("at least 3 rounds");
+    expect(() => compare([[1], [1]], [[1], [1]], 99)).toThrow("at least 3 rounds");
   });
 });

@@ -12,8 +12,12 @@ export function median(values: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** Two-sided 99.9% point of Student's t, by degrees of freedom from 1. */
-const T_999 = [636.6, 31.6, 12.92, 8.61, 6.87, 5.96, 5.41, 5.04, 4.78, 4.59, 4.44, 4.32, 4.22, 4.14, 4.07, 4.02, 3.97, 3.92, 3.88, 3.85];
+/** Two-sided points of Student's t, by degrees of freedom from 1. */
+const T = {
+  99: [63.66, 9.92, 5.84, 4.6, 4.03, 3.71, 3.5, 3.36, 3.25, 3.17, 3.11, 3.05, 3.01, 2.98, 2.95, 2.92, 2.9, 2.88, 2.86, 2.85],
+  99.9: [636.6, 31.6, 12.92, 8.61, 6.87, 5.96, 5.41, 5.04, 4.78, 4.59, 4.44, 4.32, 4.22, 4.14, 4.07, 4.02, 3.97, 3.92, 3.88, 3.85],
+};
+export type Level = keyof typeof T;
 
 export interface Comparison {
   /** Change over base: 1.1 is 10% more. */
@@ -31,9 +35,9 @@ export const MIN_CHANGE = 0.05;
  *
  * Calls are compared in pairs (same input, made one after the other), and each round gives one number: the median
  * ratio of its pairs. Two daemons of one commit differ by a few percent for their whole life, so the noise is the
- * spread between rounds. More calls in a round do not shrink it, more rounds do.
+ * spread between rounds.
  */
-export function compare(base: Rounds, change: Rounds): Comparison {
+export function compare(base: Rounds, change: Rounds, level: Level): Comparison {
   const rounds = Math.min(base.length, change.length);
   if (rounds < 3) throw new Error("a comparison needs at least 3 rounds");
   const effects = Array.from({ length: rounds }, (_, r) => {
@@ -42,7 +46,7 @@ export function compare(base: Rounds, change: Rounds): Comparison {
   });
   const mean = effects.reduce((a, b) => a + b, 0) / rounds;
   const variance = effects.reduce((sum, e) => sum + (e - mean) ** 2, 0) / (rounds - 1);
-  const margin = T_999[Math.min(rounds - 1, T_999.length) - 1] * Math.sqrt(variance / rounds);
+  const margin = T[level][Math.min(rounds - 1, T[level].length) - 1] * Math.sqrt(variance / rounds);
   return {
     ratio: Math.exp(mean),
     low: Math.exp(mean - margin),
