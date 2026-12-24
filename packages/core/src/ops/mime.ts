@@ -181,9 +181,9 @@ export function isHtmlMimeType(contentType: string): boolean {
  * or for an HTML page its text without markup. `null` when the page opts out
  * with `<meta name="robots" content="noindex">`.
  */
-export function indexableTextOf(content: string, contentType: string): string | null {
+export async function indexableTextOf(content: string, contentType: string): Promise<string | null> {
   if (!isHtmlMimeType(contentType)) return content;
-  const html = extractHtmlText(content);
+  const html = await extractHtmlText(content);
   return html.noindex ? null : html.text;
 }
 
@@ -195,6 +195,6 @@ export async function extractIndexableText(
     return extractPdfText(bytes);
   }
   const decoded = decodeIndexableText(bytes, contentType);
-  const text = decoded === null ? null : indexableTextOf(decoded, contentType);
+  const text = decoded === null ? null : await indexableTextOf(decoded, contentType);
   return text === null ? null : { text };
 }

@@ -61,7 +61,10 @@ export async function indexContentForSearch(
   content: string,
   contentType: string
 ): Promise<void> {
-  const text = indexableTextOf(content, contentType);
+  const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
+  const text = await indexableTextOf(content, contentType);
+  // The path lock is per process: another process can write while a long page is read.
+  if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return;
   if (text === null) clearSearchData(ctx, path, "all");
   else await indexTextForSearch(ctx, path, text);
 }

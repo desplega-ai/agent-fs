@@ -125,6 +125,39 @@ describe("HTML pages in search", () => {
     expect(await ftsPaths(ctx, "walrus")).toEqual([]);
   });
 
+  test("a page changed while its text is read leaves no old text in search", async () => {
+    const { ctx } = createTestContext();
+    const long = page("<b>pontoon</b> ".repeat(60_000));
+    const started = async (path: string) => {
+      const write = dispatchOp(ctx, "write", { path, content: long });
+      // The version row is there and the text is not: extraction is under way.
+      while (!raw(ctx.db).query("SELECT 1 FROM files WHERE path = ?").get(path)) await Bun.sleep(0);
+      expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+      return write;
+    };
+
+    await Promise.all([started("/over.html"), dispatchOp(ctx, "write", { path: "/over.html", content: page("jetty") })]);
+    expect(await ftsPaths(ctx, "jetty")).toEqual(["/over.html"]);
+    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+
+    const write = started("/gone.html");
+    await Bun.sleep(20);
+    await Promise.all([write, dispatchOp(ctx, "rm", { path: "/gone.html" })]);
+    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+  });
+
+  test("a write by another process while the text is read keeps its own text", async () => {
+    const { ctx } = createTestContext();
+    const write = dispatchOp(ctx, "write", { path: "/r.html", content: page("<b>pontoon</b> ".repeat(60_000)) });
+    while (!raw(ctx.db).query("SELECT 1 FROM files WHERE path = '/r.html'").get()) await Bun.sleep(0);
+    // The path lock is per process, so the other writer is played by its rows.
+    raw(ctx.db).exec("UPDATE files SET current_version_id = 'other' WHERE path = '/r.html'");
+    indexFile(ctx.db, { path: "/r.html", driveId: ctx.driveId, content: "jetty" });
+    await write;
+    expect(await ftsPaths(ctx, "jetty")).toEqual(["/r.html"]);
+    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+  });
+
   test("an HTML page with no text stays searchable by nothing", async () => {
     const { ctx, db } = createTestContext();
     const withProvider: OpContext = { ...ctx, embeddingProvider: PROVIDER };
