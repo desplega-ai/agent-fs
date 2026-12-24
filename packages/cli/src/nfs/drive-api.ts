@@ -6,6 +6,7 @@ import {
   FsError,
   NFS3ERR_ACCES,
   NFS3ERR_IO,
+  NFS3ERR_JUKEBOX,
   NFS3ERR_NOENT,
   type DriveApi,
   type DriveEntry,
@@ -20,6 +21,9 @@ export function toFsError(err: unknown): FsError {
   // Only "this file is gone" is NOENT: it reads as version 0 and makes a handle stale. A drive,
   // an org or a route that is not found, or a proxy page, must not look like a missing file.
   if (/^file (or folder )?not found/i.test(msg)) return new FsError(NFS3ERR_NOENT, msg);
+  // The API refuses a call over its rate limit before it runs it, so the client can send it again. Do not
+  // wait for that here: the client gives up on a slow reply, and a queued remove would then run late.
+  if (e?.status === 429 || e?.code === "RATE_LIMITED") return new FsError(NFS3ERR_JUKEBOX, msg);
   if (e?.status === 403 || e?.code === "PERMISSION_DENIED" ||
       /permission|forbidden|not allowed|unauthori[sz]ed|read-only|viewer/i.test(msg)) {
     return new FsError(NFS3ERR_ACCES, msg);
