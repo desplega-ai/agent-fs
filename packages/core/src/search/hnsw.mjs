@@ -8,6 +8,7 @@ function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
   // 732 MiB before graph edges and allocator overhead.
   const budget = 250_000;
   const batchSize = 32;
+  const expansion = 800;
   const graphs = new Map();
   let allocated = 0;
   const latest = db.prepare("SELECT coalesce(max(id), 0) AS id FROM content_chunks");
@@ -19,16 +20,21 @@ function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
     SELECT c.id, v.embedding
     FROM content_chunks c CROSS JOIN chunk_vectors v ON v.chunk_id = c.id
     WHERE c.id > ? AND +c.drive_id = ? ORDER BY c.id LIMIT ?`);
-  // Check current membership and recompute L2 with the same extension as
-  // exact search. Never trust a graph entry after a delete, move or rewrite.
-  const rank = db.prepare(`
-    SELECT c.id AS chunk_id, vec_distance_L2(v.embedding, ?) AS distance
+  // Check current membership: never trust a graph entry after a delete, move
+  // or rewrite. A chunk id never gets a second vector (writers delete the chunk
+  // and its vector, then insert under a new id), so the graph's own distance
+  // stays valid. The shadow table answers "has a vector" without reading it.
+  const inDrive = `
     FROM content_chunks c
     CROSS JOIN files f ON f.drive_id = c.drive_id AND f.path = c.file_path
-    CROSS JOIN chunk_vectors v ON v.chunk_id = c.id
+    CROSS JOIN chunk_vectors_rowids r ON r.rowid = c.id
     WHERE c.id IN (SELECT value FROM json_each(?))
-      AND +c.drive_id = ? AND f.is_deleted = 0
-    ORDER BY distance, c.id LIMIT ?`);
+      AND +c.drive_id = ? AND f.is_deleted = 0`;
+  const live = db.prepare("SELECT c.id" + inDrive);
+  // Ids the graph does not hold yet get L2 from the same extension as exact search.
+  const rankTail = db.prepare(`
+    SELECT c.id AS chunk_id, vec_distance_L2(
+      (SELECT embedding FROM chunk_vectors WHERE chunk_id = c.id), ?) AS distance` + inDrive);
 
   function disable(graph, error) {
     allocated -= graph.capacity;
@@ -93,7 +99,7 @@ function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
     allocated += n;
     graphs.set(drive, graph);
     try {
-      const fresh = () => new Index(dimensions, MetricKind.L2sq, ScalarKind.F32, 24, 160, 800);
+      const fresh = () => new Index(dimensions, MetricKind.L2sq, ScalarKind.F32, 24, 160, expansion);
       graph.index = fresh();
       try {
         const loaded = await runIO(() => cache.load(graph, graph.index, budget - allocated + n));
@@ -138,13 +144,20 @@ function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
         for (const row of rows) extra.push(row.id);
       }
     }
-    const k = Math.min(graph.size, Math.max(240, msg.k + 16));
-    if (k < msg.k) return null;
-    const hits = graph.index.search(msg.query, k, 1);
+    // Deleted and rewritten chunks stay in the graph until a rebuild and take
+    // the place of live ones. The search visits `expansion` candidates for any
+    // smaller k, so asking for all of them costs the graph nothing extra.
+    const hits = graph.index.search(msg.query, Math.min(graph.size, Math.max(expansion, msg.k + 16)), 1);
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return null;
-    const ids = JSON.stringify(Array.from(hits.keys, Number).concat(extra));
-    const rows = rank.all(msg.query, ids, msg.driveId, msg.k);
-    return rows.length === msg.k ? rows : null;
+    const ids = Array.from(hits.keys, Number);
+    const current = new Set(live.all(JSON.stringify(ids), msg.driveId).map((row) => row.id));
+    const rows = extra.length ? rankTail.all(msg.query, JSON.stringify(extra), msg.driveId) : [];
+    for (const [i, id] of ids.entries()) {
+      // The graph holds squared L2 as float32.
+      if (current.has(id)) rows.push({ chunk_id: id, distance: Math.fround(Math.sqrt(hits.distances[i])) });
+    }
+    rows.sort((a, b) => a.distance - b.distance || a.chunk_id - b.chunk_id);
+    return rows.length < msg.k ? null : rows.slice(0, msg.k);
   });
   return (msg) => {
     const graph = graphs.get(msg.driveId);
