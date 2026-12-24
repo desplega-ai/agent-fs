@@ -172,6 +172,112 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         Ok(fh)
     }
 
+    /// Open a file for new content: an empty working copy. The old
+    /// bytes are not needed, only the version that this write replaces.
+    async fn open_truncated(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
+        let req = Request::GetAttr {
+            drive: drive.to_string(),
+            path: path.to_string(),
+        };
+        let version = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+            Response::Attr(a) => a.version,
+            Response::Error {
+                http_status, code, ..
+            } => {
+                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
+                return Err(crate::errno::map(http_status, c));
+            }
+            _ => return Err(libc::EIO),
+        };
+        let fh = self.create_local(drive, path).await?;
+        if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
+            of.base_version = version;
+            // Not the hash of the old bytes: an empty result must be uploaded too.
+            of.base_hash = String::new();
+        }
+        Ok(fh)
+    }
+
+    /// `open(path, O_TRUNC)`. Another open copy of the file shrinks as well.
+    pub async fn open_and_truncate(
+        &self,
+        drive: &str,
+        path: &str,
+    ) -> std::result::Result<u64, i32> {
+        let fh = self.open_truncated(drive, path).await?;
+        let shared = {
+            let files = self.open_files.lock().await;
+            let copies = files
+                .values()
+                .filter(|f| f.drive == drive && f.path == path);
+            copies.count() > 1
+        };
+        if shared {
+            if let Err(e) = self.truncate_path(drive, path, 0).await {
+                // The kernel sends no release for an open that failed.
+                self.discard(fh).await;
+                return Err(e);
+            }
+        }
+        Ok(fh)
+    }
+
+    /// Drop a working copy that nobody will close.
+    async fn discard(&self, fh: u64) {
+        if let Some(of) = self.open_files.lock().await.remove(&fh) {
+            let _ = std::fs::remove_file(of.tmp_path);
+        }
+    }
+
+    /// Truncate a path, not a handle: save the new length now, and give it to
+    /// every working copy that is open. A copy that keeps the old length would
+    /// put the old tail back when it closes.
+    pub async fn truncate_path(
+        &self,
+        drive: &str,
+        path: &str,
+        size: u64,
+    ) -> std::result::Result<(), i32> {
+        let is_copy = |f: &OpenFile| f.drive == drive && f.path == path;
+        let new_here = {
+            let files = self.open_files.lock().await;
+            let created = files
+                .values()
+                .any(|f| is_copy(f) && f.base_version.is_none());
+            created
+        };
+        // A file that was created here and is still open has no stored bytes.
+        let mut saved = None;
+        if !new_here {
+            let fh = if size == 0 {
+                self.open_truncated(drive, path).await?
+            } else {
+                self.open_for_read(drive, path).await?
+            };
+            if let Err(e) = self.truncate_local(fh, size).await {
+                self.discard(fh).await;
+                return Err(e);
+            }
+            let old = self.open_files.lock().await[&fh].base_version;
+            saved = self.release_close(fh).await?.map(|new| (old, new));
+        }
+        for f in self.open_files.lock().await.values_mut() {
+            if !is_copy(f) {
+                continue;
+            }
+            set_len(&f.tmp_path, size)?;
+            // Only a copy of the version that this replaced moves on to the new
+            // one. Any other copy still has to end as a conflict.
+            if let Some((old, (version, hash))) = &saved {
+                if f.base_version == *old {
+                    f.base_version = Some(*version);
+                    f.base_hash = hash.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `create(path)` flow: register an `OpenFile` with no remote bytes yet.
     /// On close we'll PUT the local body with `base_version = None`.
     pub async fn create_local(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
@@ -242,12 +348,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             of.dirty = true;
             of.tmp_path.clone()
         };
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|_| libc::EIO)?;
-        f.set_len(size).map_err(|_| libc::EIO)?;
-        Ok(())
+        set_len(&path, size)
     }
 
     /// `release(fh)` — close-time PUT, hash-dedup, conflict surfacing.
@@ -788,8 +889,11 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
     fn init(
         &mut self,
         _req: &fuser::Request,
-        _config: &mut fuser::KernelConfig,
+        config: &mut fuser::KernelConfig,
     ) -> std::result::Result<(), std::io::Error> {
+        // Get O_TRUNC in `open`. Otherwise the kernel sends it as a `setattr`
+        // without a file handle, after the `open` made its working copy.
+        let _ = config.add_capabilities(fuser::InitFlags::FUSE_ATOMIC_O_TRUNC);
         tracing::info!("fuse init");
         Ok(())
     }
@@ -875,20 +979,32 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
     ) {
         let inner = self.inner.clone();
         // We accept chmod/chown/utimens as no-ops (return current attrs).
-        // A real truncate goes through the working copy if the file is open.
-        if let (Some(new_size), Some(fh)) = (size, fh) {
-            let handle = inner.handle.clone();
-            if let Err(e) = handle.block_on(inner.truncate_local(fh.0, new_size)) {
-                reply.error(map_errno(e));
-                return;
+        // A truncate is real: in the working copy when it comes with a handle,
+        // on the stored file when it does not.
+        if let Some(size) = size {
+            let done = inner.handle.block_on(async {
+                if let Some(fh) = fh {
+                    return inner.truncate_local(fh.0, size).await;
+                }
+                let node = inner.get_inode(ino.0).await.ok_or(libc::ENOENT)?;
+                inner.truncate_path(&node.drive, &node.path, size).await
+            });
+            match done {
+                // No stat: the server does not know a file that is new here and still open.
+                Ok(()) => {
+                    let (uid, gid) = (inner.uid, inner.gid);
+                    let attr =
+                        make_file_attr(ino.0, NodeKind::File, size, now_unix(), 0o644, uid, gid);
+                    reply.attr(&TTL, &attr);
+                }
+                Err(e) => reply.error(map_errno(e)),
             }
+            return;
         }
         let handle = inner.handle.clone();
         match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, cur_size, mtime, mode)) => {
-                let final_size = size.unwrap_or(cur_size);
-                let attr =
-                    make_file_attr(ino.0, kind, final_size, mtime, mode, inner.uid, inner.gid);
+            Ok((kind, size, mtime, mode)) => {
+                let attr = make_file_attr(ino.0, kind, size, mtime, mode, inner.uid, inner.gid);
                 reply.attr(&TTL, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
@@ -1024,7 +1140,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         &self,
         _req: &fuser::Request,
         ino: fuser::INodeNo,
-        _flags: fuser::OpenFlags,
+        flags: fuser::OpenFlags,
         reply: fuser::ReplyOpen,
     ) {
         let inner = self.inner.clone();
@@ -1040,7 +1156,14 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
             reply.error(fuser::Errno::EISDIR);
             return;
         }
-        match handle.block_on(inner.open_for_read(&node.drive, &node.path)) {
+        let opened = handle.block_on(async {
+            if flags.0 & libc::O_TRUNC != 0 {
+                inner.open_and_truncate(&node.drive, &node.path).await
+            } else {
+                inner.open_for_read(&node.drive, &node.path).await
+            }
+        });
+        match opened {
             Ok(fh) => reply.opened(fuser::FileHandle(fh), fuser::FopenFlags::empty()),
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1265,6 +1388,11 @@ fn map_errno(e: i32) -> fuser::Errno {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn set_len(p: &std::path::Path, size: u64) -> std::result::Result<(), i32> {
+    let f = std::fs::OpenOptions::new().write(true).open(p);
+    f.and_then(|f| f.set_len(size)).map_err(|_| libc::EIO)
+}
 
 fn write_perm_0600(p: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
