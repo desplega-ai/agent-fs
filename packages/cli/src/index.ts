@@ -117,9 +117,10 @@ async function getDriveId(orgId?: string): Promise<string> {
   if (process.env.AGENT_FS_DEFAULT_DRIVE_ID) return process.env.AGENT_FS_DEFAULT_DRIVE_ID;
 
   const resolvedOrgId = orgId ?? (await getOrgId());
-  const me = await client.getMe();
-  if (me.defaultOrgId === resolvedOrgId && me.defaultDriveId) {
-    return me.defaultDriveId;
+  // /auth/me saves the drive list only when it already chose the org.
+  if (!program.opts().org && (await defaultOrgId())?.fromAccount) {
+    const me = await client.getMe();
+    if (me.defaultOrgId === resolvedOrgId && me.defaultDriveId) return me.defaultDriveId;
   }
 
   const { drives } = await client.get(`/orgs/${resolvedOrgId}/drives`);
