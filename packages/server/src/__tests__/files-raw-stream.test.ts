@@ -92,7 +92,9 @@ describe("GET /raw of a large file on S3", () => {
     const client = new AbortController();
     const res = await app.raw("/v.mp4", { signal: client.signal });
     expect(res.status).toBe(200);
-    await res.body!.getReader().read();
+    // Held until the end: Bun closes the connection once the reader is collected.
+    const reader = res.body!.getReader();
+    await reader.read();
     await Bun.sleep(300);
     expect(sent).toBeLessThan(FILE.length);
     expect(open).toBe(1);
@@ -100,6 +102,7 @@ describe("GET /raw of a large file on S3", () => {
     client.abort();
     await until(() => open === 0);
     expect(sent).toBeLessThan(FILE.length);
+    reader.releaseLock();
   });
 
   test("a full and a range read hold every byte", async () => {
