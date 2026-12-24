@@ -6,14 +6,16 @@ import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
-/** Bun's codes for a request that never left this machine, so any request can be repeated. Bun 1.4.0 says ConnectionRefused. */
-const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND"]);
+/** Bun's codes for a request that never left this machine, so any request can be repeated. Bun 1.4.0 has its own names. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "ENETUNREACH", "EHOSTUNREACH", "FailedToOpenSocket"]);
 const MAYBE_SAVED = "The change may have been saved: check before you repeat it.";
-const READ_ONLY_OPS = new Set([
+/** Ops that can be sent again: they read, or a second one changes nothing. */
+const REPEATABLE_OPS = new Set([
   "cat", "ls", "stat", "reveal", "tail", "log", "diff", "recent",
   "grep", "fts", "search", "vec-search", "tree", "glob", "find", "sql",
   "signed-url", "comment-list", "comment-get", "comment-notification-list",
-  "drive-members", "favorite-list", "share-list",
+  "drive-members", "favorite-list", "share-list", "webhook-list", "webhook-deliveries",
+  "upload-part-url", "upload-abort",
 ]);
 
 const API_ERROR_CODES = new Set([
@@ -26,7 +28,7 @@ const API_ERROR_CODES = new Set([
 
 type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
 
-/** A proxy answered for a server that is down or restarting. The API's own 502 and 503 are JSON. */
+/** A proxy answered for a server that is down or restarting. */
 class ServerUnavailableError extends ApiHeadersError {}
 
 function isJson(res: Response): boolean {
@@ -34,7 +36,10 @@ function isJson(res: Response): boolean {
 }
 
 async function unavailableError(res: Response): Promise<ServerUnavailableError | null> {
-  if (![502, 503, 504].includes(res.status) || isJson(res)) return null;
+  if (res.status < 502) return null;
+  // The API's own 502 and 503 have one of its error codes. The caller still reads that body.
+  const body: any = isJson(res) ? await res.clone().json().catch(() => null) : null;
+  if (API_ERROR_CODES.has(body?.error)) return null;
   await res.body?.cancel().catch(() => {});
   return new ServerUnavailableError(
     `agent-fs is unavailable (HTTP ${res.status}). The server may be restarting: try again in a minute.`,
@@ -55,6 +60,14 @@ async function responseError(res: Response): Promise<Error> {
     code: body.error,
     status: res.status,
   });
+}
+
+/** The JSON in a 2xx answer. Bun reads an empty body as null. When a write's answer is lost, the write still happened. */
+async function readJson(res: Response, repeatable: boolean): Promise<any> {
+  const body = await res.json().catch(() => null);
+  if (body !== null) return body;
+  const problem = `Unexpected response from daemon (${res.status}): no readable JSON`;
+  throw repeatable ? new Error(problem) : new ApiHeadersError(`${problem}. ${MAYBE_SAVED}`);
 }
 
 async function safeApiError(res: Response, context?: ErrorContext): Promise<ApiHeadersError> {
@@ -191,11 +204,7 @@ export class ApiClient {
 
     const res = await this.fetchWithTimeout(path, { ...opts, headers }, repeatable, timeoutMs, context);
     if (!res.ok) throw await responseError(res);
-    try {
-      return await res.json();
-    } catch {
-      throw new Error(`Unexpected response from daemon (${res.status}): not JSON`);
-    }
+    return readJson(res, repeatable);
   }
 
   async get(path: string): Promise<any> {
@@ -224,7 +233,7 @@ export class ApiClient {
     return this.request(
       `/orgs/${orgId}/ops`,
       { method: "POST", body: JSON.stringify({ op, ...params }) },
-      READ_ONLY_OPS.has(op),
+      REPEATABLE_OPS.has(op),
       opts.timeoutMs,
       params
     );
@@ -311,8 +320,7 @@ export class ApiClient {
 
     // Bun answers an over-limit Content-Length with a bare 413 before the app sees it: callers need that status.
     if (!res.ok) throw Object.assign(await responseError(res), { status: res.status });
-    const body: any = await res.json().catch(() => null);
-    if (!body) throw new Error(`Unexpected response from daemon (${res.status}): not JSON`);
+    const body = await readJson(res, false);
     return {
       version: body.version,
       path: body.path ?? path,
@@ -369,21 +377,20 @@ export class ApiClient {
         const unavailable = err instanceof ServerUnavailableError;
         if (err instanceof ApiHeadersError && !unavailable) throw err;
         const { name, code } = err as { name?: string; code?: string };
-        if (attempt < MAX_RETRIES && (repeatable || NOT_SENT.has(code ?? ""))) {
+        const again = repeatable || NOT_SENT.has(code ?? "");
+        if (again && attempt < MAX_RETRIES) {
           await Bun.sleep((unavailable ? 1_000 : 100) * 2 ** attempt);
           continue;
         }
-        const note = repeatable ? "" : ` ${MAYBE_SAVED}`;
-        if (unavailable) throw new ServerUnavailableError(`${err.message}${note}`, err.status);
-        if (name === "TimeoutError") {
-          throw new Error(`agent-fs did not answer within ${formatSeconds(timeoutMs)} s${note && `.${note}`}`);
+        if (unavailable && again) throw err;
+        const timedOut = name === "TimeoutError" && `agent-fs did not answer within ${formatSeconds(timeoutMs)} s`;
+        if (again) {
+          throw new Error(
+            timedOut || `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
+          );
         }
-        if (code === "ECONNRESET" && !repeatable) {
-          throw new Error(`The connection to agent-fs closed before it answered. ${MAYBE_SAVED}`);
-        }
-        throw new Error(
-          `Cannot connect to agent-fs daemon at ${this.baseUrl}. Is it running? Start with: agent-fs daemon start`
-        );
+        const problem = unavailable ? err.message : `${timedOut || "The connection to agent-fs closed before it answered"}.`;
+        throw new ApiHeadersError(`${problem} ${MAYBE_SAVED}`, unavailable ? err.status : undefined);
       }
     }
     throw new Error("Unreachable");
