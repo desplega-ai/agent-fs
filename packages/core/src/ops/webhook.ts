@@ -33,6 +33,7 @@ import {
   authorizeWebhookScope,
   deleteSubscription,
   disableSubscription,
+  FAIL_LEFTOVERS_SQL,
   failPendingDeliveries,
   getScopedSubscription,
   toPublic,
@@ -236,12 +237,6 @@ export async function webhookUpdate(
     secretCiphertext = encryptSecret(secret, getWebhookSecretKey(ctx.db));
   }
 
-  if (params.enabled === true) {
-    // Deliveries that an interrupted disable left pending must not be sent now.
-    await failPendingDeliveries(ctx.db, row.id);
-    getScopedSubscription(ctx, row.id); // It may have been deleted meanwhile.
-  }
-
   const now = new Date();
   ctx.db.transaction((tx) => {
     const set: Partial<typeof subs.$inferInsert> = { updatedAt: now };
@@ -251,6 +246,9 @@ export async function webhookUpdate(
     if (pathPrefix !== undefined) set.pathPrefix = pathPrefix;
     if (secretCiphertext !== undefined) set.secretCiphertext = secretCiphertext;
     if (params.enabled === true) {
+      // What an unfinished disable left pending must not be sent now. One
+      // statement in this transaction: a disable cannot come in between.
+      ctx.db.$client.query(FAIL_LEFTOVERS_SQL).run({ $sub: row.id });
       Object.assign(set, {
         enabled: true,
         disabledReason: null,
@@ -264,8 +262,14 @@ export async function webhookUpdate(
   });
 
   const updated = toPublic(getRow(ctx.db, row.id));
-  // Also when it was disabled already: this finishes an interrupted disable.
-  if (params.enabled === false) await failPendingDeliveries(ctx.db, row.id);
+  if (params.enabled === false) {
+    // Also when it was disabled already: this finishes an interrupted disable.
+    // The update is saved, and only this answer holds a new secret, so an error
+    // here must not fail the call. The delivery worker finishes the rest.
+    await failPendingDeliveries(ctx.db, row.id).catch((err) =>
+      console.error(`[webhooks] failing the deliveries of disabled webhook ${row.id} failed:`, err)
+    );
+  }
   return secret !== undefined ? { ...updated, secret } : updated;
 }
 

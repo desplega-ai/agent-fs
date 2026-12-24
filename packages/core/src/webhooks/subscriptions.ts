@@ -159,10 +159,15 @@ export const FAIL_BATCH_END_SQL = `SELECT created_at AS at
   WHERE subscription_id = $sub AND created_at > $after AND ${IS_DISABLED}
   ORDER BY created_at LIMIT 1 OFFSET ${DELIVERY_BATCH - 1}`;
 
-export const FAIL_BATCH_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
-    SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL
+const FAIL_ROW = "SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL";
+
+export const FAIL_BATCH_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_sub ${FAIL_ROW}
   WHERE subscription_id = $sub AND created_at > $after AND created_at <= $end
     AND status = 'pending' AND ${IS_DISABLED}`;
+
+// This index holds pending rows only, so the hook's old deliveries cost nothing.
+export const FAIL_LEFTOVERS_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_due ${FAIL_ROW}
+  WHERE subscription_id = $sub AND status = 'pending' AND ${IS_DISABLED}`;
 
 export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
     SELECT rowid FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Server } from "bun";
 import { eq } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
@@ -20,7 +20,14 @@ import {
   MAX_SUBSCRIPTIONS_PER_ORG,
   WEBHOOK_EVENT_TYPES,
 } from "../../webhooks/events.js";
-import { DELIVERY_BATCH, FAIL_BATCH_END_SQL, FAIL_BATCH_SQL, type PublicWebhook } from "../../webhooks/subscriptions.js";
+import {
+  DELIVERY_BATCH,
+  FAIL_BATCH_END_SQL,
+  FAIL_BATCH_SQL,
+  FAIL_LEFTOVERS_SQL,
+  failPendingDeliveries,
+  type PublicWebhook,
+} from "../../webhooks/subscriptions.js";
 import type { PublicDelivery } from "../../webhooks/deliveries.js";
 import { claimDueDeliveries, runWebhookTickForTests, startWebhookWorker, stopWebhookWorker } from "../../webhooks/worker.js";
 
@@ -784,8 +791,11 @@ describe("disabling or deleting a hook with a large backlog", () => {
     async function crashed() {
       const f = await backlog();
       const restore = failAt(f.db, /^UPDATE webhook_deliveries/, 2);
-      await expect(op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false })).rejects.toThrow("crash");
+      const answer = await op<Created>(f.ctx, "webhook-update", { id: f.hook.id, enabled: false, rotateSecret: true });
       restore();
+      // The new secret is saved, so the caller must get it.
+      expect(answer.enabled).toBe(false);
+      expect(answer.secret).toBe(decryptSecret(storedRow(f.db, f.hook.id)!.secretCiphertext, getWebhookSecretKey(f.db)));
       expect(storedRow(f.db, f.hook.id)).toMatchObject({ enabled: false, disabledReason: "manual" });
       expect(f.pending()).toBeGreaterThan(0);
       expect(f.claimable()).toBe(0);
@@ -832,17 +842,69 @@ describe("disabling or deleting a hook with a large backlog", () => {
     expect(deliveryRows(f.db).map((d) => d.subscriptionId)).toEqual([f.other.id]);
   });
 
-  test("an enable during a disable keeps the deliveries queued after it", async () => {
+  test("an enable during a disable fails the old deliveries and keeps the new ones", async () => {
     const f = await backlog();
     const disable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
-    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+    expect(f.pending()).toBeGreaterThan(0);
+    const enable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
     expect(f.pending()).toBe(0);
     const queued = addPendingDelivery(f.db, f.hook.id);
-    await disable;
-    expect(deliveryRows(f.db, f.hook.id).find((d) => d.id === queued)?.status).toBe("pending");
+    await Promise.all([disable, enable]);
+    expect(deliveryRows(f.db, f.hook.id).filter((d) => d.status === "pending").map((d) => d.id)).toEqual([queued]);
   });
 
-  test("both statements walk the hook's own rows by creation time", () => {
+  test("a later update wins over an enable that is still running", async () => {
+    const f = await backlog();
+    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    const enable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    await enable;
+    expect(storedRow(f.db, f.hook.id)?.enabled).toBe(false);
+  });
+
+  test("an enabled hook keeps its pending deliveries", async () => {
+    const f = await backlog();
+    // Every failed delivery makes this call, so it must not walk the hook's history.
+    expect(await turnsDuring(failPendingDeliveries(f.db, f.hook.id))).toBeLessThan(3);
+    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+    expect(f.pending()).toBe(BACKLOG);
+  });
+
+  describe("the delivery worker", () => {
+    const noFetch = (async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    test("finishes an interrupted disable every hour", async () => {
+      const f = await backlog();
+      const timers = spyOn(globalThis, "setInterval");
+      startWebhookWorker(f.db, { fetchImpl: noFetch, pollMs: 60_000 });
+      const hourly = timers.mock.calls.find(([, ms]) => ms === 60 * 60 * 1000)![0] as () => void;
+      timers.mockRestore();
+      try {
+        f.db.update(schema.webhookSubscriptions).set({ enabled: false }).where(eq(schema.webhookSubscriptions.id, f.hook.id)).run();
+        hourly();
+        const deadline = Date.now() + 5_000;
+        while (f.pending() > 0 && Date.now() < deadline) await Bun.sleep(5);
+        expect(f.pending()).toBe(0);
+      } finally {
+        await stopWebhookWorker();
+      }
+    });
+
+    test("writes nothing after it stopped", async () => {
+      const f = await backlog();
+      f.db.update(schema.webhookSubscriptions).set({ enabled: false }).run();
+      const pending = () => deliveryRows(f.db).filter((d) => d.status === "pending").length;
+      startWebhookWorker(f.db, { fetchImpl: noFetch, pollMs: 60_000 });
+      await stopWebhookWorker();
+      const left = pending();
+      expect(left).toBeGreaterThan(BACKLOG / 2); // the first batch ran before the stop
+      await Bun.sleep(50);
+      expect(pending()).toBe(left);
+    });
+  });
+
+  test("the statements walk the hook's own rows by creation time", () => {
     const { db } = fixture();
     const plan = (sql: string, params: Record<string, string | number>) =>
       (db.$client.query(`EXPLAIN QUERY PLAN ${sql}`).all(params) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
@@ -852,5 +914,6 @@ describe("disabling or deleting a hook with a large backlog", () => {
     expect(plan(FAIL_BATCH_SQL, { $sub: "s", $after: 0, $end: 1 })).toContain(
       "USING INDEX idx_webhook_deliveries_sub (subscription_id=? AND created_at>? AND created_at<?)"
     );
+    expect(plan(FAIL_LEFTOVERS_SQL, { $sub: "s" })).toContain("USING INDEX idx_webhook_deliveries_due");
   });
 });
