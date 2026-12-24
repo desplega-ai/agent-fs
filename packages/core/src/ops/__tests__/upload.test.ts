@@ -6,6 +6,8 @@ import { createTestContext } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import { getS3Key } from "../versioning.js";
 import { MAX_MULTIPART_UPLOAD_BYTES } from "../upload.js";
+import { schema } from "../../db/index.js";
+import { reconcileStorageIntents } from "../storage-intent.js";
 import { presignedUrlDeadline } from "../share.js";
 
 const MiB = 1024 * 1024;
@@ -59,6 +61,69 @@ describe("multipart upload ops", () => {
       if (saved === undefined) delete process.env.AGENT_FS_MAX_UPLOAD_BYTES;
       else process.env.AGENT_FS_MAX_UPLOAD_BYTES = saved;
     }
+  });
+
+  // Over the cap the only read is hashObject's stream (the mock's hashObject calls getObject).
+  test.each([
+    { name: "under the raw cap", cap: undefined, streamed: 0 },
+    { name: "over the raw cap", cap: "4", streamed: 1 },
+  ])("finish reads the object once, $name", async ({ cap, streamed }) => {
+    const saved = process.env.AGENT_FS_MAX_UPLOAD_BYTES;
+    if (cap) process.env.AGENT_FS_MAX_UPLOAD_BYTES = cap;
+    const { ctx, s3 } = createTestContext();
+    const reads = spyOn(s3, "getObject");
+    const hashes = spyOn(s3, "hashObject");
+    try {
+      const { uploadId } = await start(ctx, "/once.txt", 8);
+      s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/once.txt"), uploadId, 1, "newtoken");
+      expect(await dispatchOp(ctx, "upload-finish", { path: "/once.txt", uploadId, size: 8 })).toMatchObject({
+        contentHash: createHash("sha256").update("newtoken").digest("hex"),
+      });
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(hashes).toHaveBeenCalledTimes(streamed);
+    } finally {
+      reads.mockRestore();
+      hashes.mockRestore();
+      if (saved === undefined) delete process.env.AGENT_FS_MAX_UPLOAD_BYTES;
+      else process.env.AGENT_FS_MAX_UPLOAD_BYTES = saved;
+    }
+  });
+
+  test("finish hashes a file longer than one hashing step as a whole", async () => {
+    const { ctx, s3 } = createTestContext();
+    const bytes = Uint8Array.from({ length: 9 * MiB }, (_, i) => i % 251);
+    const { uploadId } = await start(ctx, "/long.bin", bytes.length);
+    s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/long.bin"), uploadId, 1, bytes);
+    expect(await dispatchOp(ctx, "upload-finish", { path: "/long.bin", uploadId, size: bytes.length })).toMatchObject({
+      contentHash: createHash("sha256").update(bytes).digest("hex"),
+    });
+  });
+
+  test("a failed read after complete records no version and keeps the intent for the sweep", async () => {
+    const { ctx, db, s3 } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/r.txt", content: "oldtoken" });
+    const { uploadId } = await start(ctx, "/r.txt", 8);
+    s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/r.txt"), uploadId, 1, "newtoken");
+    const search = async (pattern: string) => ((await dispatchOp(ctx, "fts", { pattern })) as { matches: unknown[] }).matches.length;
+    const versions = async () => ((await dispatchOp(ctx, "log", { path: "/r.txt" })) as { versions: unknown[] }).versions.length;
+
+    // The first read after complete, whichever method makes it.
+    const read = spyOn(s3, "getObject").mockImplementationOnce(async () => {
+      throw new Error("read failed");
+    });
+    await expect(dispatchOp(ctx, "upload-finish", { path: "/r.txt", uploadId, size: 8, message: "upload" })).rejects.toThrow("read failed");
+    read.mockRestore();
+
+    expect(await versions()).toBe(1);
+    expect(await search("oldtoken")).toBe(1);
+    expect(db.select().from(schema.multipartUploads).all()).toHaveLength(0);
+    expect(db.select().from(schema.storageIntents).all()).toMatchObject([{ path: "/r.txt", op: "write", message: "upload" }]);
+
+    expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
+    expect(await versions()).toBe(2);
+    expect(await search("newtoken")).toBe(1);
+    expect(await search("oldtoken")).toBe(0);
+    expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
   });
 
   test("part size grows so a 5 GiB file stays within 10,000 parts", async () => {
