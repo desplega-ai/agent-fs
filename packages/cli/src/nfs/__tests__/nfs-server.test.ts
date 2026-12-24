@@ -2308,3 +2308,66 @@ describe("what the Mac itself removed leaves no base", () => {
     expect(drive.files.has("/b.md")).toBe(false);
   });
 });
+
+describe("the folder listing after a save or a remove by the Mac", () => {
+  /** Count the listing calls that reach the drive. */
+  function countLists(drive: MemDrive): { n: number } {
+    const calls = { n: 0 };
+    const realList = drive.list.bind(drive);
+    drive.list = (dir) => (calls.n++, realList(dir));
+    return calls;
+  }
+
+  test("saving and removing many files does not list the folder again for each one", async () => {
+    const { drive, vfs, client } = setup({ "/dir/old.md": "v1" }, 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    const dir = (await client.lookup(root, "dir")).fh!;
+    const lists = countLists(drive);
+    const names = Array.from({ length: 10 }, (_, i) => `n${i}.md`);
+    for (const name of names) {
+      expect((await client.lookup(dir, name)).status).toBe(2);
+      const fh = (await client.create(dir, name)).fh!;
+      await client.write(fh, 0, name);
+      expect(await client.commit(fh)).toBe(0);
+    }
+    expect(lists.n).toBe(1);
+
+    // The next readdir needs the time of the drive for the saved files: one listing for all of them.
+    expect((await client.readdirNames(dir)).sort()).toEqual([...names, "old.md"]);
+    for (const name of names) expect((await vfs.attr(`/dir/${name}`)).mtimeMs).toBe(drive.mtimes.get(`/dir/${name}`)!);
+    expect(lists.n).toBe(2);
+
+    for (const name of names) expect(await client.remove(dir, name)).toBe(0);
+    expect(await client.readdirNames(dir)).toEqual(["old.md"]);
+    expect((await client.lookup(dir, "n0.md")).status).toBe(2);
+    expect(lists.n).toBe(2);
+    expect([...drive.files.keys()]).toEqual(["/dir/old.md"]);
+  });
+
+  test("a saved file that is removed before the next listing is gone, on the mount and on the drive", async () => {
+    const { drive, client } = setup({ "/dir/old.md": "v1" }, 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    const dir = (await client.lookup(root, "dir")).fh!;
+    const fh = (await client.create(dir, "n.md")).fh!;
+    await client.write(fh, 0, "x");
+    expect(await client.commit(fh)).toBe(0);
+    expect(await client.remove(dir, "n.md")).toBe(0);
+    expect((await client.lookup(dir, "n.md")).status).toBe(2);
+    expect(await client.readdirNames(dir)).toEqual(["old.md"]);
+    expect([...drive.files.keys()]).toEqual(["/dir/old.md"]);
+  });
+
+  test("the saves of the Mac do not make the listing live longer: a file of an agent shows when it gets old", async () => {
+    const { drive, vfs, client } = setup({ "/a.md": "v1" }, 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    expect((await client.lookup(root, "agent.md")).status).toBe(2);
+    const loadedAt = (vfs as any).listings.get("/").at;
+    drive.agentWrite("/agent.md", "from an agent");
+    const fh = (await client.create(root, "n.md")).fh!;
+    await client.write(fh, 0, "x");
+    expect(await client.commit(fh)).toBe(0);
+    expect((vfs as any).listings.get("/").at).toBe(loadedAt);
+    (vfs as any).listings.get("/").at = 0; // the listing is old now
+    expect((await client.lookup(root, "agent.md")).status).toBe(0);
+  });
+});
