@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, getProfile, StorageUnavailableError } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
-import { createMcpServer } from "@/mcp/server.js";
+import { createMcpServerFactory } from "@/mcp/server.js";
 import type { AppEnv } from "./types.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { handleError } from "./middleware/error.js";
@@ -129,7 +129,14 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
     return c.json({ ok: storage, storage: storage ? "ok" : "unavailable" }, storage ? 200 : 503);
   });
 
-  // MCP endpoint — per-request stateless transport
+  // MCP endpoint — per-request stateless transport and server
+  const createMcpServer = createMcpServerFactory({
+    db,
+    s3,
+    embeddingProvider,
+    appUrl: config.appUrl,
+    apiUrlSource: publicUrl ? "configured" : "request",
+  });
   app.all("/mcp", async (c) => {
     const user = c.get("user");
 
@@ -138,22 +145,14 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
       enableJsonResponse: true,
     });
 
-    const mcpServer = createMcpServer({
-      db,
-      s3,
-      embeddingProvider,
-      appUrl: config.appUrl,
-      apiUrl: resolveApiUrl(c, publicUrl),
-      apiUrlSource: publicUrl ? "configured" : "request",
-    });
-    await mcpServer.connect(transport);
+    await createMcpServer().connect(transport);
 
     return transport.handleRequest(c.req.raw, {
       authInfo: {
         token: c.req.header("Authorization")?.slice(7) ?? "",
         clientId: user.id,
         scopes: [],
-        extra: { user: { id: user.id, email: user.email } },
+        extra: { user: { id: user.id, email: user.email }, apiUrl: resolveApiUrl(c, publicUrl) },
       },
     });
   });

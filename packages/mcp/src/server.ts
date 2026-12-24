@@ -1,7 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { objectFromShape, type AnyObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { z } from "zod";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import type { ServerRequest, ServerNotification } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, ServerRequest, ServerNotification } from "@modelcontextprotocol/sdk/types.js";
 import {
   getProfile,
   updateProfile,
@@ -35,23 +37,43 @@ import { registerTools } from "./tools.js";
 
 export type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
+/** Where tools are registered: the part of `McpServer` that `registerTools` and `registerIdentityTools` use. */
+export interface ToolRegistry {
+  tool<Shape extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    shape: Shape,
+    handler: (params: z.infer<z.ZodObject<Shape>>, extra: Extra) => Promise<CallToolResult>
+  ): void;
+}
+
 export interface McpServerOptions {
   db: DB;
   s3: StorageAdapter;
   embeddingProvider: EmbeddingProvider | null;
   appUrl?: string;
-  /** Public address of the API server, for absolute /share links. */
-  apiUrl?: string;
   apiUrlSource?: "configured" | "request";
 }
 
-export function createMcpServer(options: McpServerOptions) {
-  const { db, s3, embeddingProvider, appUrl, apiUrl, apiUrlSource } = options;
+// Only elicitation uses it, which no tool does. By default every McpServer builds its own Ajv.
+const jsonSchemaValidator = new AjvJsonSchemaValidator();
 
-  const server = new McpServer({
-    name: "agent-fs",
-    version: VERSION,
-  });
+/**
+ * Builds the tool table once and returns a function that makes a server for one
+ * request from it. The SDK allows one transport per server, so requests cannot
+ * share a server, but they can share the tools: those hold no request state.
+ * What a request brings (user, public API address) reaches the handlers through
+ * `extra.authInfo.extra`.
+ */
+export function createMcpServerFactory(options: McpServerOptions): () => McpServer {
+  const { db, s3, embeddingProvider, appUrl, apiUrlSource } = options;
+
+  const tools: Array<{ name: string; config: { description: string; inputSchema: AnyObjectSchema }; handler: any }> = [];
+  const server: ToolRegistry = {
+    tool: (name, description, shape, handler) => {
+      tools.push({ name, config: { description, inputSchema: objectFromShape(shape) }, handler });
+    },
+  };
 
   const getContext = (extra: Extra): OpContext => {
     const authInfo = extra.authInfo;
@@ -59,6 +81,8 @@ export function createMcpServer(options: McpServerOptions) {
       throw new Error("No auth context — MCP must be accessed through the HTTP server");
     }
     const user = authInfo.extra.user as { id: string; email: string };
+    /** Public address of the API server, for absolute /share links. */
+    const apiUrl = authInfo.extra.apiUrl as string | undefined;
     const resolved = resolveContext(db, { userId: user.id });
     return { db, s3, orgId: resolved.orgId, driveId: resolved.driveId, userId: user.id, embeddingProvider, appUrl, apiUrl, apiUrlSource };
   };
@@ -101,13 +125,17 @@ export function createMcpServer(options: McpServerOptions) {
 
   registerIdentityTools(server, { db, getContext });
 
-  return server;
+  return () => {
+    const mcpServer = new McpServer({ name: "agent-fs", version: VERSION }, { jsonSchemaValidator });
+    for (const { name, config, handler } of tools) mcpServer.registerTool(name, config, handler);
+    return mcpServer;
+  };
 }
 
 /**
  * Register identity-related tools (whoami + member management).
  *
- * Exported separately from `createMcpServer` so tests can register the tools
+ * Exported separately from `createMcpServerFactory` so tests can register the tools
  * on a mock server and invoke the captured handlers with synthetic auth
  * contexts (same pattern as `registerTools`).
  *
@@ -117,7 +145,7 @@ export function createMcpServer(options: McpServerOptions) {
  *   and the drive must belong to the caller's active org.
  */
 export function registerIdentityTools(
-  server: McpServer,
+  server: ToolRegistry,
   deps: { db: DB; getContext: (extra: Extra) => OpContext }
 ) {
   const { db, getContext } = deps;
