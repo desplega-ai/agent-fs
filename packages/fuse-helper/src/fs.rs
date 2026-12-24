@@ -46,6 +46,15 @@ pub struct OpenFile {
     pub dirty: bool,
     pub drive: String,
     pub path: String,
+    /// `path` was removed or renamed while this file was open. Close still
+    /// uploads there, but the name is free for other files.
+    pub detached: bool,
+}
+
+impl OpenFile {
+    fn is_at(&self, drive: &str, path: &str) -> bool {
+        !self.detached && self.drive == drive && self.path == path
+    }
 }
 
 /// FUSE filesystem state.
@@ -167,6 +176,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: false,
             drive: drive.to_string(),
             path: path.to_string(),
+            detached: false,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -207,9 +217,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let fh = self.open_truncated(drive, path).await?;
         let shared = {
             let files = self.open_files.lock().await;
-            let copies = files
-                .values()
-                .filter(|f| f.drive == drive && f.path == path);
+            let copies = files.values().filter(|f| f.is_at(drive, path));
             copies.count() > 1
         };
         if shared {
@@ -238,7 +246,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         path: &str,
         size: u64,
     ) -> std::result::Result<(), i32> {
-        let is_copy = |f: &OpenFile| f.drive == drive && f.path == path;
+        let is_copy = |f: &OpenFile| f.is_at(drive, path);
         let new_here = {
             let files = self.open_files.lock().await;
             let created = files
@@ -293,6 +301,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: true,
             drive: drive.to_string(),
             path: path.to_string(),
+            detached: false,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -360,7 +369,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let files = self.open_files.lock().await;
         let copy = files
             .values()
-            .filter(|f| f.dirty && f.drive == drive && f.path == path)
+            .filter(|f| f.dirty && f.is_at(drive, path))
             .max_by_key(|f| f.fh)?;
         let meta = std::fs::metadata(&copy.tmp_path).ok()?;
         let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -371,6 +380,16 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             version: copy.base_version,
             content_hash: None,
         })
+    }
+
+    /// `path` no longer names the open copies of it, or of anything below it.
+    async fn detach(&self, drive: &str, path: &str) {
+        let below = format!("{path}/");
+        for f in self.open_files.lock().await.values_mut() {
+            if f.drive == drive && (f.path == path || f.path.starts_with(&below)) {
+                f.detached = true;
+            }
+        }
     }
 
     /// Attributes of a path below a drive root.
@@ -679,10 +698,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let path = join_path(&parent.path, name);
         let req = Request::Unlink {
             drive: parent.drive.clone(),
-            path,
+            path: path.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &path).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 Ok(())
@@ -718,12 +738,14 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let to = join_path(&newparent.path, newname);
         let req = Request::Rename {
             drive: parent.drive.clone(),
-            from_path: from,
+            from_path: from.clone(),
             to_drive: parent.drive.clone(),
-            to_path: to,
+            to_path: to.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &from).await;
+                self.detach(&parent.drive, &to).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 self.readdir_cache
@@ -790,10 +812,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let path = join_path(&parent.path, name);
         let req = Request::Rmdir {
             drive: parent.drive.clone(),
-            path,
+            path: path.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &path).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 Ok(())

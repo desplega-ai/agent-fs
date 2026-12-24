@@ -520,3 +520,76 @@ async fn a_failed_open_with_truncate_leaves_no_working_copy() {
     assert_eq!(std::fs::read_dir(&fs.mount_workdir).unwrap().count(), 1);
     drop(tmp);
 }
+
+/// Log rotation: after `mv`, `rm` or a move of the directory, the open writer's bytes no longer
+/// belong to the old name. A lookup that still finds it makes `>>` take `open`, which fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_left_an_open_dirty_file_is_free_again() {
+    for gone in ["mv file", "rm file", "mv dir", "mv over"] {
+        let (fs, _tmp, ipc) = build_fs(|req| match req {
+            Request::ListDrives => Response::Drives(vec![DriveInfo {
+                slug: "brain".into(),
+                id: "d1".into(),
+                org_id: "o1".into(),
+            }]),
+            Request::GetAttr { path, .. } if path == "/d" => Response::Attr(AttrInfo {
+                kind: NodeKind::Dir,
+                size: 0,
+                mtime_unix: 0,
+                version: None,
+                content_hash: None,
+            }),
+            // The server has no file: each name below only exists as unsaved bytes, or not at all.
+            Request::GetAttr { .. } => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: "gone".into(),
+            },
+            Request::OpenWrite { content_hash, .. } => Response::OpenWrite {
+                version: 2,
+                content_hash,
+                deduped: false,
+            },
+            _ => Response::Ok,
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let dir = fs.resolve_child(drive, "d").await.unwrap().inode;
+        let writer = fs.create_local("brain", "/d/x.md").await.unwrap();
+        fs.write_local(writer, 0, b"one\n").await.unwrap();
+        match gone {
+            "mv file" => fs.rename_path(dir, "x.md", dir, "x.md.1").await,
+            "rm file" => fs.unlink_path(dir, "x.md").await,
+            "mv dir" => fs.rename_path(drive, "d", drive, "d.1").await,
+            _ => fs.rename_path(dir, "y.md", dir, "x.md").await,
+        }
+        .unwrap();
+        let found = fs.resolve_child(dir, "x.md").await.map(|n| n.size);
+        assert_eq!(found, Err(libc::ENOENT), "{gone}");
+        // A truncate of the new file at that name leaves the old writer's bytes alone.
+        let new = fs.create_local("brain", "/d/x.md").await.unwrap();
+        fs.truncate_path("brain", "/d/x.md", 0).await.unwrap();
+        assert_eq!(
+            fs.read_local(writer, 0, 64).await.unwrap(),
+            b"one\n",
+            "{gone}"
+        );
+        assert_eq!(
+            fs.resolve_child(dir, "x.md").await.unwrap().size,
+            0,
+            "{gone}"
+        );
+        // The old writer is still uploaded when it closes, and the new file keeps its own size.
+        fs.write_local(new, 0, b"new one\n").await.unwrap();
+        assert!(fs.release_close(writer).await.unwrap().is_some(), "{gone}");
+        assert_eq!(
+            fs.resolve_child(dir, "x.md").await.unwrap().size,
+            8,
+            "{gone}"
+        );
+        let log = ipc.log.lock().await;
+        assert!(
+            log.iter().any(|r| matches!(r, Request::OpenWrite { .. })),
+            "{gone}"
+        );
+    }
+}

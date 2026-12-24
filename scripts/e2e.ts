@@ -5807,6 +5807,18 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 4b. Log rotation: the old name is free again while the writer still holds the old file.
+  // After case 4: the old writer's close is refused, which adds a conflict record of its own.
+  await fuseTest("write a name again after mv under an open writer", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const log = "/mnt/agent-fs/current/rot.log";
+    runFuseCmd(`echo old > ${log}; sleep 1; exec 3>>${log}; echo one >&3; mv ${log} ${log}.1; echo new >> ${log}`, { allowFailure: true });
+    assert(inFs(`download /rot.log`).trim(), "new");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 5. Daemon restart: writes after stop fail with EIO; reopen + write succeeds.
   await fuseTest("daemon restart: in-flight close → EIO; reopen succeeds", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
