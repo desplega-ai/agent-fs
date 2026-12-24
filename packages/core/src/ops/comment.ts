@@ -1,4 +1,5 @@
 import { eq, and, sql, desc, ne, inArray, notInArray } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { schema } from "../db/index.js";
 import type {
   OpContext,
@@ -114,6 +115,16 @@ function emitCommentNotifications(
 // --- Helpers ---
 
 /**
+ * `+column = value`: the same filter, but SQLite may not search the column's
+ * index for it. Without ANALYZE statistics it rates these indexes about alike and
+ * took org_id over parent_id or path, which reads every comment in the org, and
+ * drive_id over a list of ids, which reads every file version in the drive.
+ */
+function filterOnly(column: SQLiteColumn, value: string) {
+  return sql`+${column} = ${value}`;
+}
+
+/**
  * Fetch a live (non-deleted) comment by ID, scoped to the active org and
  * drive. Out-of-scope comment IDs behave exactly like missing IDs (callers
  * throw NotFoundError), so comment IDs never act as a cross-tenant
@@ -195,7 +206,7 @@ function addFileVersions<T extends { fileVersionId?: number; fileVersion?: numbe
   if (!ids.length) return entries;
   const rows = ctx.db.select({ id: schema.fileVersions.id, version: schema.fileVersions.version })
     .from(schema.fileVersions)
-    .where(and(inArray(schema.fileVersions.id, ids), eq(schema.fileVersions.driveId, ctx.driveId)))
+    .where(and(inArray(schema.fileVersions.id, ids), filterOnly(schema.fileVersions.driveId, ctx.driveId)))
     .all();
   const versions = new Map(rows.map((row) => [row.id, row.version]));
   for (const entry of entries) {
@@ -344,8 +355,11 @@ export async function commentList(
   params: CommentListParams
 ): Promise<CommentListResult> {
   const conditions = [
-    eq(schema.comments.orgId, ctx.orgId),
-    eq(schema.comments.driveId, ctx.driveId),
+    filterOnly(schema.comments.orgId, ctx.orgId),
+    // Replies are found by parent, roots by drive and path.
+    params.parentId
+      ? filterOnly(schema.comments.driveId, ctx.driveId)
+      : eq(schema.comments.driveId, ctx.driveId),
     eq(schema.comments.isDeleted, false),
   ];
 
@@ -380,7 +394,7 @@ export async function commentList(
   }
 
   if (params.orgId) {
-    conditions.push(eq(schema.comments.orgId, params.orgId));
+    conditions.push(filterOnly(schema.comments.orgId, params.orgId));
   }
 
   const limit = params.limit ?? 50;
@@ -403,8 +417,8 @@ export async function commentList(
       .where(
         and(
           eq(schema.comments.parentId, row.id),
-          eq(schema.comments.orgId, ctx.orgId),
-          eq(schema.comments.driveId, ctx.driveId),
+          filterOnly(schema.comments.orgId, ctx.orgId),
+          filterOnly(schema.comments.driveId, ctx.driveId),
           eq(schema.comments.isDeleted, false)
         )
       )
@@ -445,8 +459,8 @@ export async function commentGet(
     .where(
       and(
         eq(schema.comments.parentId, row.id),
-        eq(schema.comments.orgId, ctx.orgId),
-        eq(schema.comments.driveId, ctx.driveId),
+        filterOnly(schema.comments.orgId, ctx.orgId),
+        filterOnly(schema.comments.driveId, ctx.driveId),
         eq(schema.comments.isDeleted, false)
       )
     )
@@ -464,8 +478,8 @@ export async function commentGet(
     .where(
       and(
         eq(schema.comments.parentId, params.id),
-        eq(schema.comments.orgId, ctx.orgId),
-        eq(schema.comments.driveId, ctx.driveId),
+        filterOnly(schema.comments.orgId, ctx.orgId),
+        filterOnly(schema.comments.driveId, ctx.driveId),
         eq(schema.comments.isDeleted, false)
       )
     )
@@ -625,8 +639,8 @@ export async function commentDelete(
         .where(
           and(
             eq(schema.comments.parentId, params.id),
-            eq(schema.comments.orgId, ctx.orgId),
-            eq(schema.comments.driveId, ctx.driveId)
+            filterOnly(schema.comments.orgId, ctx.orgId),
+            filterOnly(schema.comments.driveId, ctx.driveId)
           )
         )
         .run();
