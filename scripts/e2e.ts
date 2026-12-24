@@ -1576,6 +1576,20 @@ async function runStandardTests(daemonUrl: string) {
     assert(docs.some((e: any) => e.name === "readme.md" && e.type === "file"), true, "The path's own files stay listed");
   });
 
+  await test("tree --depth lists one level at a time when the limit skips enough files", async () => {
+    // 20 files below the limit pay for one listing on local storage. A bucket needs 250, so only --local-only gets here.
+    await Promise.all(Array.from({ length: 25 }, async (_, i) => {
+      const response = await fetch(`${daemonUrl}/orgs/${personalOrgId}/ops`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "write", path: `/walk/sub/${i}.md`, content: "walk" }),
+      });
+      assert(response.ok, true, `write failed: ${response.status}`);
+    }));
+    assert(JSON.stringify(runJson("tree /walk --depth 1").tree), '[{"name":"sub","type":"directory","children":[]}]');
+    assert(runJson("tree /walk --depth 2").tree[0].children.length, 25);
+  });
+
   // -- glob --
 
   await test("glob", () => {
