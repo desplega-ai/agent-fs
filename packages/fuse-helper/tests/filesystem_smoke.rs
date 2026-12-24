@@ -108,8 +108,8 @@ async fn lookup_under_drive_returns_attrs_via_get_attr() {
         }),
         _ => Response::Ok,
     });
-    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
-    let node = fs.resolve_child(drive.inode, "doc.md").await.unwrap();
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    let (node, _) = fs.resolve_child(drive.inode, "doc.md").await.unwrap();
     assert_eq!(node.kind, NodeKind::File);
     assert_eq!(node.size, 99);
     assert_eq!(node.head_version, Some(4));
@@ -183,7 +183,7 @@ async fn unlink_forwards_to_ipc() {
         Request::Unlink { .. } => Response::Ok,
         _ => Response::Ok,
     });
-    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
     fs.unlink_path(drive.inode, "stale.md").await.unwrap();
     let log = ipc.log.lock().await;
     assert!(log.iter().any(|r| matches!(
@@ -204,7 +204,7 @@ async fn rename_forwards_to_ipc() {
         Request::Rename { .. } => Response::Ok,
         _ => Response::Ok,
     });
-    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
     fs.rename_path(drive.inode, "a.md", drive.inode, "b.md")
         .await
         .unwrap();
@@ -252,7 +252,7 @@ async fn readdir_under_drive_forwards_then_caches() {
         }]),
         _ => Response::Ok,
     });
-    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
     let _ = fs.readdir_entries(drive.inode).await.unwrap();
     let _ = fs.readdir_entries(drive.inode).await.unwrap();
     let log = ipc.log.lock().await;
@@ -261,6 +261,129 @@ async fn readdir_under_drive_forwards_then_caches() {
         .filter(|r| matches!(r, Request::ReadDir { .. }))
         .count();
     assert_eq!(read_dir_calls, 1, "second readdir must hit the cache");
+}
+
+/// One drive that holds `/f0` … `/f49`.
+fn fifty_files(req: Request) -> Response {
+    match req {
+        Request::ListDrives => Response::Drives(vec![DriveInfo {
+            slug: "brain".into(),
+            id: "d1".into(),
+            org_id: "o1".into(),
+        }]),
+        Request::ReadDir { .. } => Response::DirEntries(
+            (0..50)
+                .map(|i| DirEntry {
+                    name: format!("f{i}"),
+                    kind: NodeKind::File,
+                    size: i,
+                    mtime_unix: 0,
+                    version: None,
+                    content_hash: None,
+                })
+                .collect(),
+        ),
+        Request::GetAttr { path, .. } => match path[2..].parse() {
+            Ok(size) => Response::Attr(AttrInfo {
+                kind: NodeKind::File,
+                size,
+                mtime_unix: 0,
+                version: None,
+                content_hash: None,
+            }),
+            Err(_) => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: "not found".into(),
+            },
+        },
+        Request::OpenWrite { content_hash, .. } => Response::OpenWrite {
+            version: 1,
+            content_hash,
+            deduped: false,
+        },
+        _ => Response::Ok,
+    }
+}
+
+/// `(ReadDir, GetAttr)` requests so far.
+async fn reads(ipc: &MockIpc) -> (usize, usize) {
+    let log = ipc.log.lock().await;
+    let count = |f: fn(&Request) -> bool| log.iter().filter(|r| f(r)).count();
+    (
+        count(|r| matches!(r, Request::ReadDir { .. })),
+        count(|r| matches!(r, Request::GetAttr { .. })),
+    )
+}
+
+/// `ls -l`: the attributes come with the listing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_after_readdir_sends_nothing() {
+    let (fs, _tmp, ipc) = build_fs(fifty_files);
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    fs.readdir_entries(drive.inode).await.unwrap();
+    for i in 0..50 {
+        let (node, ttl) = fs
+            .resolve_child(drive.inode, &format!("f{i}"))
+            .await
+            .unwrap();
+        assert_eq!(node.size, i);
+        assert!(ttl <= std::time::Duration::from_secs(1));
+        assert_eq!(fs.stat_inode(node.inode).await.unwrap().1, i);
+    }
+    assert_eq!(reads(&ipc).await, (1, 0));
+}
+
+/// `git status`: a stat per tracked file with no readdir before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_stats_reads_the_directory_once() {
+    let (fs, _tmp, ipc) = build_fs(fifty_files);
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    for i in 0..50 {
+        let name = format!("f{i}");
+        let (node, _) = fs.resolve_child(drive.inode, &name).await.unwrap();
+        assert_eq!(node.size, i);
+    }
+    // The listing does not have this name. A file made since then must show, so ask.
+    let missing = fs.resolve_child(drive.inode, ".gitignore").await;
+    assert_eq!(missing.unwrap_err(), libc::ENOENT);
+    assert_eq!(reads(&ipc).await, (1, 2));
+}
+
+/// A write through the mount: no answer from before it, and no listing per file written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_drops_the_listing() {
+    let (fs, _tmp, ipc) = build_fs(fifty_files);
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    fs.readdir_entries(drive.inode).await.unwrap();
+    for i in 0..10 {
+        let name = format!("f{i}");
+        let fh = fs.create_local("brain", &format!("/{name}")).await.unwrap();
+        fs.write_local(fh, 0, name.as_bytes()).await.unwrap();
+        fs.release_close(fh).await.unwrap();
+        fs.resolve_child(drive.inode, &name).await.unwrap();
+        fs.resolve_child(drive.inode, &name).await.unwrap();
+    }
+    assert_eq!(reads(&ipc).await, (1, 20));
+}
+
+/// A directory that cannot be listed: each name still gets its own answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_listing_falls_back_to_get_attr() {
+    let (fs, _tmp, _ipc) = build_fs(|req| match req {
+        Request::ReadDir { .. } => Response::Error {
+            http_status: 503,
+            code: None,
+            message: "slow storage".into(),
+        },
+        other => fifty_files(other),
+    });
+    let (drive, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+    for i in 0..10 {
+        let name = format!("f{i}");
+        let (node, _) = fs.resolve_child(drive.inode, &name).await.unwrap();
+        assert_eq!(node.size, i);
+    }
 }
 
 /// `readlink` for the synthetic `current` symlink fetches the default-drive

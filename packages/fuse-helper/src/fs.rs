@@ -22,13 +22,14 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::ipc::{AttrInfo, IpcTrait, NodeKind, Request, Response};
+use crate::dir_attrs::{Answer, DirAttrs};
+use crate::ipc::{AttrInfo, DirEntry, IpcTrait, NodeKind, Request, Response};
 use crate::layout::{
     current_symlink_target, root_readdir_entries, FsNode, InodeAllocator, TtlCache, ROOT_INODE,
 };
@@ -65,7 +66,7 @@ pub struct AgentFsFs<I: IpcTrait + ?Sized> {
     pub next_inode: InodeAllocator,
     pub next_fh: AtomicU64,
     pub readdir_cache: ReaddirCache,
-    pub getattr_cache: TtlCache<u64, AttrInfo>,
+    pub dir_attrs: DirAttrs,
     /// Uid/gid for synthetic stat replies (the kernel cares about these for
     /// `default_permissions`).
     pub uid: u32,
@@ -90,7 +91,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             next_inode: InodeAllocator::new(),
             next_fh: AtomicU64::new(1),
             readdir_cache: TtlCache::new(Duration::from_secs(15)),
-            getattr_cache: TtlCache::new(Duration::from_secs(5)),
+            dir_attrs: DirAttrs::new(TTL),
             uid,
             gid,
         }
@@ -280,7 +281,9 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             content_hash: hash.clone(),
             bytes: bytes.clone(),
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+        let resp = self.ipc.send(req).await;
+        self.dir_attrs.changed();
+        match resp.map_err(|_| libc::EIO)? {
             Response::OpenWrite {
                 version,
                 content_hash,
@@ -289,7 +292,6 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                 // Bust readdir cache for the parent dir.
                 self.readdir_cache
                     .invalidate(&(open.drive.clone(), parent_dir(&open.path).to_string()));
-                self.getattr_cache.clear();
                 Ok(Some((version, content_hash)))
             }
             Response::Error {
@@ -321,14 +323,13 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     // Helpers used by the fuser::Filesystem trait callbacks
     // -----------------------------------------------------------------------
 
-    /// Resolve `(parent_ino, name)` → child `FsNode`, fetching via IPC if
-    /// the inode hasn't been seen before. Used by `lookup` and `unlink` /
-    /// `rmdir` / `rename`.
+    /// Resolve `(parent_ino, name)` → child `FsNode` and how long the kernel
+    /// may cache it. Used by `lookup`.
     pub async fn resolve_child(
         &self,
         parent_ino: u64,
         name: &str,
-    ) -> std::result::Result<FsNode, i32> {
+    ) -> std::result::Result<(FsNode, Duration), i32> {
         let parent = self.get_inode(parent_ino).await.ok_or(libc::ENOENT)?;
 
         // Root-level lookups are virtual: each entry is either a drive
@@ -346,7 +347,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                     mtime_unix: 0,
                 };
                 let ino = self.insert_inode(node.clone()).await;
-                return Ok(FsNode { inode: ino, ..node });
+                return Ok((FsNode { inode: ino, ..node }, TTL));
             }
             // Otherwise it must be a drive slug — confirm via ListDrives.
             let drives = self.list_drives_cached().await?;
@@ -363,7 +364,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                         mtime_unix: 0,
                     };
                     let ino = self.insert_inode(node.clone()).await;
-                    return Ok(FsNode { inode: ino, ..node });
+                    return Ok((FsNode { inode: ino, ..node }, TTL));
                 }
             }
             return Err(libc::ENOENT);
@@ -372,20 +373,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         // Below the root we live inside a drive — join the parent's path
         // and ask the daemon for the child's attrs.
         let child_path = join_path(&parent.path, name);
-        let req = Request::GetAttr {
-            drive: parent.drive.clone(),
-            path: child_path.clone(),
-        };
-        let attr = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => a,
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
-            }
-            _ => return Err(libc::EIO),
-        };
+        let (attr, ttl) = self.attr(&parent.drive, &child_path).await?;
 
         let node = FsNode {
             inode: 0,
@@ -398,7 +386,67 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             mtime_unix: attr.mtime_unix,
         };
         let ino = self.insert_inode(node.clone()).await;
-        Ok(FsNode { inode: ino, ..node })
+        Ok((FsNode { inode: ino, ..node }, ttl))
+    }
+
+    /// Attributes of a path below a drive root, and how long they may be kept.
+    async fn attr(
+        &self,
+        drive: &str,
+        path: &str,
+    ) -> std::result::Result<(AttrInfo, Duration), i32> {
+        let dir = parent_dir(path);
+        let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
+        let mut answer = self.dir_attrs.find(drive, dir, name);
+        // A listing that fails is not the answer for this name: ask for it alone.
+        if answer == Answer::List && self.read_dir(drive, dir).await.is_ok() {
+            answer = self.dir_attrs.find(drive, dir, name);
+        }
+        if let Answer::Found(attr, ttl) = answer {
+            return Ok((attr, ttl));
+        }
+        let req = Request::GetAttr {
+            drive: drive.to_string(),
+            path: path.to_string(),
+        };
+        let start = Instant::now();
+        let resp = self.ipc.send(req).await;
+        self.dir_attrs.asked(drive, dir, start.elapsed());
+        match resp.map_err(|_| libc::EIO)? {
+            Response::Attr(a) => Ok((a, TTL)),
+            Response::Error {
+                http_status, code, ..
+            } => {
+                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
+                Err(crate::errno::map(http_status, c))
+            }
+            _ => Err(libc::EIO),
+        }
+    }
+
+    /// `ReadDir` over IPC. Keeps the attributes that come with the names.
+    async fn read_dir(&self, drive: &str, dir: &str) -> std::result::Result<Vec<DirEntry>, i32> {
+        let req = Request::ReadDir {
+            drive: drive.to_string(),
+            path: dir.to_string(),
+        };
+        let start = Instant::now();
+        let resp = self.ipc.send(req).await;
+        let entries = match &resp {
+            Ok(Response::DirEntries(entries)) => Some(entries.as_slice()),
+            _ => None,
+        };
+        self.dir_attrs.listed(drive, dir, start.elapsed(), entries);
+        match resp.map_err(|_| libc::EIO)? {
+            Response::DirEntries(entries) => Ok(entries),
+            Response::Error {
+                http_status, code, ..
+            } => {
+                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
+                Err(crate::errno::map(http_status, c))
+            }
+            _ => Err(libc::EIO),
+        }
     }
 
     /// Walk the root + drive layout to produce `(ino, name, kind)` entries
@@ -443,20 +491,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         if let Some(cached) = self.readdir_cache.get(&cache_key) {
             return Ok(cached.into_iter().map(|(n, k, i)| (i, n, k)).collect());
         }
-        let req = Request::ReadDir {
-            drive: node.drive.clone(),
-            path: node.path.clone(),
-        };
-        let entries = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::DirEntries(v) => v,
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
-            }
-            _ => return Err(libc::EIO),
-        };
+        let entries = self.read_dir(&node.drive, &node.path).await?;
 
         let mut out = Vec::with_capacity(entries.len());
         let mut cache_val = Vec::with_capacity(entries.len());
@@ -494,43 +529,29 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         }
     }
 
-    /// Stat a node by inode. Falls back to IPC `GetAttr` on cache miss.
+    /// Stat a node by inode: its attributes, its mode, and how long the kernel
+    /// may cache them.
     pub async fn stat_inode(
         &self,
         ino: u64,
-    ) -> std::result::Result<(NodeKind, u64, i64, u32), i32> {
+    ) -> std::result::Result<(NodeKind, u64, i64, u32, Duration), i32> {
         let node = self.get_inode(ino).await.ok_or(libc::ENOENT)?;
 
         // Root + drive roots are virtual directories — no IPC needed.
         if ino == ROOT_INODE || node.path == "/" {
-            return Ok((NodeKind::Dir, 0, 0, 0o755));
+            return Ok((NodeKind::Dir, 0, 0, 0o755, TTL));
         }
         if matches!(node.kind, NodeKind::Symlink) {
             // Just the synthetic "current" symlink for now.
-            return Ok((NodeKind::Symlink, 0, 0, 0o777));
+            return Ok((NodeKind::Symlink, 0, 0, 0o777, TTL));
         }
-        // Re-fetch attrs to keep size + mtime fresh.
-        let req = Request::GetAttr {
-            drive: node.drive.clone(),
-            path: node.path.clone(),
+        let (a, ttl) = self.attr(&node.drive, &node.path).await?;
+        let mode = match a.kind {
+            NodeKind::Dir => 0o755,
+            NodeKind::File => 0o644,
+            NodeKind::Symlink => 0o777,
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => {
-                let mode = match a.kind {
-                    NodeKind::Dir => 0o755,
-                    NodeKind::File => 0o644,
-                    NodeKind::Symlink => 0o777,
-                };
-                Ok((a.kind, a.size, a.mtime_unix, mode))
-            }
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                Err(crate::errno::map(http_status, c))
-            }
-            _ => Err(libc::EIO),
-        }
+        Ok((a.kind, a.size, a.mtime_unix, mode, ttl))
     }
 
     pub async fn unlink_path(&self, parent_ino: u64, name: &str) -> std::result::Result<(), i32> {
@@ -543,7 +564,9 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             drive: parent.drive.clone(),
             path,
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+        let resp = self.ipc.send(req).await;
+        self.dir_attrs.changed();
+        match resp.map_err(|_| libc::EIO)? {
             Response::Ok => {
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
@@ -584,7 +607,9 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             to_drive: parent.drive.clone(),
             to_path: to,
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+        let resp = self.ipc.send(req).await;
+        self.dir_attrs.changed();
+        match resp.map_err(|_| libc::EIO)? {
             Response::Ok => {
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
@@ -818,7 +843,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         };
         let handle = inner.handle.clone();
         match handle.block_on(inner.resolve_child(parent.0, &name)) {
-            Ok(node) => {
+            Ok((node, ttl)) => {
                 let (kind, size, mtime, mode) = (
                     node.kind,
                     node.size,
@@ -831,7 +856,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
                 );
                 let attr =
                     make_file_attr(node.inode, kind, size, mtime, mode, inner.uid, inner.gid);
-                reply.entry(&TTL, &attr, fuser::Generation(0));
+                reply.entry(&ttl, &attr, fuser::Generation(0));
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -847,9 +872,9 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         let inner = self.inner.clone();
         let handle = inner.handle.clone();
         match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, size, mtime, mode)) => {
+            Ok((kind, size, mtime, mode, ttl)) => {
                 let attr = make_file_attr(ino.0, kind, size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -885,11 +910,11 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         }
         let handle = inner.handle.clone();
         match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, cur_size, mtime, mode)) => {
+            Ok((kind, cur_size, mtime, mode, ttl)) => {
                 let final_size = size.unwrap_or(cur_size);
                 let attr =
                     make_file_attr(ino.0, kind, final_size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1355,7 +1380,7 @@ impl Drop for TempCleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::{DirEntry, DriveInfo, MockIpc};
+    use crate::ipc::{DriveInfo, MockIpc};
     use std::sync::Arc;
     use tempfile::TempDir;
 
@@ -1466,7 +1491,7 @@ mod tests {
             }]),
             _ => Response::Ok,
         });
-        let node = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+        let (node, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
         assert_eq!(node.drive, "brain");
         assert_eq!(node.kind, NodeKind::Dir);
         assert!(node.inode >= 2);
@@ -1489,8 +1514,8 @@ mod tests {
             }),
             _ => Response::Ok,
         });
-        let drive_node = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
-        let file_node = fs.resolve_child(drive_node.inode, "x.md").await.unwrap();
+        let (drive_node, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+        let (file_node, _) = fs.resolve_child(drive_node.inode, "x.md").await.unwrap();
         assert_eq!(file_node.kind, NodeKind::File);
         assert_eq!(file_node.size, 42);
         assert_eq!(file_node.path, "/x.md");
@@ -1540,7 +1565,7 @@ mod tests {
             }]),
             _ => Response::Ok,
         });
-        let drive_node = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+        let (drive_node, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
         let _ = fs.readdir_entries(drive_node.inode).await.unwrap();
         // Second call should hit the readdir cache.
         let _ = fs.readdir_entries(drive_node.inode).await.unwrap();
@@ -1563,7 +1588,7 @@ mod tests {
             Request::Unlink { .. } => Response::Ok,
             _ => Response::Ok,
         });
-        let drive_node = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+        let (drive_node, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
         fs.unlink_path(drive_node.inode, "old.md").await.unwrap();
         let log = ipc.log.lock().await;
         assert!(log.iter().any(|r| matches!(r, Request::Unlink { .. })));
@@ -1580,7 +1605,7 @@ mod tests {
             Request::Rename { .. } => Response::Ok,
             _ => Response::Ok,
         });
-        let drive_node = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
+        let (drive_node, _) = fs.resolve_child(ROOT_INODE, "brain").await.unwrap();
         fs.rename_path(drive_node.inode, "a.md", drive_node.inode, "b.md")
             .await
             .unwrap();

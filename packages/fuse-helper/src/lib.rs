@@ -5,6 +5,7 @@
 //!
 //! The binary entry point lives in `main.rs`.
 
+pub mod dir_attrs;
 pub mod errno;
 pub mod fs;
 pub mod ipc;
