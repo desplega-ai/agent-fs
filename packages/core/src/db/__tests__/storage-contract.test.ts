@@ -294,6 +294,23 @@ describe("keyword search", () => {
     for (const [pattern, paths] of cases) expect([pattern, await find(pattern)]).toEqual([pattern, paths]);
   });
 
+  test("a prefix matches the words of a document and nothing else", async () => {
+    // Postgres marks each document with its drive, in words of its own. The second one is held in parts.
+    const { find } = await corpus({ "/a.md": "hello zebra", "/long.md": `hello zebra ${"filler ".repeat(5_000)}` });
+    for (const letter of "abcdefgijklmnopqrstuvwxy0123456789") {
+      expect([letter, await find(`${letter}*`)]).toEqual([letter, letter === "f" ? ["/long.md"] : []]);
+    }
+    expect(await find("zebra NOT (w* OR s*)")).toEqual(["/a.md", "/long.md"]);
+  });
+
+  // Postgres keeps 256 positions of a word in one tsvector.
+  test.each([254, 255, 256, 257, 300, 2_000])("a phrase is found after %d repeats of its first word", async (repeats) => {
+    const { find } = await corpus({ "/a.log": `${"error ok ".repeat(repeats)}error timeout reached` });
+    expect(await find('"error timeout"')).toEqual(["/a.log"]);
+    expect(await find('"timeout reached"')).toEqual(["/a.log"]);
+    expect(await find('"ok timeout"')).toEqual([]);
+  });
+
   test("a malformed pattern throws FTS5's message", async () => {
     const { find } = await corpus({ "/a.md": "text" });
     const messages: [string, string][] = [

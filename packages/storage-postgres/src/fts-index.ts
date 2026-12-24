@@ -21,18 +21,17 @@ const LETTER_VARIANT = /[µſϐϑϕϖϰϱϵẛι]/;
 /** A lexeme holds at most 2,046 bytes. */
 const MAX_TOKEN_CHARS = 500;
 
-/**
- * Tokens per tsvector. A tsvector keeps 255 positions per word and 1 MB in
- * total. shortcut: a word repeated more often than that in one part loses its
- * later positions, so a phrase that only occurs there is not found.
- */
+/** One tsvector holds a part of a document: Postgres refuses 1 MB, and keeps no more than 256 positions of a word. */
 const PART_TOKENS = 4_000;
 const PART_MAX_CHARS = 250_000;
+const PART_WORD_POSITIONS = 256;
 /** Repeated at the start of the next part: phrases up to this long cannot fall between two parts. */
 const OVERLAP_TOKENS = 32;
 
-/** Stands before the first token of a document, for FTS5's `^word`. No token contains it. */
-export const START = "^";
+/** No token contains it, so no query reaches a lexeme that starts with it, not even `w*`. */
+const RESERVED = "^";
+/** Stands before the first token of a document, for FTS5's `^word`. */
+export const START = RESERVED;
 
 /** Lower case, and no accent on a Latin letter: `É` and `e` are one token. */
 function fold(token: string): string {
@@ -62,7 +61,7 @@ export function lexeme(text: string): string {
  * (almost all) from the ones a query has to put together again.
  */
 export function driveLexeme(driveId: string, documents: "whole" | "split"): string {
-  return lexeme(`${documents}:${driveId}`);
+  return lexeme(`${RESERVED}${documents}:${driveId}`);
 }
 
 export interface DocumentPart {
@@ -75,6 +74,8 @@ export interface DocumentPart {
 export function documentParts(driveId: string, content: string): DocumentPart[] {
   const parts: DocumentPart[] = [];
   let tokens: { word: string; start: number; end: number }[] = [];
+  let counts = new Map<string, number>();
+  const count = (word: string) => counts.set(word, (counts.get(word) ?? 0) + 1);
 
   const flush = () => {
     const positions = new Map<string, number[]>();
@@ -94,12 +95,19 @@ export function documentParts(driveId: string, content: string): DocumentPart[] 
 
   let fresh = 0;
   for (const match of content.matchAll(TOKEN)) {
-    if (fresh > 0 && (tokens.length >= PART_TOKENS || match.index - tokens[0].start > PART_MAX_CHARS)) {
+    const word = fold(match[0]);
+    if (
+      fresh > 0 &&
+      (tokens.length >= PART_TOKENS || match.index - tokens[0].start > PART_MAX_CHARS || counts.get(word) === PART_WORD_POSITIONS)
+    ) {
       flush();
       tokens = tokens.slice(-OVERLAP_TOKENS);
+      counts = new Map();
+      for (const token of tokens) count(token.word);
       fresh = 0;
     }
-    tokens.push({ word: fold(match[0]), start: match.index, end: match.index + match[0].length });
+    count(word);
+    tokens.push({ word, start: match.index, end: match.index + match[0].length });
     fresh++;
   }
   flush();
