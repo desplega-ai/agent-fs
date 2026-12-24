@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Packr, Unpackr } from "msgpackr";
@@ -120,6 +121,34 @@ async function roundTrip(socketPath: string, body: unknown): Promise<unknown> {
       },
     }).catch(reject);
   });
+}
+
+/** Send every body on one connection and return the replies in the same order. node:net buffers what the socket does not take. */
+async function exchange(socketPath: string, bodies: unknown[]): Promise<any[]> {
+  const socket = connect(socketPath);
+  for (const [id, body] of bodies.entries()) {
+    const frame = packr.pack({ id, body });
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(frame.length, 0);
+    // The prefix arrives apart from its body, so the server has to join chunks.
+    socket.write(len);
+    socket.write(frame);
+  }
+  const replies: any[] = [];
+  let pending = bodies.length;
+  let recv = Buffer.alloc(0);
+  for await (const chunk of socket) {
+    recv = Buffer.concat([recv, chunk]);
+    while (recv.length >= 4 && recv.length >= 4 + recv.readUInt32BE(0)) {
+      const end = 4 + recv.readUInt32BE(0);
+      const env = unpackr.unpack(recv.subarray(4, end)) as { id: number; body: any };
+      replies[env.id] = env.body;
+      recv = recv.subarray(end);
+      pending--;
+    }
+    if (pending === 0) break;
+  }
+  return replies;
 }
 
 describe("IPC server — round-trip", () => {
@@ -297,6 +326,18 @@ describe("IPC server — round-trip", () => {
       ["file.changed", "/ipc.md", 4, "delete", null],
       ["file.changed", "/ipc-moved.md", 2, "delete", null],
     ]);
+  });
+
+  // Larger than the kernel's socket buffer, so neither side can send it in one write.
+  test("concurrent 2 MB writes and reads on one connection arrive whole", async () => {
+    const files = [1, 2, 3].map((fill) => ({ path: `/big-${fill}.bin`, bytes: Buffer.alloc(2 << 20, fill) }));
+    const target = { drive: harness.driveSlug, base_version: null, content_hash: "" };
+
+    const written = await exchange(harness.socketPath, files.map((f) => ({ op: "open_write", ...target, ...f })));
+    expect(written.map((r) => r.open_write.version)).toEqual([1, 1, 1]);
+
+    const read = await exchange(harness.socketPath, files.map(({ path }) => ({ op: "open_read", ...target, path })));
+    files.forEach(({ bytes }, i) => expect(Buffer.compare(read[i].open_read.bytes, bytes)).toBe(0));
   });
 
   test("unknown op returns a structured validation error", async () => {
