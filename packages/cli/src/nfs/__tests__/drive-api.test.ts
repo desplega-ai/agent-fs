@@ -166,6 +166,18 @@ describe("agentFsDriveApi", () => {
     expect([...calls].sort()).toEqual(["get", "get", "ls", "ls", "mv", "mv", "put 4", "put 4", "rm", "rm", "stat", "stat"]);
   });
 
+  test("an early read over the rate limit fails at once: no READ waits for it, and other clients need the calls", async () => {
+    let calls = 0;
+    const client = makeFakeClient({
+      getRaw: async () => {
+        calls++;
+        throw Object.assign(new Error("Too many requests"), { code: "RATE_LIMITED", status: 429 });
+      },
+    });
+    await expect(agentFsDriveApi(client, "org-1", "drive-1").read("/a.md", true)).rejects.toMatchObject({ status: NFS3ERR_JUKEBOX });
+    expect(calls).toBe(1);
+  });
+
   test("a rate limit that does not end is 'try later' for the Mac, not an I/O error", () => {
     expect(toFsError(Object.assign(new Error("Too many requests"), { code: "RATE_LIMITED", status: 429 })).status).toBe(NFS3ERR_JUKEBOX);
     expect(toFsError(new ApiHeadersError("Agent FS API request failed (HTTP 429)", 429)).status).toBe(NFS3ERR_JUKEBOX);

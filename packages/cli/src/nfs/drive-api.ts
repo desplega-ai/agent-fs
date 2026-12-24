@@ -56,9 +56,9 @@ export function toFsError(err: unknown): FsError {
   return new FsError(NFS3ERR_IO, msg);
 }
 
-async function wrap<T>(fn: () => Promise<T>): Promise<T> {
+async function wrap<T>(fn: () => Promise<T>, wait = true): Promise<T> {
   try {
-    return await withinRateLimit(fn);
+    return await (wait ? withinRateLimit(fn) : fn());
   } catch (err) {
     throw toFsError(err);
   }
@@ -83,7 +83,7 @@ export function agentFsDriveApi(client: ApiClient, orgId: string, driveId: strin
         throw fsErr;
       }
     },
-    read: (path) =>
+    read: (path, early) =>
       wrap(async () => {
         const res = await client.getRaw(orgId, driveId, path);
         return {
@@ -91,7 +91,7 @@ export function agentFsDriveApi(client: ApiClient, orgId: string, driveId: strin
           version: res.version ?? 0,
           contentHash: res.contentHash,
         };
-      }),
+      }, !early),
     write: (path, bytes, baseVersion) =>
       wrap(async () => {
         const res = await client.putRaw(orgId, driveId, path, bytes, {

@@ -1,7 +1,7 @@
 // NFSv3 server tests: RPC calls built by hand against an in-memory drive.
 // The Linux end-to-end run (libnfs client against a real daemon) is in the PR.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { NfsRpcClient, PROG_NFS, buildRpcCall } from "../rpc-test-client.js";
@@ -2306,5 +2306,167 @@ describe("what the Mac itself removed leaves no base", () => {
     drive.agentDelete("/b.md");
     expect((await client.stableWrite(b, "x", 0)).status).toBe(70);
     expect(drive.files.has("/b.md")).toBe(false);
+  });
+});
+
+describe("read-ahead for a walk", () => {
+  const files = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/dir/f${String(i).padStart(2, "0")}.md`, `v1 of ${i}`]));
+  const reads = (drive: MemDrive) => drive.calls.filter((c) => c.startsWith("read ")).map((c) => c.slice("read /dir/".length));
+
+  async function walkTo(client: NfsRpcClient, n: number) {
+    const dir = (await client.lookup(await client.mnt(), "dir")).fh!;
+    const fh = async (i: number) => (await client.lookup(dir, `f${String(i).padStart(2, "0")}.md`)).fh!;
+    for (let i = 0; i < n; i++) expect(await client.readAll(await fh(i))).toBe(`v1 of ${i}`);
+    return { dir, fh };
+  }
+
+  test("after three files in order the next eight load early, and each file downloads once", async () => {
+    const { drive, client } = setup(files(20), 60_000, { listTtlMs: 60_000 });
+    const { fh } = await walkTo(client, 2);
+    expect(reads(drive)).toEqual(["f00.md", "f01.md"]);
+    await client.readAll(await fh(2));
+    expect(reads(drive).length).toBe(11);
+    for (let i = 3; i < 20; i++) expect(await client.readAll(await fh(i))).toBe(`v1 of ${i}`);
+    expect([...reads(drive)].sort()).toEqual(Object.keys(files(20)).map((p) => p.slice("/dir/".length)));
+  });
+
+  test("files read out of order load nothing early", async () => {
+    const { drive, client } = setup(files(40), 60_000, { listTtlMs: 60_000 });
+    const { fh } = await walkTo(client, 0);
+    for (const i of [30, 5, 20, 7, 39]) await client.readAll(await fh(i));
+    expect(reads(drive).length).toBe(5);
+  });
+
+  test("an early load is not a read by the Mac: it sets no base, and an agent edit after it still shows", async () => {
+    const { drive, vfs, client } = setup(files(6));
+    const { fh } = await walkTo(client, 3);
+    expect(reads(drive)).toContain("f04.md");
+    expect((vfs as any).base.has("/dir/f04.md")).toBe(false);
+    drive.agentWrite("/dir/f04.md", "agent v2");
+    expect(await client.readAll(await fh(4))).toBe("agent v2");
+    expect((vfs as any).base.get("/dir/f04.md")).toBe(2);
+  });
+
+  test("an edit by an agent that the listing does not show yet: a save on the early bytes ends as a conflict copy", async () => {
+    const { drive, client } = setup(files(6), 60_000, { listTtlMs: 60_000, now: () => new Date(2026, 11, 10, 14, 30, 22) });
+    const { fh } = await walkTo(client, 3);
+    drive.agentWrite("/dir/f04.md", "agent v2");
+    const f = await fh(4);
+    expect(await client.readAll(f)).toBe("v1 of 4");
+    expect(await client.setattrSize(f, 0)).toBe(0);
+    await client.write(f, 0, "mac");
+    expect(await client.commit(f)).toBe(0);
+    expect(drive.text("/dir/f04.md")).toBe("agent v2");
+    expect(drive.text("/dir/f04 (conflict 2026-12-10 143022).md")).toBe("mac");
+  });
+
+  test("a file that changed in the last minute does not load early: its time and size can stay the same after another edit", async () => {
+    const { drive, client } = setup(files(6), 60_000, { listTtlMs: 60_000 });
+    drive.mtimes.set("/dir/f04.md", Date.now());
+    await walkTo(client, 3);
+    expect(reads(drive)).toContain("f05.md");
+    expect(reads(drive)).not.toContain("f04.md");
+  });
+
+  test("a failed early load fails no READ and stops the next ones", async () => {
+    const { drive, client } = setup(files(30), 60_000, { listTtlMs: 60_000 });
+    const realRead = drive.read.bind(drive);
+    let refused = 0;
+    drive.read = async (p) => {
+      if (p === "/dir/f05.md" && refused++ === 0) throw new Error("Too many requests");
+      return realRead(p);
+    };
+    const { fh } = await walkTo(client, 12);
+    expect(refused).toBe(2);
+    expect(reads(drive).length).toBe(12);
+    expect(await client.readAll(await fh(12))).toBe("v1 of 12");
+  });
+
+  test("early bytes of a name go away with a remove of that name", async () => {
+    const { drive, vfs, client } = setup(files(6), 60_000, { listTtlMs: 60_000 });
+    const { dir } = await walkTo(client, 3);
+    expect([...(vfs as any).ahead.keys()].some((k: string) => k.startsWith("/dir/f04.md\0"))).toBe(true);
+    expect(await client.remove(dir, "f04.md")).toBe(0);
+    expect([...(vfs as any).ahead.keys()].some((k: string) => k.startsWith("/dir/f04.md\0"))).toBe(false);
+    expect(drive.files.has("/dir/f04.md")).toBe(false);
+  });
+
+  test("a walk over sibling folders lists the next ones early, and each folder once", async () => {
+    const { drive, client } = setup(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`/d${String(i).padStart(2, "0")}/a.md`, "x"])), 60_000, { listTtlMs: 60_000 });
+    const lists: string[] = [];
+    const realList = drive.list.bind(drive);
+    drive.list = (dir) => (lists.push(dir), realList(dir));
+    const root = await client.mnt();
+    const folder = async (i: number) => (await client.lookup(root, `d${String(i).padStart(2, "0")}`)).fh!;
+    for (let i = 0; i < 3; i++) expect(await client.readdirNames(await folder(i))).toEqual(["a.md"]);
+    expect(lists).toContain("/d10");
+    for (let i = 3; i < 15; i++) expect(await client.readdirNames(await folder(i))).toEqual(["a.md"]);
+    expect(lists.length).toBe(16);
+    expect(new Set(lists).size).toBe(16);
+  });
+
+  test("a slow walk over folders does not load listings that get old before it comes there", async () => {
+    const { drive, client } = setup(Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`/d${String(i).padStart(2, "0")}/a.md`, "x"])), 60_000, { listTtlMs: 2_000 });
+    let lists = 0;
+    const realList = drive.list.bind(drive);
+    drive.list = (dir) => ((lists += dir === "/" ? 0 : 1), realList(dir));
+    const root = await client.mnt();
+    const start = Date.now();
+    try {
+      for (let i = 0; i < 15; i++) {
+        setSystemTime(start + i * 3_000);
+        expect(await client.readdirNames((await client.lookup(root, `d${String(i).padStart(2, "0")}`)).fh!)).toEqual(["a.md"]);
+      }
+    } finally {
+      setSystemTime();
+    }
+    expect(lists).toBe(15);
+  });
+
+  test("a walk that takes only the first file of each folder soon loads nothing early", async () => {
+    const names = Array.from({ length: 30 }, (_, i) => `d${String(i).padStart(2, "0")}`);
+    const { drive, client } = setup(Object.fromEntries(names.flatMap((d) => Array.from({ length: 10 }, (_, i) => [`/${d}/f${i}.md`, "x"]))), 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    for (const d of names) expect(await client.readAll((await client.lookup((await client.lookup(root, d)).fh!, "f0.md")).fh!)).toBe("x");
+    expect(reads(drive).length).toBeLessThan(2.5 * names.length);
+  });
+
+  test("larger files load fewer at a time: 256 KB ahead in all, not per file", async () => {
+    const { drive, client } = setup(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`/dir/f${String(i).padStart(2, "0")}.md`, "x".repeat(100_000)])), 60_000, { listTtlMs: 60_000 });
+    const dir = (await client.lookup(await client.mnt(), "dir")).fh!;
+    for (const n of ["f00.md", "f01.md", "f02.md"]) await client.readAt((await client.lookup(dir, n)).fh!, 0, 10);
+    expect(reads(drive)).toEqual(["f00.md", "f01.md", "f02.md", "f03.md", "f04.md"]);
+  });
+
+  test("a big walk leaves half of the rate limit to others: 1500 steps ahead in a minute, then one file at a time", async () => {
+    const names = Array.from({ length: 1700 }, (_, i) => `f${String(i).padStart(4, "0")}.md`);
+    const { drive, client } = setup(Object.fromEntries(names.map((n) => [`/dir/${n}`, "x"])), 60_000, { listTtlMs: 600_000 });
+    let early = 0;
+    const realRead = drive.read.bind(drive);
+    drive.read = (p, isEarly?: boolean) => ((early += isEarly ? 1 : 0), realRead(p));
+    const dir = (await client.lookup(await client.mnt(), "dir")).fh!;
+    const walk = async (from: number, to: number) => {
+      for (const n of names.slice(from, to)) await client.readAt((await client.lookup(dir, n)).fh!, 0, 10);
+    };
+    const start = Date.now();
+    try {
+      setSystemTime(start);
+      await walk(0, 1600);
+      expect(early).toBe(1507); // the first step loads eight, each later one the next
+      setSystemTime(start + 60_000);
+      await walk(1600, 1700);
+      expect(early).toBeGreaterThan(1507);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a file for which the drive gives no time does not load early: nothing shows that it changed", async () => {
+    const { drive, client } = setup(files(6), 60_000, { listTtlMs: 0 });
+    drive.mtimes.set("/dir/f04.md", 0);
+    const { fh } = await walkTo(client, 3);
+    drive.agentWrite("/dir/f04.md", "v2 of 4");
+    drive.mtimes.set("/dir/f04.md", 0);
+    expect(await client.readAll(await fh(4))).toBe("v2 of 4");
   });
 });

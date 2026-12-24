@@ -54,7 +54,8 @@ export interface DriveEntry {
 export interface DriveApi {
   /** Immediate children; [] when the folder does not exist. */
   list(path: string): Promise<DriveEntry[]>;
-  read(path: string): Promise<DriveReadResult>;
+  /** With `early`, no READ waits for the bytes yet: over the rate limit, fail at once. */
+  read(path: string, early?: boolean): Promise<DriveReadResult>;
   write(path: string, bytes: Uint8Array, baseVersion: number): Promise<number>;
   remove(path: string): Promise<void>;
   /** Returns the new version of `to`. With `expectedVersion`, a conflict when the head of `from` differs. */
@@ -96,6 +97,8 @@ interface Listing {
   entries: Map<string, DriveEntry>;
   /** Entries on the drive that NFS cannot name. Not listed, but the folder is not empty. */
   hidden: number;
+  /** Names in readdir order per type, made when a walk needs them (see upcoming). */
+  order?: Record<DriveEntry["type"], string[]>;
 }
 
 interface Cached {
@@ -106,6 +109,18 @@ interface Cached {
   version: number;
 }
 
+// Read-ahead for a walk (grep -r, cp -R, find): the client asks for one file or folder at a time, so
+// each one costs a round trip to the server. After AHEAD_RUN in order, the next AHEAD_COUNT load early.
+const AHEAD_RUN = 3;
+const AHEAD_COUNT = 8;
+// For all files of one step: on a slow link they share the line with the READ that the client waits for.
+const AHEAD_MAX_BYTES = 256 * 1024;
+const AHEAD_PAUSE_MS = 60_000;
+// Half of the default rate limit of the API. READs need calls too, and so do other clients with the same key.
+const AHEAD_PER_MINUTE = 1_500;
+// The drive keeps the time of a file in seconds: a file that just changed can change again under the
+// same time and size, and early bytes would then pass for the new ones. Such a file is not read early.
+const AHEAD_MIN_AGE_MS = 60_000;
 const ROOT_ID = 1;
 const MAX_NAME_BYTES = 255;
 const utf8 = new TextEncoder();
@@ -138,6 +153,11 @@ function parentOf(path: string): string {
 
 function baseName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** One version of a file, as its listing shows it. */
+function fetchKey(path: string, e: { size: number; mtimeMs: number }): string {
+  return `${path}\0${e.size}\0${e.mtimeMs}`;
 }
 
 const MAX_CONFLICT_ATTEMPTS = 100;
@@ -197,6 +217,12 @@ export class Vfs {
   private content = new Map<string, Cached>();
   private fetches = new Map<string, Promise<Uint8Array>>();
   private contentBytes = 0;
+  // Downloads that no READ asked for yet, by the key of `fetches`. They set no base: the Mac did not see them.
+  private ahead = new Map<string, Promise<DriveReadResult | null>>();
+  private aheadPausedUntil = 0;
+  private aheadMinute = { from: 0, steps: 0 };
+  private walkAt = new Map<string, { i: number; ms: number }>();
+  private walkRun = { file: 0, directory: 0 };
   private dirty = new Map<string, Dirty>();
   // The drive version that the Mac last saw, per path: each upload sends it as If-Match.
   // 0 means "must not exist". A path with no entry uploads create-only as well.
@@ -312,6 +338,64 @@ export class Vfs {
     this.dirTimes.set(dir, Date.now());
   }
 
+  /**
+   * The next entries of a walk, or none while the last ones were not taken in order. In order means
+   * the first of its type in a folder, or a few places after the last one taken there.
+   */
+  private upcoming(path: string, type: DriveEntry["type"]): DriveEntry[] {
+    const dir = parentOf(path);
+    const listing = this.listings.get(dir);
+    if (path === "/" || !listing) return [];
+    if (!listing.order) {
+      listing.order = { file: [], directory: [] };
+      for (const name of [...listing.entries.keys()].sort()) listing.order[listing.entries.get(name)!.type].push(name);
+    }
+    const names = listing.order[type];
+    const at = `${type} ${dir}`;
+    const last = this.walkAt.get(at);
+    // The next one is near the last one: look there first, a search through a big folder costs more.
+    let i = last ? names.indexOf(baseName(path), last.i) : -1;
+    if (i < 0) i = names.indexOf(baseName(path));
+    if (i < 0 || i === last?.i) return [];
+    const now = Date.now();
+    this.walkAt.delete(at);
+    this.walkAt.set(at, { i, ms: now });
+    if (this.walkAt.size > 64) this.walkAt.delete(this.walkAt.keys().next().value!);
+    const inOrder = i === 0 || (!!last && i > last.i && i - last.i <= AHEAD_COUNT);
+    this.walkRun[type] = inOrder ? this.walkRun[type] + 1 : 0;
+    if (this.walkRun[type] < AHEAD_RUN || now < this.aheadPausedUntil) return [];
+    if (now - this.aheadMinute.from >= 60_000) this.aheadMinute = { from: now, steps: 0 };
+    if (++this.aheadMinute.steps > AHEAD_PER_MINUTE) return [];
+    // A listing is good for listTtlMs: load only as many folders as the walk takes in that time.
+    const count = type === "directory" && last ? Math.min(AHEAD_COUNT, this.listTtlMs / (now - last.ms)) : AHEAD_COUNT;
+    return names.slice(i + 1, i + 1 + count).flatMap((name) => listing.entries.get(name) ?? []);
+  }
+
+  /** Early loads are a guess: one that fails (offline, rate limit) stops them for a while and reports nothing. */
+  private pauseAhead = (): null => {
+    this.aheadPausedUntil = Date.now() + AHEAD_PAUSE_MS;
+    return null;
+  };
+
+  private readAhead(path: string): void {
+    let bytes = 0;
+    for (const e of this.upcoming(path, "file")) {
+      const next = this.child(parentOf(path), e.name);
+      const key = fetchKey(next, e);
+      const hit = this.content.get(next);
+      if (e.size === 0 || e.size > AHEAD_MAX_BYTES || !e.mtimeMs || Date.now() - e.mtimeMs < AHEAD_MIN_AGE_MS) continue;
+      if ((bytes += e.size) > AHEAD_MAX_BYTES) break;
+      if (hit?.size === e.size && hit.mtimeMs === e.mtimeMs) continue;
+      if (this.dirty.has(next) || this.setAside.has(next) || this.fetches.has(key) || this.ahead.has(key)) continue;
+      this.ahead.set(key, this.readIntact(next, true).catch(this.pauseAhead));
+    }
+    // Nobody takes them: this walk does not read each file.
+    if (this.ahead.size > 4 * AHEAD_COUNT) {
+      this.ahead.clear();
+      this.pauseAhead();
+    }
+  }
+
   /** The time of a folder: the drive stores none, so the mount time, or the last change seen here. */
   private dirTime(path: string, stored = 0): number {
     return Math.max(stored || this.startedMs, this.dirTimes.get(path) ?? 0);
@@ -368,6 +452,7 @@ export class Vfs {
 
   async readdir(dir: string): Promise<Array<{ name: string; attr: Attr }>> {
     await this.requireDir(dir);
+    for (const e of this.upcoming(dir, "directory")) this.listing(this.child(parentOf(dir), e.name)).catch(this.pauseAhead);
     const names = new Set((await this.listing(dir)).entries.keys());
     const prefix = dir === "/" ? "/" : `${dir}/`;
     for (const p of [...this.dirty.keys(), ...this.virtualDirs]) {
@@ -392,10 +477,12 @@ export class Vfs {
       return hit.bytes;
     }
     // The macOS client reads ahead with up to 16 READs at once; they share one download.
-    const key = `${path}\0${attr.size}\0${attr.mtimeMs}`;
+    const key = fetchKey(path, attr);
     let load = this.fetches.get(key);
     if (!load) {
-      load = this.readIntact(path)
+      const early = this.ahead.get(key);
+      this.ahead.delete(key);
+      load = (early ? early.then((res) => res ?? this.readIntact(path)) : this.readIntact(path))
         .then((res) => {
           // A download sets the base and the cache only if nothing happened to the path meanwhile:
           // a remove, a rename or a conflict unregisters it (forget), a buffer is from an older view,
@@ -420,9 +507,9 @@ export class Vfs {
    * under the new version. The hash is of that version, so it shows the mismatch. Such a reply is
    * read again: the Mac must not see bytes of one version while the mount records another.
    */
-  private async readIntact(path: string): Promise<DriveReadResult> {
+  private async readIntact(path: string, early = false): Promise<DriveReadResult> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await this.api.read(path);
+      const res = await this.api.read(path, early);
       if (res.contentHash === null || res.contentHash === sha256(res.bytes)) return res;
     }
     throw new FsError(NFS3ERR_IO, `${path} changed during each read`);
@@ -452,8 +539,10 @@ export class Vfs {
   /** The file at this path changed or went away: drop its cached bytes, and unregister its downloads in flight. */
   private forget(path: string): void {
     this.uncache(path);
-    for (const key of [...this.fetches.keys()]) {
-      if (key.startsWith(`${path}\0`)) this.fetches.delete(key);
+    for (const downloads of [this.fetches, this.ahead]) {
+      for (const key of [...downloads.keys()]) {
+        if (key.startsWith(`${path}\0`)) downloads.delete(key);
+      }
     }
   }
 
@@ -461,7 +550,9 @@ export class Vfs {
     const attr = await this.attr(path);
     if (attr.type === "directory") throw new FsError(NFS3ERR_ISDIR);
     const d = this.dirty.get(path);
-    const bytes = d ? d.buf.subarray(0, d.len) : await this.fetch(path, attr);
+    const load = d ? d.buf.subarray(0, d.len) : this.fetch(path, attr);
+    if (!d && offset === 0) this.readAhead(path);
+    const bytes = await load;
     const end = Math.min(bytes.length, offset + count);
     const data = offset >= bytes.length ? new Uint8Array(0) : bytes.slice(offset, end);
     return { data, eof: end >= bytes.length, attr };
