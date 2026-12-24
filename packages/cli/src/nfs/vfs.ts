@@ -1185,8 +1185,21 @@ export class Vfs {
     }
   }
 
+  /** The last upload before the mount stops: repeats what fails, so the caller must limit the time. */
   async flushAll(): Promise<void> {
-    await Promise.all([...this.dirty.keys()].map((p) => this.flush(p)));
+    await Promise.all(
+      [...this.dirty.values()].map(async (d) => {
+        for (;;) {
+          try {
+            return await this.flush(d.path);
+          } catch (err) {
+            // No permission: it will not work later either.
+            if (err instanceof FsError && err.status === NFS3ERR_ACCES) return;
+            await Bun.sleep(Math.min(this.retryMs, 2_000));
+          }
+        }
+      })
+    );
   }
 
   /** Paths with bytes not yet on the drive (for shutdown warnings). */
