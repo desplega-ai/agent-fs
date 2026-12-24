@@ -124,9 +124,9 @@ export function toPublic(
 }
 
 /**
- * Disable a subscription and fail its pending deliveries (`last_error =
- * 'subscription disabled'`), so no row stays pending forever. Runs in its own
- * transaction, or a savepoint when `db` is already a transaction.
+ * Disable a subscription. An already disabled one keeps its reason. No pending
+ * delivery is sent from here on; once this has committed, the caller marks them
+ * failed with `failPendingDeliveries`.
  */
 export function disableSubscription(
   db: DB,
@@ -134,19 +134,74 @@ export function disableSubscription(
   reason: WebhookDisabledReason,
   now: Date = new Date()
 ): void {
-  db.transaction((tx) => {
-    tx.update(schema.webhookSubscriptions)
-      .set({ enabled: false, disabledReason: reason, disabledAt: now, updatedAt: now })
-      .where(eq(schema.webhookSubscriptions.id, id))
-      .run();
-    tx.update(schema.webhookDeliveries)
-      .set({ status: "failed", lastError: "subscription disabled", leaseUntil: null })
-      .where(
-        and(
-          eq(schema.webhookDeliveries.subscriptionId, id),
-          eq(schema.webhookDeliveries.status, "pending")
-        )
-      )
-      .run();
-  });
+  const s = schema.webhookSubscriptions;
+  db.update(s)
+    .set({ enabled: false, disabledReason: reason, disabledAt: now, updatedAt: now })
+    .where(and(eq(s.id, id), eq(s.enabled, true)))
+    .run();
+}
+
+/**
+ * Deliveries read, failed or deleted per statement. SQLite runs on the thread
+ * that serves every request, so a hook's backlog goes in batches with a turn of
+ * the event loop between them.
+ */
+export const DELIVERY_BATCH = 500;
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Ask this in the same turn, before the statements below. As a condition inside
+ * them, SQLite tests it per row, and an enabled hook costs a walk of its whole history.
+ */
+export const isDisabled = (db: DB, id: string): boolean =>
+  db.$client.query("SELECT 1 FROM webhook_subscriptions WHERE id = ? AND enabled = 0").get(id) !== null;
+
+// A batch is a range of created_at, so rows created in the same millisecond stay
+// together. Named index: the planner could walk another hook's rows instead.
+export const FAIL_BATCH_END_SQL = `SELECT created_at AS at
+   FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
+  WHERE subscription_id = $sub AND created_at > $after
+  ORDER BY created_at LIMIT 1 OFFSET ${DELIVERY_BATCH - 1}`;
+
+const FAIL_ROW = "SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL";
+
+export const FAIL_BATCH_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_sub ${FAIL_ROW}
+  WHERE subscription_id = $sub AND created_at > $after AND created_at <= $end AND status = 'pending'`;
+
+// This index holds pending rows only, so the hook's old deliveries cost nothing.
+export const FAIL_LEFTOVERS_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_due ${FAIL_ROW}
+  WHERE subscription_id = $sub AND status = 'pending'`;
+
+export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
+    SELECT rowid FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
+     WHERE subscription_id = $sub LIMIT ${DELIVERY_BATCH})`;
+
+/**
+ * Fail the pending deliveries of a disabled subscription (`last_error =
+ * 'subscription disabled'`), so no row stays pending forever. Stops when the
+ * subscription is enabled or deleted meanwhile. Safe to run again: that finishes
+ * a run that was cut short.
+ */
+export async function failPendingDeliveries(db: DB, id: string, signal?: AbortSignal): Promise<void> {
+  const raw = db.$client;
+  for (let after = -1; isDisabled(db, id); ) {
+    const last = raw.query(FAIL_BATCH_END_SQL).get({ $sub: id, $after: after }) as { at: number } | null;
+    raw.query(FAIL_BATCH_SQL).run({ $sub: id, $after: after, $end: last?.at ?? Number.MAX_SAFE_INTEGER });
+    if (!last) return;
+    after = last.at;
+    await nextTurn();
+    if (signal?.aborted) return;
+  }
+}
+
+/**
+ * Delete a subscription and its deliveries. It is disabled first, so a delete
+ * that is cut short leaves a disabled hook that sends nothing, and the next
+ * delete finishes it.
+ */
+export async function deleteSubscription(db: DB, id: string): Promise<void> {
+  disableSubscription(db, id, "manual");
+  while (db.$client.query(DELETE_BATCH_SQL).run({ $sub: id }).changes === DELIVERY_BATCH) await nextTurn();
+  db.delete(schema.webhookSubscriptions).where(eq(schema.webhookSubscriptions.id, id)).run();
 }

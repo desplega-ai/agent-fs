@@ -58,6 +58,6 @@ describe("tree depth and metadata", () => {
     expect(result.tree.find(({ name }) => name === "deleted.txt")).toEqual({ name: "deleted.txt", type: "file", size: 7, modifiedAt: new Date(0) });
     const metadata = queries.filter(({ sql }) => sql.includes('"path" in'));
     expect(metadata).toHaveLength(1);
-    expect(metadata[0].params).toEqual([ctx.driveId, "/a", "/a/direct.txt", "/deleted.txt", "/untracked.txt", 0]);
+    expect(metadata[0].params).toEqual([ctx.driveId, JSON.stringify(["/a", "/a/direct.txt", "/deleted.txt", "/untracked.txt"]), 0]);
   });
 });
