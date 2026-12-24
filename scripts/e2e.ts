@@ -1533,6 +1533,8 @@ async function runStandardTests(daemonUrl: string) {
     assert(typeof result.size, "number");
     assert(result.currentVersion >= 3, true, `Expected version >= 3, got ${result.currentVersion}`);
     assert(typeof result.etag, "string", "stat should expose the storage etag");
+    // The mount skips the upload of unchanged bytes on this hash.
+    assert(result.contentHash, new Bun.CryptoHasher("sha256").update("Hello, agent-fs! Edited!").digest("hex"));
   });
 
   // -- tail --

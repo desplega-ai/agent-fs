@@ -1,7 +1,8 @@
 // `get_attr` of a folder: the mount asks for each part of a path, about once a second.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { createTestDb, MockS3Client } from "../../../../core/src/test-utils.js";
-import { createUser, getS3Key, listDrives, listUserOrgs } from "../../../../core/src/index.js";
+import { createUser, getS3Key, listDrives, listUserOrgs, schema } from "../../../../core/src/index.js";
 import { dispatchIpc, type IpcContext } from "../handlers.js";
 
 let ctx: IpcContext & { s3: any };
@@ -50,4 +51,13 @@ test("a folder goes away with its last file", async () => {
 test("a folder that only storage knows is still a Dir", async () => {
   await ctx.s3.putObject(getS3Key(orgId, drive, "/copied-in/x.md"), Buffer.from("x"));
   expect(await kind("/copied-in")).toBe("Dir");
+});
+
+// The mount does not upload a file that is overwritten with bytes of this hash.
+test("a file has the hash of its bytes, and none while an unfinished write may have replaced them", async () => {
+  const attr = async () => ((await dispatchIpc(ctx, { op: "get_attr", drive, path: "/docs/b.md" })) as any).attr;
+  expect(await attr()).toMatchObject({ version: 1, content_hash: createHash("sha256").update("x").digest("hex") });
+  ctx.db.insert(schema.storageIntents)
+    .values({ orgId, driveId: drive, path: "/docs/b.md", op: "write", author: "a", createdAt: new Date() }).run();
+  expect(await attr()).toMatchObject({ version: 1, content_hash: null });
 });

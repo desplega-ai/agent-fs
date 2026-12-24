@@ -192,6 +192,8 @@ export interface StatResult {
    * Absent when the storage backend does not report one.
    */
   etag?: string;
+  /** SHA-256 (hex) of the current bytes. Absent when it is not known for them. */
+  contentHash?: string;
 }
 
 export interface RevealListing {
