@@ -4,15 +4,13 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as sqliteVec from "sqlite-vec";
-import * as schema from "./db/schema.js";
 import { CREATE_TABLES_SQL, VIRTUAL_TABLE_SQL } from "./db/raw.js";
 import { createUser, resolveUserByEmail } from "./identity/users.js";
 import { listUserOrgs } from "./identity/orgs.js";
 import { listDrives } from "./identity/drives.js";
 import { acceptInvite, getInviteByToken } from "./identity/invites.js";
-import type { DB } from "./db/index.js";
+import { openDrizzle, type DB } from "./db/index.js";
 import type { OpContext } from "./ops/types.js";
 import type {
   StorageAdapter,
@@ -48,7 +46,7 @@ export function createTestDb(): DB {
   sqlite.exec("PRAGMA foreign_keys=ON;");
   sqlite.exec(CREATE_TABLES_SQL);
   sqlite.exec(VIRTUAL_TABLE_SQL);
-  return drizzle(sqlite, { schema });
+  return openDrizzle(sqlite);
 }
 
 /** A SigV4 X-Amz-Date value, so callers can read a mock URL's deadline as they would a real one. */

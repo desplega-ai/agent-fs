@@ -26,6 +26,8 @@ import {
   reconcileStorageIntents,
   drainStorageIntents,
   bootStep,
+  initOtel,
+  shutdownOtel,
 } from "@/core";
 import type { Database } from "bun:sqlite";
 import type { EmbeddingProvider } from "@/core";
@@ -39,6 +41,9 @@ const config = getConfig();
 
 // Requests get a 502 from the proxy until the port opens, so each step before it logs its duration.
 console.log(`boot: code loaded after ${Math.round(performance.now())} ms`);
+
+// OpenTelemetry, only with OTEL_EXPORTER_OTLP_ENDPOINT set (docs/observability.md).
+await bootStep("tracing setup", () => initOtel("api"));
 
 // Initialize database
 const db = bootStep("open database", () => createDatabase());
@@ -276,7 +281,7 @@ async function shutdown() {
   ]);
   // A send cut short keeps its row pending, so the next start resends it.
   await Promise.race([stopWebhookWorker().catch(() => {}), Bun.sleep(2000)]);
-  await stopTelemetry().catch(() => {});
+  await Promise.all([stopTelemetry().catch(() => {}), shutdownOtel()]);
   process.exit(0);
 }
 

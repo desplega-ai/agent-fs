@@ -10,6 +10,7 @@ import {
 } from "@/stores/credentials"
 import { treeExpansionStore } from "@/stores/tree-expansion"
 import { credentialsRedirect } from "@/lib/key-handoff"
+import { listOrgs } from "@/lib/list-orgs"
 import { drivePathFor, isAdminView, namesFor, withManaged, type DriveLists, type DriveView } from "@/lib/drive-route"
 
 interface AuthContextValue {
@@ -74,14 +75,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retry: false,
   })
 
-  // An org-scoped key gets 403 on the org list; it can read its one org.
   const scopedOrgId = user?.scopedOrgId ?? null
-  const { data: orgsData, isError: orgsError } = useQuery({
-    queryKey: ["orgs", credential?.id, scopedOrgId],
-    queryFn: async () => (scopedOrgId ? { orgs: [await client!.getOrg(scopedOrgId)] } : client!.getOrgs()),
-    enabled: !!client && !!user,
+  // Asked alongside `me`, so a page opened by name resolves its drive one round
+  // trip sooner, and used once `me` has answered: the key's scope and the user's
+  // default org decide what a list means.
+  const { data: orgsList, isError: orgsError } = useQuery({
+    queryKey: ["orgs", credential?.id],
+    queryFn: () => listOrgs(client!, () => queryClient.ensureQueryData({ queryKey: ["me", credential?.id], queryFn: () => client!.getMe() })),
+    enabled: !!client,
   })
 
+  const orgsData = user && orgsList
   const orgs = orgsData?.orgs ?? []
   const orgId = scopedOrgId ?? activeOrgId ?? user?.defaultOrgId ?? null
   const orgName = orgs.find((o) => o.id === orgId)?.name ?? null
@@ -173,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         orgs,
         orgsLoaded: orgsData !== undefined,
-        orgsFailed: orgsError && orgsData === undefined,
+        orgsFailed: !!user && orgsError && orgsData === undefined,
         orgId,
         orgName,
         setOrgId,

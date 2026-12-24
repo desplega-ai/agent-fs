@@ -131,15 +131,16 @@ export function evictToBudget(
   }
 }
 
-/** Downloads a file's current text through a newly minted signed URL. */
+/** Downloads a file's current text through `link`, or a newly minted signed URL. */
 export async function downloadFileText(
   client: AgentFsClient,
   orgId: string,
   driveId: string,
   path: string,
   signal?: AbortSignal,
+  link?: Awaited<ReturnType<AgentFsClient["getSignedUrl"]>>,
 ): Promise<DownloadedText> {
-  const result = await client.getSignedUrl(orgId, driveId, path)
+  const result = link ?? (await client.getSignedUrl(orgId, driveId, path))
   // `no-store`: read the object as it is now, not a browser-cached copy of an earlier one.
   // An `app` link (backend without presigned URLs) is the viewer page, not the bytes.
   const res =
@@ -156,7 +157,8 @@ export async function downloadFileText(
 /**
  * Query options for a file's text. Each run first fetches a fresh `stat` (one
  * small request, shared with the viewer's own stat query), then either hands
- * back the cached body or downloads it through a newly minted signed URL.
+ * back the cached body or downloads it through a newly minted signed URL. A
+ * first open mints that URL at the same time as the stat.
  */
 export function fileContentQueryOptions(
   queryClient: QueryClient,
@@ -173,13 +175,20 @@ export function fileContentQueryOptions(
     staleTime: 0,
     gcTime: CONTENT_GC_MS,
     queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<CachedFileContent> => {
-      const stat = await queryClient.fetchQuery({
-        queryKey: fileStatQueryKey(orgId, driveId, path),
-        queryFn: () => fetchFileStat(client, orgId, driveId, path),
-        staleTime: 0,
-      })
-      const entry = await loadFileContent(queryClient.getQueryData<CachedFileContent>(queryKey), stat, () =>
-        downloadFileText(client, orgId, driveId, path, signal),
+      const cached = queryClient.getQueryData<CachedFileContent>(queryKey)
+      // With no body to reuse, mint the link alongside the stat. The bytes are
+      // still read after the stat: a stat newer than the shown text would let a
+      // save overwrite the version in between.
+      const [stat, link] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: fileStatQueryKey(orgId, driveId, path),
+          queryFn: () => fetchFileStat(client, orgId, driveId, path),
+          staleTime: 0,
+        }),
+        cached ? undefined : client.getSignedUrl(orgId, driveId, path),
+      ])
+      const entry = await loadFileContent(cached, stat, () =>
+        downloadFileText(client, orgId, driveId, path, signal, link),
       )
       evictToBudget(queryClient, queryKey, entry.content.length)
       return entry

@@ -11,6 +11,7 @@ const STORED_KEY = "af_" + "0".repeat(64);
 const HOST_KEY = "af_" + "1".repeat(64);
 
 let seen: string[] = [];
+let traceparents: (string | null)[] = [];
 let server: ReturnType<typeof Bun.serve>;
 let port: number;
 let root: string;
@@ -21,6 +22,7 @@ beforeAll(() => {
     port: 0,
     fetch(req) {
       seen.push(req.headers.get("authorization") ?? "");
+      traceparents.push(req.headers.get("traceparent"));
       return new Response("nope", { status: 500 });
     },
   });
@@ -35,6 +37,7 @@ afterAll(() => {
 
 async function runProxy(opts: { dotenv?: string; env?: Record<string, string>; apiUrl?: string }) {
   seen = [];
+  traceparents = [];
   const dir = mkdtempSync(join(root, "case-"));
   const home = join(dir, "home");
   mkdirSync(home);
@@ -63,6 +66,12 @@ describe("stdio MCP proxy target", () => {
       env: { AGENT_FS_API_URL: `http://127.0.0.1:${port}`, AGENT_FS_API_KEY: HOST_KEY },
     });
     expect(headers).toContain(`Bearer ${HOST_KEY}`);
+  }, 20_000);
+
+  test("TRACEPARENT from the host goes to /mcp", async () => {
+    const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    await runProxy({ apiUrl: `http://127.0.0.1:${port}`, env: { TRACEPARENT: parent } });
+    expect(traceparents[0]).toBe(parent);
   }, 20_000);
 
   test("stored apiUrl receives the stored key", async () => {

@@ -215,6 +215,15 @@ export type {
   AcceptInviteResult,
 } from "./identity/index.js";
 export { VERSION } from "./version.js";
+export {
+  fetchWithTrace,
+  initOtel,
+  isOtelEnabled,
+  setActiveSpanAttributes,
+  shutdownOtel,
+  withSpan,
+} from "./otel.js";
+export type { OtelSpan, SpanOptions } from "./otel.js";
 export { publishDriveEvent, subscribeDrive } from "./events/bus.js";
 export type { DriveEvent } from "./events/bus.js";
 export { loadTransformers } from "./search/embeddings/embeddinggemma.js";
