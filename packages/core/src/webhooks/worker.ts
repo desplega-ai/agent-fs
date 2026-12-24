@@ -380,19 +380,30 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
 
 // IN rather than `!= 'pending'` (the same set, by the status CHECK): the
 // planner can only search idx_webhook_deliveries_prune with an IN.
-export const PRUNE_DELIVERIES_SQL =
-  "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed') AND created_at < $cutoff";
+export const PRUNE_DELIVERIES_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
+    SELECT rowid FROM webhook_deliveries
+     WHERE status IN ('delivered', 'failed') AND created_at < $cutoff LIMIT $batch)`;
+
+/** Rows deleted per turn of the event loop: SQLite runs on the thread that serves every request. */
+export const PRUNE_BATCH = 500;
 
 /**
  * Delete delivered and failed rows created more than 30 days before `now`.
  * Pending rows are kept whatever their age: they are still owed a send.
- * Returns the number of rows deleted.
+ * Returns the number of rows deleted. After an abort the next prune does the rest.
  */
-export function pruneWebhookDeliveries(db: DB, opts: { now?: number } = {}): number {
+export async function pruneWebhookDeliveries(
+  db: DB,
+  opts: { now?: number; signal?: AbortSignal } = {}
+): Promise<number> {
   const cutoff = (opts.now ?? Date.now()) - DELIVERY_RETENTION_MS;
-  return rawOf(db)
-    .query(PRUNE_DELIVERIES_SQL)
-    .run({ $cutoff: cutoff }).changes;
+  for (let deleted = 0; ; ) {
+    const { changes } = rawOf(db).query(PRUNE_DELIVERIES_SQL).run({ $cutoff: cutoff, $batch: PRUNE_BATCH });
+    deleted += changes;
+    if (changes < PRUNE_BATCH) return deleted;
+    await new Promise((resolve) => setImmediate(resolve));
+    if (opts.signal?.aborted) return deleted;
+  }
 }
 
 // --- Loop -------------------------------------------------------------------
@@ -430,12 +441,12 @@ async function tick(): Promise<void> {
 
 function prune(): void {
   if (!workerDb) return;
-  try {
-    const deleted = pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)() });
-    if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
-  } catch (err) {
-    console.error("[webhooks] delivery prune failed:", err);
-  }
+  pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)(), signal: stopController?.signal }).then(
+    (deleted) => {
+      if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
+    },
+    (err) => console.error("[webhooks] delivery prune failed:", err)
+  );
 }
 
 function scheduleEarlyTick(): void {
