@@ -376,6 +376,16 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         Some(meta.len())
     }
 
+    /// Size and mtime of the copy behind `fh`, when its file was removed or
+    /// renamed: there is no path left to ask the server about.
+    async fn detached_copy(&self, fh: u64) -> Option<(u64, i64)> {
+        let files = self.open_files.lock().await;
+        let copy = files.get(&fh).filter(|f| f.detached)?;
+        let meta = std::fs::metadata(&copy.tmp_path).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some((meta.len(), mtime.as_secs() as i64))
+    }
+
     /// Size and mtime of a file with bytes that the server does not have yet.
     /// The kernel takes its file size from our answers. With the server's size
     /// it would cut a read, and put the next append on top of the unsaved bytes.
@@ -770,6 +780,12 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         ino: u64,
         fh: Option<u64>,
     ) -> std::result::Result<(NodeKind, u64, i64, u32, Duration), i32> {
+        if let Some(fh) = fh {
+            if let Some((size, mtime)) = self.detached_copy(fh).await {
+                // Cached, because `fstat` comes without a handle and has no path to ask about.
+                return Ok((NodeKind::File, size, mtime, 0o644, TTL));
+            }
+        }
         let node = self.get_inode(ino).await.ok_or(libc::ENOENT)?;
 
         // Root + drive roots are virtual directories — no IPC needed.

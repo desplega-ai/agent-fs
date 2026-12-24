@@ -491,6 +491,38 @@ async fn stat_with_a_handle_shows_the_copy_of_that_handle() {
     assert_eq!(size(None).await, 10);
 }
 
+/// `ftruncate` and `fstat` after `rm` or `mv`: the handle's copy answers, not the old path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_with_a_handle_works_after_the_file_is_removed_or_renamed() {
+    for rename in [false, true] {
+        let (handler, _stored) = one_file(b"old\n");
+        let gone = Arc::new(Mutex::new(false));
+        let (fs, _tmp, _ipc) = build_fs(move |req| {
+            let mut gone = gone.lock().unwrap();
+            *gone |= matches!(req, Request::Unlink { .. } | Request::Rename { .. });
+            match req {
+                Request::GetAttr { .. } if *gone => Response::Error {
+                    http_status: 404,
+                    code: Some("NOT_FOUND".into()),
+                    message: "no such file".into(),
+                },
+                req => handler(req),
+            }
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+        let fh = fs.open_for_read("brain", "/x.md").await.unwrap();
+        if rename {
+            fs.rename_path(drive, "x.md", drive, "y.md").await.unwrap();
+        } else {
+            fs.unlink_path(drive, "x.md").await.unwrap();
+        }
+        fs.truncate_local(fh, 1).await.unwrap();
+        let (_, size, _, _, ttl) = fs.stat_inode(ino, Some(fh)).await.unwrap();
+        assert_eq!((size, ttl), (1, Duration::from_secs(1)), "rename={rename}");
+    }
+}
+
 /// The kernel's offset for an append can be the size of another version. The bytes still go to the
 /// end of the working copy, also after a truncate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
