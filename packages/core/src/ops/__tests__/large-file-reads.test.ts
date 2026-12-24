@@ -124,6 +124,7 @@ describe("reads for the version row and the search index", () => {
       ["/a.pdf", BINARY, "application/pdf", true],
       ["/v.mp4", "text in a video", "video/mp4", false],
       ["/a.dat", BINARY, "application/octet-stream", false],
+      ["/disk.img", new Uint8Array(100), "application/octet-stream", false],
       ["/v.ts", BINARY, "text/plain", false],
     ];
     for (const [path, body, type, kept] of files) {

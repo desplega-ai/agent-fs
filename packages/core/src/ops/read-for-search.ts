@@ -25,6 +25,8 @@ export async function readForSearch(
   let kept: Uint8Array[] | null = mayHoldText(contentType) ? [] : null;
   let size = 0;
   for await (const chunk of (source instanceof Uint8Array ? [source] : source) as AsyncIterable<Uint8Array>) {
+    // As in looksLikeTextBytes (mime.ts): a disk image is not text, though a NUL is valid UTF-8.
+    if (contentType === "application/octet-stream" && chunk.includes(0)) kept = null;
     if (kept) {
       try {
         utf8?.decode(chunk, { stream: true });

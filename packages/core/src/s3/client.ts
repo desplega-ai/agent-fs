@@ -124,9 +124,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   private client: S3Client;
   private presignClient: S3Client;
   /**
-   * For `getObjectStream`, whose socket sits idle while a slow client catches
-   * up: no socket timeout (`paced` limits the waits on storage instead), and
-   * its own connection pool, so long downloads never starve the other calls.
+   * For a `getObjectStream` that is not `prompt`: its socket sits idle while a
+   * slow client catches up, so it has no socket timeout (`paced` limits the
+   * waits on storage instead), and its own connection pool, so long downloads
+   * never starve the other calls.
    */
   private streamClient: S3Client;
   private bucket: string;
@@ -381,7 +382,8 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
           controller.close();
         } catch (err) {
           stop();
-          throw err;
+          if (err instanceof StorageUnavailableError || !isStorageUnavailable(err)) throw err;
+          throw new StorageUnavailableError("Storage is unreachable", { cause: err });
         } finally {
           clearTimeout(timer);
         }
