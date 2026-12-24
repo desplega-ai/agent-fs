@@ -85,7 +85,7 @@ The mount does **not** stream byte-by-byte to S3. Instead:
 
 This means:
 
-- A line-buffered `echo "x" > foo` produces **exactly one** version per `close()`.
+- `echo "x" > foo` produces **exactly one** version. So does a script that logs to `foo` for as long as it runs.
 - Two concurrent writers produce **exactly one** new version + **exactly one** `EIO` to the loser, whose bytes are kept in `~/.agent-fs/unsaved/`. No silent overwrites.
 - Programs that `fsync()` between writes still only get one version per `close()`. There's no per-byte commit.
 

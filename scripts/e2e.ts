@@ -5785,6 +5785,8 @@ async function runFuseTests() {
     );
     assertIncludes(out, "EXIT=5", "close must report the conflict");
     assert(runFuseCmd(`cat /root/.agent-fs/unsaved/*-lost.md | tr '\\n' ' '`).trim(), "old mine");
+    runFuseCmd(`bash -c 'for i in 1 2 3; do echo $i; echo warn >&2; done' > ${dir}/build.log 2>&1`);
+    assert(JSON.parse(inFs(`--json stat /build.log`)).currentVersion, 1);
     runFuseCmd(`: > ${dir}/empty.md`);
     assert(JSON.parse(inFs(`--json stat /empty.md`)).size, 0);
     inFs(`umount /mnt/agent-fs`);

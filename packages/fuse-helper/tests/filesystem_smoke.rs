@@ -462,7 +462,9 @@ async fn a_refused_save_fails_the_close_and_keeps_the_bytes() {
         },
         _ => Response::Ok,
     });
-    let fh = fs.create_local("brain", "/notes/x.md").await.unwrap();
+    // With the time in front, this name would be too long for a file system.
+    let path = format!("/notes/{}-x.md", "é".repeat(120));
+    let fh = fs.create_local("brain", &path).await.unwrap();
     fs.set_opener(fh, Some(7)).await;
     fs.write_local(fh, 0, b"mine").await.unwrap();
     assert_eq!(fs.flush_close(fh, Some(7)).await.unwrap_err(), libc::EIO);
@@ -501,6 +503,30 @@ async fn only_the_opener_saves_on_flush() {
     assert!(!tmp.path().join("unsaved").exists());
 }
 
+/// A script with `> build.log` closes a copy of that descriptor for each `echo x >&2`. Only the
+/// last one of the process saves, or a long log is uploaded again for each line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_last_descriptor_of_the_opener_saves_on_flush() {
+    let (fs, tmp, ipc) = build_fs(|_| saved(1));
+    let me = Some(std::process::id());
+    let fh = fs.create_local("brain", "/build.log").await.unwrap();
+    fs.set_opener(fh, me).await;
+    fs.write_local(fh, 0, b"line 1").await.unwrap();
+
+    // Stands in for the same file on the mount.
+    let on_mount = tmp.path().join("brain/build.log");
+    std::fs::create_dir(tmp.path().join("brain")).unwrap();
+    let writer = std::fs::File::create(&on_mount).unwrap();
+    fs.flush_close(fh, me).await.unwrap();
+    assert!(ipc.log.lock().await.is_empty());
+
+    // A reader of the file has nothing to save, so it does not count.
+    drop(writer);
+    let _reader = std::fs::File::open(&on_mount).unwrap();
+    fs.flush_close(fh, me).await.unwrap();
+    assert_eq!(ipc.log.lock().await.len(), 1);
+}
+
 /// `touch new`: there are no bytes, but there is a file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_empty_file_is_saved() {
@@ -515,13 +541,18 @@ fn kept_copies_go_away_after_30_days() {
     let home = TempDir::new().unwrap();
     let dir = home.path().join("unsaved");
     std::fs::create_dir(&dir).unwrap();
-    let day = std::time::Duration::from_secs(24 * 3600);
-    for days in [29, 31] {
-        let file = std::fs::File::create(dir.join(format!("{days}.md"))).unwrap();
-        file.set_modified(std::time::SystemTime::now() - day * days)
+    let now = std::time::SystemTime::now();
+    let unix = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let day = 24 * 3600;
+    // Each was last written long ago: what counts is when its save failed.
+    let kept = [format!("{}-1-a-b.md", unix - 29 * day), "notes.md".into()];
+    let gone = format!("{}-2-a.md", unix - 31 * day);
+    for name in kept.iter().chain([&gone]) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        file.set_modified(now - std::time::Duration::from_secs(90 * day))
             .unwrap();
     }
     AgentFsFs::<MockIpc>::gc_unsaved(home.path());
-    assert!(dir.join("29.md").exists());
-    assert!(!dir.join("31.md").exists());
+    assert!(kept.iter().all(|name| dir.join(name).exists()));
+    assert!(!dir.join(gone).exists());
 }

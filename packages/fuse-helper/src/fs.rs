@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -366,15 +367,23 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// `flush(fh)`: one per `close()` of a descriptor, and `close()` returns its
     /// error. Only the process that opened the file saves here: each child that
     /// inherits a log file closes it too, and would add a version per child.
+    /// And only its last descriptor counts: a shell script that logs here moves
+    /// and closes a copy of the descriptor for each `echo x >&2`.
     pub async fn flush_close(&self, fh: u64, caller: Option<u32>) -> std::result::Result<(), i32> {
-        let opener = {
+        let (opener, file) = {
             let files = self.open_files.lock().await;
-            files.get(&fh).ok_or(libc::EBADF)?.opener
+            let of = files.get(&fh).ok_or(libc::EBADF)?;
+            if !of.dirty {
+                return Ok(());
+            }
+            (of.opener, format!("{}{}", of.drive, of.path))
         };
-        if caller.is_some() && caller == opener {
-            self.save(fh, false).await?;
+        match caller {
+            Some(pid) if caller == opener && !writes_to(pid, &file) => {
+                self.save(fh, false).await.map(drop)
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// `release(fh)`: the last descriptor is gone. Saves what no `flush` saved.
@@ -400,7 +409,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         // The working copies are in `${home}/mount/<pid>/`.
         let home = self.mount_workdir.ancestors().nth(2);
         let dir = home.unwrap_or(&self.mount_workdir).join("unsaved");
-        let name = open.path.rsplit('/').next().unwrap_or_default();
+        let mut name = open.path.rsplit('/').next().unwrap_or_default();
+        // Leave room for the prefix: a file name has at most 255 bytes.
+        while name.len() > 200 {
+            name = &name[name.chars().next().map_or(1, char::len_utf8)..];
+        }
         let kept = dir.join(format!("{}-{}-{name}", now_unix(), open.fh));
         let moved =
             std::fs::create_dir_all(&dir).and_then(|()| std::fs::rename(&open.tmp_path, &kept));
@@ -854,17 +867,19 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
 
     /// Delete kept copies of failed saves (see `keep_unsaved`) after 30 days.
     pub fn gc_unsaved(home: &std::path::Path) {
-        const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
+        const KEEP_SECS: i64 = 30 * 24 * 3600;
         for ent in std::fs::read_dir(home.join("unsaved"))
             .into_iter()
             .flatten()
         {
             let Ok(ent) = ent else { continue };
-            let written = ent.metadata().and_then(|m| m.modified()).ok();
-            if written
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > KEEP)
-            {
+            // The name starts with the time of the failed save. The file has the
+            // time of its last write, which can be much older.
+            let name = ent.file_name();
+            let failed = name
+                .to_str()
+                .and_then(|n| n.split('-').next()?.parse().ok());
+            if failed.is_some_and(|at: i64| now_unix() - at > KEEP_SECS) {
                 let _ = std::fs::remove_file(ent.path());
             }
         }
@@ -1549,13 +1564,22 @@ fn pid_alive(pid: i32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-/// RAII cleanup of a working-copy file. Used to make sure `release_close`
-/// always removes the tmp file regardless of early-return path.
 /// The process of a thread: the kernel names the calling thread in a request.
 fn process_of(tid: u32) -> Option<u32> {
     let status = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
     let tgid = status.lines().find_map(|l| l.strip_prefix("Tgid:"))?;
     tgid.trim().parse().ok()
+}
+
+/// Does process `pid` have a file open for writing whose path ends with `file`?
+/// During a `flush`, the descriptor that closes is gone from this list already.
+/// Reads the links only: a `stat` of the file would wait for this mount itself.
+fn writes_to(pid: u32, file: &str) -> bool {
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd"));
+    fds.into_iter().flatten().flatten().any(|fd| {
+        let writable = fd.metadata().is_ok_and(|m| m.mode() & 0o200 != 0);
+        writable && std::fs::read_link(fd.path()).is_ok_and(|to| to.ends_with(file))
+    })
 }
 
 // ---------------------------------------------------------------------------
