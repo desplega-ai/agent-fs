@@ -776,6 +776,10 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
 Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
 
+### Join a distributed trace
+
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace.
+
 ### Extra API request headers
 
 Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests. A nonblank value replaces the `apiHeaders` map in the config file. Use `{}` to clear the map for one command. The CLI refuses reserved headers, including `Authorization`, `Range`, the `If-*` conditional headers, and `X-Agent-FS-*`. With extra headers set, it stops at redirects and reports recognized API error codes and HTTP status without proxy text.

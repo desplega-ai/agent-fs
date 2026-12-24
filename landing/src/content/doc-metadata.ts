@@ -43,6 +43,13 @@ export const DOC_METADATA: DocMetadata[] = [
     sourcePath: "docs/telemetry.md",
   },
   {
+    slug: "observability",
+    title: "Observability",
+    summary: "Export OpenTelemetry traces, and join them to the traces of your own services.",
+    section: "Reference",
+    sourcePath: "docs/observability.md",
+  },
+  {
     slug: "webhooks",
     title: "Webhooks",
     summary: "Signed HTTP callbacks for comment events: payloads, verification, and retries.",

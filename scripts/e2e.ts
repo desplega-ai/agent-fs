@@ -103,6 +103,15 @@ function findFreePort(): Promise<number> {
   });
 }
 
+/** A traced host shell must not export these runs or put them in its own trace. */
+const NO_TRACING = {
+  OTEL_EXPORTER_OTLP_ENDPOINT: "",
+  OTEL_SERVICE_NAME: "",
+  OTEL_RESOURCE_ATTRIBUTES: "",
+  TRACEPARENT: "",
+  TRACESTATE: "",
+};
+
 /** Env object that isolates the daemon/CLI from developer .env values. */
 const testEnv = (): NodeJS.ProcessEnv => {
   const base = {
@@ -138,6 +147,7 @@ const testEnv = (): NodeJS.ProcessEnv => {
     // empty string is not nullish and would short-circuit it.
     AGENT_FS_API_KEY: undefined,
     AGENT_FS_API_URL: undefined,
+    ...NO_TRACING,
   };
 
   if (localOnly) {
@@ -301,6 +311,7 @@ function localEnv(
     AGENT_FS_DEFAULT_ORG_ID: "",
     AGENT_FS_DEFAULT_DRIVE_ID: "",
     AGENT_FS_SHARED_ORG_ID: "",
+    ...NO_TRACING,
     ...extra,
   };
 }
@@ -997,6 +1008,9 @@ async function runTests() {
 
     // Outbound webhooks: real daemon + worker, local signed-request receiver.
     await webhookSuite();
+
+    // OpenTelemetry: a real daemon exports to a local OTLP receiver.
+    await tracingSuite();
 
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
@@ -5515,6 +5529,64 @@ async function webhookSuite() {
     });
   } finally {
     receiver.stop(true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenTelemetry
+// ---------------------------------------------------------------------------
+
+async function tracingSuite() {
+  console.log(`\n-- OpenTelemetry (local OTLP receiver) --`);
+
+  type Span = { traceId: string; spanId: string; parentSpanId?: string; name: string; service: string };
+  const spans: Span[] = [];
+  let exported = "";
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = await req.text();
+      exported += body;
+      for (const { resource, scopeSpans } of JSON.parse(body).resourceSpans ?? []) {
+        const service = resource.attributes.find((a: any) => a.key === "service.name").value.stringValue;
+        for (const scope of scopeSpans) spans.push(...scope.spans.map((s: any) => ({ ...s, service })));
+      }
+      return Response.json({});
+    },
+  });
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const callerSpan = "00f067aa0ba902b7";
+
+  try {
+    const b = await setupLocalBackend({
+      label: "tracing",
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin, OTEL_BSP_SCHEDULE_DELAY: "100" },
+    });
+
+    await test("[tracing] TRACEPARENT on the CLI puts the server's request and op spans in the caller's trace", async () => {
+      await runAsync(`${cmd} write /traced.md --content e2e-traced-content`, {
+        ...b.env(),
+        // Telemetry is off in the CLI: passing the context on must not need it.
+        OTEL_EXPORTER_OTLP_ENDPOINT: "",
+        AGENT_FS_API_URL: `http://127.0.0.1:${b.daemonPort}`,
+        AGENT_FS_API_KEY: b.apiKey,
+        TRACEPARENT: `00-${traceId}-${callerSpan}-01`,
+      });
+      const op = await waitFor(() => spans.find((s) => s.name === "op write" && s.traceId === traceId), "the op span");
+      const request = await waitFor(() => spans.find((s) => s.spanId === op.parentSpanId), "the request span");
+      assert(request.name, "POST /orgs/{orgId}/ops");
+      assert(request.parentSpanId, callerSpan);
+      assert(request.service, "agent-fs-api");
+    });
+
+    await test("[tracing] neither content nor the API key is exported, and /health is not traced", async () => {
+      assert(exported.includes("e2e-traced-content"), false, "file content reached the collector");
+      assert(exported.includes(b.apiKey), false, "the API key reached the collector");
+      assert(spans.some((s) => s.name.includes("health")), false, "/health was traced");
+    });
+  } finally {
+    collector.stop(true);
   }
 }
 
