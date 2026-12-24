@@ -66,6 +66,8 @@ export {
   scopeOf,
   toPublic as toPublicWebhook,
   disableSubscription,
+  failPendingDeliveries,
+  deleteSubscription,
 } from "./subscriptions.js";
 export type {
   WebhookScope,

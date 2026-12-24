@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { Server } from "bun";
 import { eq } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
@@ -18,11 +18,18 @@ import { decryptSecret } from "../../webhooks/crypto/secrets-cipher.js";
 import {
   COMMENT_WEBHOOK_EVENT_TYPES,
   MAX_SUBSCRIPTIONS_PER_ORG,
+  RETRY_SCHEDULE_MS,
   WEBHOOK_EVENT_TYPES,
 } from "../../webhooks/events.js";
-import type { PublicWebhook } from "../../webhooks/subscriptions.js";
+import {
+  DELIVERY_BATCH,
+  FAIL_BATCH_END_SQL,
+  FAIL_BATCH_SQL,
+  FAIL_LEFTOVERS_SQL,
+  type PublicWebhook,
+} from "../../webhooks/subscriptions.js";
 import type { PublicDelivery } from "../../webhooks/deliveries.js";
-import { runWebhookTickForTests } from "../../webhooks/worker.js";
+import { claimDueDeliveries, runWebhookTickForTests, startWebhookWorker, stopWebhookWorker } from "../../webhooks/worker.js";
 
 // Fixed test key: in-memory DBs must never auto-generate one in a real home.
 const TEST_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -689,5 +696,251 @@ describe("webhook delivery ops RBAC", () => {
       expect(deliveryRow(f.db, row.id).status).toBe("failed");
     }
     await expect(op(f.ctx, "webhook-redeliver", { deliveryId: "no-such-id" })).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("disabling or deleting a hook with a large backlog", () => {
+  const BACKLOG = 4 * DELIVERY_BATCH;
+  const DISABLED = { status: "failed", lastError: "subscription disabled", leaseUntil: null };
+
+  /** Two hooks; the first has `BACKLOG` pending deliveries, three created per millisecond, and one delivered row. */
+  async function backlog() {
+    const f = fixture();
+    const hook = await op<Created>(f.ctx, "webhook-create", { url: URL_A, eventTypes: ["comment.created"] });
+    const other = await op<Created>(f.ctx, "webhook-create", { url: URL_A, eventTypes: ["comment.created"] });
+    const start = Date.now() - 60_000;
+    const row = (subscriptionId: string, i: number, status: "pending" | "delivered" = "pending") => {
+      const at = new Date(start + Math.floor(i / 3));
+      return { id: crypto.randomUUID(), subscriptionId, eventId: crypto.randomUUID(), eventType: "comment.created", payload: "{}", status, nextAttemptAt: at, createdAt: at };
+    };
+    f.db.transaction((tx) => {
+      for (let i = 0; i < BACKLOG; i++) tx.insert(schema.webhookDeliveries).values(row(hook.id, i)).run();
+      tx.insert(schema.webhookDeliveries).values([row(hook.id, 700, "delivered"), row(other.id, 700)]).run();
+    });
+    const pending = () => deliveryRows(f.db, hook.id).filter((d) => d.status === "pending").length;
+    const claimable = () => claimDueDeliveries(f.db, { now: Date.now(), batch: 100 }).filter((c) => c.subscriptionId === hook.id).length;
+    return { ...f, hook, other, pending, claimable };
+  }
+
+  /** Make the database fail at the `nth` statement that matches, as a crash there would leave it. */
+  function failAt(db: DB, match: RegExp, nth: number): () => void {
+    const raw = db.$client;
+    const query = raw.query.bind(raw);
+    let seen = 0;
+    raw.query = ((sql: string) => {
+      if (match.test(sql) && ++seen === nth) throw new Error("crash");
+      return query(sql);
+    }) as typeof raw.query;
+    return () => {
+      raw.query = query as typeof raw.query;
+    };
+  }
+
+  /** Event-loop turns that other work gets while `run` is in progress. */
+  async function turnsDuring(run: Promise<unknown>): Promise<number> {
+    let done = false;
+    let turns = 0;
+    const settled = run.finally(() => (done = true));
+    while (!done) {
+      await new Promise((resolve) => setImmediate(resolve));
+      turns++;
+    }
+    await settled;
+    return turns;
+  }
+
+  test("a disable fails every pending delivery and lets other work run in between", async () => {
+    const f = await backlog();
+    expect(await turnsDuring(op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false }))).toBeGreaterThanOrEqual(3);
+
+    const rows = deliveryRows(f.db, f.hook.id);
+    expect(rows.filter((d) => d.status === "delivered").length).toBe(1);
+    const failed = rows.filter((d) => d.status !== "delivered");
+    expect(failed.length).toBe(BACKLOG);
+    for (const d of failed) expect(d).toMatchObject(DISABLED);
+    expect(deliveryRows(f.db, f.other.id)[0].status).toBe("pending");
+  });
+
+  test("a delete removes the hook and its deliveries and lets other work run in between", async () => {
+    const f = await backlog();
+    expect(await turnsDuring(op(f.ctx, "webhook-delete", { id: f.hook.id }))).toBeGreaterThanOrEqual(3);
+    expect(storedRow(f.db, f.hook.id)).toBeUndefined();
+    expect(deliveryRows(f.db).map((d) => d.subscriptionId)).toEqual([f.other.id]);
+  });
+
+  test("nothing is sent once a disable has started", async () => {
+    const f = await backlog();
+    const run = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.pending()).toBeGreaterThan(0);
+    expect(f.claimable()).toBe(0);
+    await run;
+    expect(f.pending()).toBe(0);
+  });
+
+  test("a 410 answer fails the whole backlog", async () => {
+    const f = await backlog();
+    f.db.delete(schema.webhookDeliveries).where(eq(schema.webhookDeliveries.subscriptionId, f.other.id)).run();
+    const gone = (async () => new Response(null, { status: 410 })) as unknown as typeof fetch;
+    await runWebhookTickForTests(f.db, { fetchImpl: gone, batch: 1 });
+    expect(storedRow(f.db, f.hook.id)).toMatchObject({ enabled: false, disabledReason: "gone" });
+    expect(f.pending()).toBe(0);
+  });
+
+  describe("after a crash in the middle of a disable", () => {
+    async function crashed() {
+      const f = await backlog();
+      const restore = failAt(f.db, /^UPDATE webhook_deliveries/, 2);
+      const answer = await op<Created>(f.ctx, "webhook-update", { id: f.hook.id, enabled: false, rotateSecret: true });
+      restore();
+      // The new secret is saved, so the caller must get it.
+      expect(answer.enabled).toBe(false);
+      expect(answer.secret).toBe(decryptSecret(storedRow(f.db, f.hook.id)!.secretCiphertext, getWebhookSecretKey(f.db)));
+      expect(storedRow(f.db, f.hook.id)).toMatchObject({ enabled: false, disabledReason: "manual" });
+      expect(f.pending()).toBeGreaterThan(0);
+      expect(f.claimable()).toBe(0);
+      return f;
+    }
+
+    test("a second disable finishes it", async () => {
+      const f = await crashed();
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+      expect(f.pending()).toBe(0);
+    });
+
+    test("an enable fails the old deliveries instead of sending them", async () => {
+      const f = await crashed();
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+      expect(storedRow(f.db, f.hook.id)?.enabled).toBe(true);
+      expect(f.pending()).toBe(0);
+    });
+
+    test("the next start of the delivery worker finishes it", async () => {
+      const f = await crashed();
+      const ok = (async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+      startWebhookWorker(f.db, { fetchImpl: ok, pollMs: 60_000 });
+      try {
+        const deadline = Date.now() + 5_000;
+        while (f.pending() > 0 && Date.now() < deadline) await Bun.sleep(5);
+        expect(f.pending()).toBe(0);
+        expect(deliveryRows(f.db, f.hook.id).filter((d) => d.status === "delivered").length).toBe(1);
+      } finally {
+        await stopWebhookWorker();
+      }
+    });
+  });
+
+  test("a delete that crashed leaves a disabled hook, and the next delete finishes", async () => {
+    const f = await backlog();
+    const restore = failAt(f.db, /^DELETE FROM webhook_deliveries/, 2);
+    await expect(op(f.ctx, "webhook-delete", { id: f.hook.id })).rejects.toThrow("crash");
+    restore();
+    expect(deliveryRows(f.db, f.hook.id).length).toBe(BACKLOG + 1 - DELIVERY_BATCH);
+    expect(storedRow(f.db, f.hook.id)?.enabled).toBe(false);
+    expect(f.claimable()).toBe(0);
+    await op(f.ctx, "webhook-delete", { id: f.hook.id });
+    expect(deliveryRows(f.db).map((d) => d.subscriptionId)).toEqual([f.other.id]);
+  });
+
+  test("an enable during a disable fails the old deliveries and keeps the new ones", async () => {
+    const f = await backlog();
+    const disable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    expect(f.pending()).toBeGreaterThan(0);
+    const enable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+    expect(f.pending()).toBe(0);
+    const queued = addPendingDelivery(f.db, f.hook.id);
+    await Promise.all([disable, enable]);
+    expect(deliveryRows(f.db, f.hook.id).filter((d) => d.status === "pending").map((d) => d.id)).toEqual([queued]);
+  });
+
+  test("a later update wins over an enable that is still running", async () => {
+    const f = await backlog();
+    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    const enable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+    await enable;
+    expect(storedRow(f.db, f.hook.id)?.enabled).toBe(false);
+  });
+
+  describe("an enabled hook keeps its pending deliveries, and no statement walks them", () => {
+    const walks = (db: DB) => {
+      const query = spyOn(db.$client, "query");
+      return () => query.mock.calls.filter(([sql]) => [FAIL_BATCH_END_SQL, FAIL_BATCH_SQL, FAIL_LEFTOVERS_SQL].includes(sql)).length;
+    };
+
+    test("when a delivery has used up its retries", async () => {
+      const f = await backlog();
+      f.db.update(schema.webhookDeliveries).set({ attempts: RETRY_SCHEDULE_MS.length }).run();
+      const walked = walks(f.db);
+      const down = (async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
+      expect(await runWebhookTickForTests(f.db, { fetchImpl: down, batch: 10 })).toMatchObject({ claimed: 10, failed: 10 });
+      expect(storedRow(f.db, f.hook.id)?.enabled).toBe(true);
+      expect(f.pending()).toBe(BACKLOG - 10);
+      expect(walked()).toBe(0);
+    });
+
+    test("when it is enabled again", async () => {
+      const f = await backlog();
+      const walked = walks(f.db);
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+      expect(f.pending()).toBe(BACKLOG);
+      expect(walked()).toBe(0);
+    });
+
+    test("when it is enabled during a disable", async () => {
+      const f = await backlog();
+      const disable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+      const walked = walks(f.db);
+      await disable;
+      expect(walked()).toBe(0);
+    });
+  });
+
+  describe("the delivery worker", () => {
+    const noFetch = (async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    test("finishes an interrupted disable every hour", async () => {
+      const f = await backlog();
+      const timers = spyOn(globalThis, "setInterval");
+      startWebhookWorker(f.db, { fetchImpl: noFetch, pollMs: 60_000 });
+      const hourly = timers.mock.calls.find(([, ms]) => ms === 60 * 60 * 1000)![0] as () => void;
+      timers.mockRestore();
+      try {
+        f.db.update(schema.webhookSubscriptions).set({ enabled: false }).where(eq(schema.webhookSubscriptions.id, f.hook.id)).run();
+        hourly();
+        const deadline = Date.now() + 5_000;
+        while (f.pending() > 0 && Date.now() < deadline) await Bun.sleep(5);
+        expect(f.pending()).toBe(0);
+      } finally {
+        await stopWebhookWorker();
+      }
+    });
+
+    test("writes nothing after it stopped", async () => {
+      const f = await backlog();
+      f.db.update(schema.webhookSubscriptions).set({ enabled: false }).run();
+      const pending = () => deliveryRows(f.db).filter((d) => d.status === "pending").length;
+      startWebhookWorker(f.db, { fetchImpl: noFetch, pollMs: 60_000 });
+      await stopWebhookWorker();
+      const left = pending();
+      expect(left).toBeGreaterThan(BACKLOG / 2); // the first batch ran before the stop
+      await Bun.sleep(50);
+      expect(pending()).toBe(left);
+    });
+  });
+
+  test("the statements walk the hook's own rows by creation time", () => {
+    const { db } = fixture();
+    const plan = (sql: string, params: Record<string, string | number>) =>
+      (db.$client.query(`EXPLAIN QUERY PLAN ${sql}`).all(params) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+    const end = plan(FAIL_BATCH_END_SQL, { $sub: "s", $after: 0 });
+    expect(end).toContain("USING COVERING INDEX idx_webhook_deliveries_sub (subscription_id=? AND created_at>?)");
+    expect(end).not.toContain("TEMP B-TREE");
+    expect(plan(FAIL_BATCH_SQL, { $sub: "s", $after: 0, $end: 1 })).toContain(
+      "USING INDEX idx_webhook_deliveries_sub (subscription_id=? AND created_at>? AND created_at<?)"
+    );
+    expect(plan(FAIL_LEFTOVERS_SQL, { $sub: "s" })).toContain("USING INDEX idx_webhook_deliveries_due");
   });
 });
