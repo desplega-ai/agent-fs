@@ -34,7 +34,6 @@
         "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
         "@opentelemetry/resources": "~3.1.2",
         "@opentelemetry/sdk-node": "^0.302.0",
-        "commander": "^14.0.3",
         "diff": "^8.0.3",
         "drizzle-orm": "^0.44.0",
         "hono": "^4.12.8",
@@ -44,6 +43,9 @@
         "sqlite-vec": "^0.1.9",
         "unpdf": "1.9.0",
         "zod": "^3.24.0",
+      },
+      "devDependencies": {
+        "commander": "^14.0.3",
       },
       "optionalDependencies": {
         "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.58",

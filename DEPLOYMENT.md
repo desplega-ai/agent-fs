@@ -17,7 +17,7 @@ Full process, version-sync rules, and recovery steps: **[RELEASING.md](./RELEASI
 - **Name:** `@desplega.ai/agent-fs`
 - **Scope:** public
 - **Runtime:** Bun-only (`engines.bun >= 1.4.0`)
-- **Contents:** Bundled CLI (`dist/cli.js`, plus the `dist/chunk-*.js` files it loads on demand for `server`, `mcp`, `onboard` and other local commands) with external npm dependencies
+- **Contents:** Bundled CLI (`dist/cli.js`, plus the `dist/chunk-*.js` files it loads on demand for `server`, `mcp`, `onboard` and other local commands). `commander` is bundled, with its licence in `dist/commander.LICENSE`; most other npm dependencies stay external
 
 ### just-bash Adapter Package
 
