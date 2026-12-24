@@ -73,7 +73,7 @@ export class Daemon {
       [process.execPath, "--no-env-file", "--preload", join(import.meta.dir, "preload.ts"), "packages/cli/src/index.ts", "server"],
       {
         cwd: tree,
-        env: isolatedEnv(home, { BENCH_TREE: tree, BENCH_STORAGE_LATENCY_MS: String(latencyMs) }),
+        env: isolatedEnv(home, { TMPDIR: home, BENCH_TREE: tree, BENCH_STORAGE_LATENCY_MS: String(latencyMs) }),
         stdio: ["ignore", log, log],
         ipc: (usage) => daemon.onUsage(usage),
       },
@@ -128,6 +128,17 @@ export class Daemon {
   async idle(): Promise<void> {
     const pending = this.db.query("SELECT 1 FROM files WHERE embedding_status = 'pending' AND is_deleted = 0 LIMIT 1");
     while (pending.get()) await Bun.sleep(20);
+  }
+
+  /** Wait until the daemon has finished what the warm-up left behind (compiling, garbage collection), at most 5 s. */
+  async settle(): Promise<void> {
+    let before = (await this.usage()).cpuMs;
+    for (let i = 0; i < 25; i++) {
+      await Bun.sleep(200);
+      const { cpuMs } = await this.usage();
+      if (cpuMs - before < 1) return;
+      before = cpuMs;
+    }
   }
 
   usage(): Promise<Usage> {

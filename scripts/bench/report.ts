@@ -37,8 +37,9 @@ export function runReport(result: BenchResult): string {
   const rows = Object.entries(result.ops).map(([name, op]) => {
     const all = op.ms.flat();
     return [
-      name, ms(percentile(all, 0.5)), ms(percentile(all, 0.95)),
-      // Below 100 samples the 99th percentile is just the slowest one.
+      name, ms(percentile(all, 0.5)),
+      // Below 20 samples the 95th percentile is just the slowest one, and below 100 the 99th is.
+      all.length < 20 ? "" : ms(percentile(all, 0.95)),
       all.length < 100 ? "" : ms(percentile(all, 0.99)),
       ms(median(op.serverMs.flat())), ms(median(op.cpuMs)), op.opsPerSec.length ? median(op.opsPerSec).toFixed(0) : "", storageCalls(op).toFixed(1).replace(/\.0$/, ""), `${all.length}`,
     ];
@@ -72,7 +73,7 @@ export function differences(base: BenchResult, change: BenchResult, level: Level
   });
 }
 
-/** A difference this big could hide in the noise of an op that is listed as unclear. */
+/** An op is listed as unclear when a difference this big could hide in its noise. */
 const UNCLEAR = 1.25;
 
 /** `confirmed` holds the differences to report, from `differences`. */
@@ -80,8 +81,14 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed:
   for (const key of ["size", "latencyMs", "bun", "cpu", "transports", "only", "samples"] as const) {
     if (base.meta[key] !== change.meta[key]) throw new Error(`the two results differ in ${key}: ${base.meta[key]} and ${change.meta[key]}`);
   }
-  const names = Object.keys(base.ops);
-  const unclear: string[] = [];
+  const names = Object.keys(base.ops).filter((name) => name in change.ops);
+  // Daemon time decides: CPU time does not see an op that only waits longer.
+  const blind = names.map((name) => {
+    const { daemon } = compareOp(base.ops[name], change.ops[name], level);
+    return { name, ratio: daemon.high / daemon.ratio };
+  });
+  const unclear = blind.filter(({ ratio }) => ratio > UNCLEAR);
+  const ratios = blind.map(({ ratio }) => ratio);
   const rows = names.flatMap((name) => {
     const [a, b] = [base.ops[name], change.ops[name]];
     const { time, daemon, cpu } = compareOp(a, b, level);
@@ -92,9 +99,6 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed:
         has("storage calls") ? `**${storageCalls(a).toFixed(1)} to ${storageCalls(b).toFixed(1)}**` : "no change",
       ]];
     }
-    // The steadier of the two decides: either one would have shown the change.
-    const blind = Math.min(daemon.high / daemon.ratio, cpu.high / cpu.ratio);
-    if (blind > UNCLEAR) unclear.push(`${name} (${blind > 10 ? "over +900%" : percent(blind)})`);
     return [];
   });
   return [
@@ -103,8 +107,9 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed:
     rows.length === 0
       ? `No difference beyond the noise in ${names.length} ops.`
       : `${rows.length} of ${names.length} ops differ beyond the noise.\n\n${table(["op", "base p50 ms", "change p50 ms", "time", "daemon time", "CPU", "storage calls"], rows)}`,
+    `Smaller differences can hide in the noise: up to ${percent(percentile(ratios, 0.5))} for half of the ops and ${percent(percentile(ratios, 0.9))} for 9 in 10.`,
     ...(unclear.length > 0
-      ? [`Too noisy to judge, with the smallest difference this run could have seen: ${unclear.join(", ")}. Use more rounds or a quieter machine.`]
+      ? [`Too noisy to judge: ${unclear.map(({ name, ratio }) => `${name} (${ratio > 10 ? "over +900%" : percent(ratio)})`).join(", ")}. Use more rounds or a quieter machine.`]
       : []),
   ].join("\n\n") + "\n";
 }

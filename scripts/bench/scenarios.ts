@@ -105,8 +105,8 @@ export const NOT_COVERED: Record<string, string> = {
   "comment-resolve": "same path as comment-add",
   "comment-notification-list": "empty with one user",
   "comment-notification-read": "empty with one user",
-  "favorite-remove": "same path as favorite-add",
-  "share-revoke": "same path as share-create",
+  "favorite-remove": "one small database write",
+  "share-revoke": "one small database write",
 };
 
 export function buildScenarios({ paths }: Dataset): Scenario[] {

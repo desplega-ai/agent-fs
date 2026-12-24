@@ -1,6 +1,6 @@
 # Benchmark
 
-Measures every op through HTTP, MCP and the CLI against an isolated daemon, and tells you whether a change made one slower or faster.
+Measures the ops through HTTP, MCP and the CLI against an isolated daemon, and tells you whether a change made one slower or faster.
 
 ```bash
 bun run scripts/bench/run.ts                                   # this checkout
@@ -9,7 +9,7 @@ bun run scripts/bench/run.ts compare v0.18.56 v0.18.57         # two git refs
 bun run scripts/bench/run.ts compare old.json new.json         # two saved results
 ```
 
-Each run writes the raw samples as JSON and a table as Markdown. No Docker, no credentials and no network: storage is the local-filesystem adapter, and `preload.ts` answers the embeddings requests.
+Each run writes the raw samples as JSON and a table as Markdown. No Docker and no credentials. Storage is the local-filesystem adapter, and the daemon has no network: `preload.ts` answers its embeddings requests. A git ref gets its own checkout and `bun install`. With `cli`, the run rebuilds `packages/cli/dist` in every folder it measures.
 
 | Option | Default | |
 |---|---|---|
@@ -18,18 +18,18 @@ Each run writes the raw samples as JSON and a table as Markdown. No Docker, no c
 | `--only` | all | Scenario names from `scenarios.ts`, for example `--only "stat,ls,cat 1 MB"` |
 | `--latency` | `0` | Milliseconds added to every storage call. `--latency 20` shows what an op costs on a remote bucket. A listing pays once per 1,000 entries, as on S3 |
 | `--rounds` | `5` | Fresh daemons per side. More rounds see smaller differences |
-| `--samples`, `--cli-samples` | `30`, `3` | Calls per op in each round |
+| `--samples`, `--cli-samples` | `30`, `4` | Calls per op in each round |
 | `--concurrency` | `8` | Parallel calls behind the `ops/s` column |
 | `--out` | temp folder | Path of the result files, without the extension |
 
 ## Read the table
 
-- **p50, p95, p99 ms** run from the request to the last byte of the answer. The p99 needs 100 samples and stays empty below that.
-- **daemon ms** is the median time the daemon took to answer, without the time it waited for a free CPU. Use this one on a busy machine. It ends when the answer is ready, so it does not include sending a large body. The wait is only known on Linux.
+- **p50, p95, p99 ms** run from the request to the last byte of the answer. The p95 needs 20 samples and the p99 needs 100. They stay empty below that.
+- **daemon ms** is the median time the daemon took to answer, without the time its main thread waited for a free CPU. Use this one on a busy machine. The wait of its other threads stays in, so for `grep`, `fts`, `search`, `vec-search` and `sql` look at the CPU time as well. It ends when the answer is ready, so it does not include sending a large body. The wait is only known on Linux.
 - **CPU ms** is the CPU time per call of the daemon and of the CLI process. It includes work done after the answer, such as embeddings.
-- **ops/s** is the throughput with parallel calls. It is empty for the CLI. `sql` runs at 4, the most the server accepts.
+- **ops/s** is the throughput with parallel calls. It is empty for the CLI, and for `glob`, where parallel calls share one listing. `sql` runs at 4, the most the server accepts.
 - **storage calls** counts the calls that reach the storage adapter. `copyObject` counts once and a listing once per 1,000 entries, as on S3.
-- **(no-op)** is the cost of the transport alone: `GET /health`, an MCP `ping` and `agent-fs --version`.
+- **(no-op)** is the least a call can cost: `GET /health`, an MCP `ping` and `agent-fs --version`.
 
 Every read runs before the first write, so all three transports read the same drive.
 
@@ -39,7 +39,7 @@ Both sides start from the same drive, written by the base. Every round starts a 
 
 An op differs when the 99% interval of the rounds leaves out "no change" and the difference is at least 5%, in the caller's time, the daemon time or the CPU time. A different number of storage calls counts too. The ops that differ are then measured a second time with fresh daemons, and the report lists a difference only when it shows up again in the same measure and direction.
 
-"No difference" is not proof of "equal". The report names the ops that were too noisy to judge, with the size of change that could hide there.
+"No difference" is not proof of "equal". The report says how big a change could hide in the noise, and names the ops where that is more than 25%.
 
 Two saved results have to meet a 99.9% interval, because they cannot be measured a second time. They also did not take turns, so anything that changed on the machine between them shows up as a difference. Compare refs when you can.
 
@@ -49,7 +49,7 @@ A folder target is read again in every round. The run stops when you edit it.
 
 ## Change it
 
-- `scenarios.ts` holds the dataset and the ops. A new op belongs there, or in `NOT_COVERED` with the reason. Every run names the ops that are in neither.
+- `scenarios.ts` holds the dataset and the ops. A new op belongs there, or in `NOT_COVERED` with the reason. A run without `compare` names the ops that are in neither.
 - `preload.ts` runs inside the daemon. It counts and delays storage calls and times the requests.
 - `stats.ts` decides what counts as a difference: `bun test scripts/bench`.
 

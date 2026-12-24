@@ -22,7 +22,7 @@ const { values: flags, positionals } = parseArgs({
     latency: { type: "string", default: "0" },
     rounds: { type: "string", default: "5" },
     samples: { type: "string", default: "30" },
-    "cli-samples": { type: "string", default: "3" },
+    "cli-samples": { type: "string", default: "4" },
     concurrency: { type: "string", default: "8" },
     out: { type: "string" },
   },
@@ -63,12 +63,12 @@ function checkout(target: string): Side {
   if (!existsSync(tree)) {
     // In .git, not in the temp folder: on the disk of the repo, Bun can hardlink the 1.8 GB of node_modules instead of copying it.
     tree = join(mkdtempSync(join(resolve(repo, sh(repo, "git", "rev-parse", "--git-common-dir")), "bench-")), "agent-fs");
-    sh(repo, "git", "worktree", "add", "--detach", tree, target);
     worktrees.push(tree);
+    sh(repo, "git", "worktree", "add", "--detach", tree, target);
     sh(tree, process.execPath, "install", "--frozen-lockfile");
   }
   // The CLI is measured as npm ships it. The daemon runs from source, so preload.ts can reach the storage adapter.
-  sh(tree, process.execPath, "run", "build");
+  if (flags.transports.includes("cli")) sh(tree, process.execPath, "run", "build");
   return {
     label: target,
     tree,
@@ -143,6 +143,8 @@ const round3 = (value: number) => Number(value.toFixed(3));
 const runs = (s: Scenario, transport: Transport) =>
   transport === "cli" ? !!s.cli : transport === "mcp" ? !!s.op || s.name === "(no-op)" : !!(s.op || s.http);
 
+let seeded: string | undefined;
+
 /**
  * Measure every side on the same samples. The sides take turns call by call, so a busy machine slows all of them.
  * `suspects` limits the run to those ops, by the names in the result.
@@ -161,13 +163,13 @@ async function measure(sides: Side[], suspects?: string[]): Promise<BenchResult[
       .map((s) => ({ s, transport, name: `${transport} ${s.name}` }))
       .filter(({ name }) => !suspects || suspects.includes(name))));
   // Both sides start from the drive the base wrote, as a deploy of the change would.
-  const template = await seededHome(sides[0], size);
+  const template = (seeded ??= await seededHome(sides[0], size));
   const ops = sides.map((): Record<string, OpResult> => ({}));
   const load = loadavg()[0];
 
   for (let round = 0; round < rounds; round++) {
     const daemons: Daemon[] = [];
-    // The side that warms up last still has background work to finish when the first op starts, so they swap places every round.
+    // Whatever still favours the side that starts last evens out: they swap places every round.
     const order = sides.map((_, n) => (n + round) % sides.length);
     for (const n of order) {
       const side = sides[n];
@@ -183,13 +185,15 @@ async function measure(sides: Side[], suspects?: string[]): Promise<BenchResult[
     for (const s of scenarios.filter((s) => !s.writes && runs(s, "http"))) {
       for (let i = 0; i < 5; i++) for (const n of order) await call(daemons[n], "http", s, i, "");
     }
+    for (const daemon of daemons) await daemon.settle();
 
     for (const [b, { s, transport, name }] of batches.entries()) {
       if (batches[b - 1]?.transport !== transport) console.error(`round ${round + 1}/${rounds} ${transport} ${s.writes ? "writes" : "reads"}`);
       const samples = Number(transport === "cli" ? flags["cli-samples"] : flags.samples);
       const warmup = transport === "cli" ? 1 : 3;
       // Throughput is for the single report. A comparison spends its time on more rounds, and a parallel CLI only measures the client.
-      const burst = sides.length > 1 || transport === "cli" ? 0 : Math.max(samples, concurrency);
+      // A burst on a cached listing would measure the cache, so those ops have no throughput either.
+      const burst = sides.length > 1 || transport === "cli" || s.uncached ? 0 : Math.max(samples, concurrency);
       const dir = `/scratch/${transport}-${s.name.replace(/\W+/g, "-")}`;
       const results = ops.map((o) => (o[name] ??= { ms: [], serverMs: [], cpuMs: [], opsPerSec: [], calls: [] }));
       for (const n of order) {
@@ -266,7 +270,14 @@ const save = (name: string, content: string) => {
   console.error(`wrote ${name}`);
 };
 
+const names = buildScenarios(buildDataset("small")).map((s) => s.name);
+for (const [flag, known] of [["only", names], ["transports", ["http", "mcp", "cli"]]] as ["only" | "transports", string[]][]) {
+  const unknown = flags[flag].split(",").filter((value) => value && !known.includes(value));
+  if (unknown.length > 0) throw new Error(`--${flag} does not know ${unknown.join(", ")}. It knows ${known.join(", ")}`);
+}
+
 const [command, ...targets] = positionals;
+if (command && Number(flags.rounds) < 3) throw new Error("a comparison needs at least 3 rounds");
 if (!command) {
   await reportUncovered();
   const [result] = await measure([checkout(repo)]);
