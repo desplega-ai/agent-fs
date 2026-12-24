@@ -34,6 +34,7 @@ interface TestHarness {
   driveId: string;
   driveSlug: string;
   db: ReturnType<typeof createTestDb>;
+  s3: MockS3Client;
   /** Swap the API key the daemon resolves — lets tests act as other users. */
   setApiKey: (key: string) => void;
   stop: () => void;
@@ -64,6 +65,7 @@ function setup(): TestHarness {
     driveId: drives[0].id,
     driveSlug: drives[0].name,
     db,
+    s3,
     setApiKey: (key: string) => {
       currentApiKey = key;
     },
@@ -239,6 +241,39 @@ describe("IPC server — round-trip", () => {
     expect(rresp.open_read).toBeDefined();
     expect(Array.from(new Uint8Array(rresp.open_read.bytes))).toEqual(Array.from(bytes));
     expect(rresp.open_read.size).toBe(bytes.byteLength);
+  });
+
+  test("a write during OpenRead ends as a conflict for the reader, not as a lost update", async () => {
+    const write = (text: string, base_version: number | null): Promise<any> =>
+      roundTrip(harness.socketPath, {
+        op: "open_write",
+        drive: harness.driveSlug,
+        path: "/race.md",
+        base_version,
+        content_hash: "",
+        bytes: new TextEncoder().encode(text),
+      });
+    await write("old", null);
+    const getObject = harness.s3.getObject.bind(harness.s3);
+    let raced = false;
+    harness.s3.getObject = async (...args: Parameters<typeof getObject>) => {
+      const object = await getObject(...args);
+      if (!raced) {
+        raced = true;
+        expect((await write("from an agent", 1)).open_write.version).toBe(2);
+      }
+      return object;
+    };
+
+    const read: any = await roundTrip(harness.socketPath, {
+      op: "open_read",
+      drive: harness.driveSlug,
+      path: "/race.md",
+    });
+    expect(raced).toBe(true);
+    expect(Buffer.from(read.open_read.bytes).toString()).toBe("old");
+    expect(read.open_read.version).toBe(1);
+    expect((await write("old, edited", read.open_read.version)).error?.http_status).toBe(409);
   });
 
   test("GetAttr after a write returns size + version", async () => {

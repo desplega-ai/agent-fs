@@ -332,9 +332,11 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const key = getS3Key(orgId, driveId, path);
-      const object = await ctx.s3.getObject(key);
-      // Pull head metadata for version + hash. Falls back to nulls if missing.
+      // The version before the bytes: a write in between then makes the save of
+      // this reader a conflict. The other way round, old bytes would carry the
+      // new version, and the save would overwrite that write.
       const head = getHeadVersionRow({ db: ctx.db, driveId }, path);
+      const object = await ctx.s3.getObject(key);
       return {
         open_read: {
           bytes: object.body,
