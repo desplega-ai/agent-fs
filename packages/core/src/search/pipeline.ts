@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import { eq, and } from "drizzle-orm";
 import { Database } from "bun:sqlite";
 import { schema } from "../db/index.js";
@@ -7,9 +6,8 @@ import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { indexFile } from "./fts.js";
 import { chunkContent, type Chunk } from "./chunker.js";
 import { stripBase64 } from "./strip-base64.js";
-import { toUnitVector } from "./vectors.js";
+import { embedChunks } from "./vector-cache.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes } from "../config.js";
-import { EmbeddingProviderError } from "../errors.js";
 
 function getRawDb(db: DB): Database {
   return (db as any).$client as Database;
@@ -222,16 +220,7 @@ export async function indexFileEmbeddings(
     const status = skipped ? "skipped" : chunks.length === 0 && params.pageStarts === undefined ? null : "indexed";
 
     // 2. Generate and validate embeddings FIRST (before any DB writes)
-    const texts = chunks.map((c) => c.content);
-    const embeddings = chunks.length === 0
-      ? []
-      : await provider.embedDocuments(texts, { title: basename(params.path) });
-    if (embeddings.length !== chunks.length) {
-      throw new EmbeddingProviderError(
-        `Embedding provider returned ${embeddings.length} vectors for ${chunks.length} chunks`
-      );
-    }
-    const vectors = embeddings.map((values) => toUnitVector(values, provider.dimensions));
+    const vectors = await embedChunks(provider, params, chunks.map((c) => c.content));
     const pages = params.pageStarts === undefined ? undefined : chunkPages(chunks, params.pageStarts);
 
     const insertVec = raw.prepare(
