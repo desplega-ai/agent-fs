@@ -101,6 +101,9 @@ export function listDrivesForUser(
         eq(schema.driveMembers.userId, userId)
       )
     )
+    // The CLI falls back to the first drive when the user is not on the default
+    // one, so the order must not depend on the index SQLite picks.
+    .orderBy(schema.driveMembers.driveId)
     .all();
 }
 
@@ -114,17 +117,24 @@ export function listManageableDrives(
   orgId: string,
   userId: string
 ): Array<{ id: string; name: string; isDefault: boolean; myRole: Role | null }> {
-  const myRoles = new Map(
-    db
-      .select({ driveId: schema.driveMembers.driveId, role: schema.driveMembers.role })
-      .from(schema.driveMembers)
-      .where(eq(schema.driveMembers.userId, userId))
-      .all()
-      .map((m) => [m.driveId, m.role as Role] as const)
-  );
   const orgAdmin = getUserOrgRole(db, userId, orgId) === "admin";
-  return listDrives(db, orgId)
-    .map((d) => ({ ...d, myRole: myRoles.get(d.id) ?? null }))
+  return db
+    .select({
+      id: schema.drives.id,
+      name: schema.drives.name,
+      isDefault: schema.drives.isDefault,
+      myRole: schema.driveMembers.role,
+    })
+    .from(schema.drives)
+    .leftJoin(
+      schema.driveMembers,
+      and(
+        eq(schema.driveMembers.driveId, schema.drives.id),
+        eq(schema.driveMembers.userId, userId)
+      )
+    )
+    .where(eq(schema.drives.orgId, orgId))
+    .all()
     .filter((d) => orgAdmin || d.myRole === "admin");
 }
 

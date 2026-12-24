@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS org_members (
   PRIMARY KEY (org_id, user_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id);
+
 CREATE TABLE IF NOT EXISTS drives (
   id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL REFERENCES orgs(id),
@@ -237,6 +239,8 @@ CREATE TABLE IF NOT EXISTS drives (
   is_default INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_drives_org ON drives(org_id);
 
 CREATE TABLE IF NOT EXISTS drive_members (
   drive_id TEXT NOT NULL REFERENCES drives(id),
