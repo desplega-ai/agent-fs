@@ -339,16 +339,16 @@ describe("comment query plans", () => {
   /** The query plan of every comments and file_versions read that `run` sends to SQLite. */
   async function plansOf(run: () => Promise<unknown>): Promise<string[]> {
     const client = (ctx.db as any).$client;
-    const prepare = client.prepare;
+    const query = client.query;
     const statements = new Set<string>();
-    client.prepare = (text: string, ...rest: unknown[]) => {
+    client.query = (text: string, ...rest: unknown[]) => {
       if (/ from "(comments|file_versions)"/.test(text)) statements.add(text);
-      return prepare.call(client, text, ...rest);
+      return query.call(client, text, ...rest);
     };
     try {
       await run();
     } finally {
-      client.prepare = prepare;
+      client.query = query;
     }
     return [...statements].map((text) =>
       client.query(`EXPLAIN QUERY PLAN ${text}`).all().map((row: any) => row.detail).join("; "));
