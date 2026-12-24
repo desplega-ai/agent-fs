@@ -4,6 +4,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { createTestContext } from "../../test-utils.js";
 import { schema } from "../../db/index.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
+import { indexedContent } from "../../search/fts.js";
 import { write, writeRaw } from "../write.js";
 import { mv } from "../mv.js";
 
@@ -79,6 +80,23 @@ describe("mv and text embeddings", () => {
       expect(requests).toHaveLength(1);
     }, 20_000);
   }
+
+  test("plain text stored as .pdf keeps its search text when it moves", async () => {
+    const { ctx, release, settled, chunks } = setup();
+    const text = (path: string) => indexedContent(ctx.db, { path, driveId: ctx.driveId });
+    await write(ctx, { path: "/a.pdf", content: "not a real pdf" });
+    await mv(ctx, { from: "/a.pdf", to: "/b.pdf" });
+    expect(text("/b.pdf")).toBe("not a real pdf");
+    release();
+    expect(await settled("/b.pdf")).toBe("indexed");
+    expect(chunks("/b.pdf").map((c) => c.content)).toEqual(["not a real pdf"]);
+
+    // Without a provider every new file stays "pending", and a move has no embedding to catch up on.
+    ctx.embeddingProvider = undefined;
+    await write(ctx, { path: "/c.pdf", content: "still not a pdf" });
+    await mv(ctx, { from: "/c.pdf", to: "/d.pdf" });
+    expect(text("/d.pdf")).toBe("still not a pdf");
+  }, 20_000);
 
   test("an embedding that finishes during the move is kept, not repeated", async () => {
     const { ctx, s3, release, requests, settled, status, chunks } = setup();

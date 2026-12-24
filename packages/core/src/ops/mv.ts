@@ -106,7 +106,8 @@ export async function mv(
         imageStatus: schema.files.imageEmbeddingStatus,
         textStatus: schema.files.embeddingStatus,
       }).from(schema.files).where(and(eq(schema.files.path, from), eq(schema.files.driveId, ctx.driveId))).get();
-      const textPending = sourceFile?.textStatus === "pending";
+      // Without a provider "pending" is the lasting status of a file, not a job to start.
+      const textPending = !!ctx.embeddingProvider && sourceFile?.textStatus === "pending";
       removeFromIndex(ctx.db, { path: from, driveId: ctx.driveId });
       const preserveText = contentType === "application/pdf" || preserveImages;
       const extracted = preserveText && !textPending ? null : await extractIndexableText(obj.body, contentType);
@@ -134,7 +135,9 @@ export async function mv(
         }).where(and(eq(schema.files.path, to), eq(schema.files.driveId, ctx.driveId))).run();
         // A pending source has no job for the new path, so start one.
         if (extracted !== null && (!sameText || textPending)) {
-          await indexTextForSearch(ctx, to, extracted.text, extracted.pageStarts);
+          // Plain text stored under a .pdf name has no PDF text: keep what the index held.
+          const { text, pageStarts } = extracted.text || !content ? extracted : { text: content, pageStarts: undefined };
+          await indexTextForSearch(ctx, to, text, pageStarts);
         }
         if (preserveImages && sourceFile?.imageStatus === "pending") queueImageEmbeddings(ctx);
       } else {
