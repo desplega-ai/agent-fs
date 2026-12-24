@@ -35,7 +35,7 @@ Every read runs before the first write, so all three transports read the same dr
 
 ## How a comparison works
 
-Both sides start from the same drive, written by the base. Every round starts a fresh daemon for each side, and the two sides take turns call by call, so a busy machine slows both. Each round gives one ratio per op, the median over its call pairs.
+Both sides start from the same drive, written by the base. Every round starts a fresh daemon for each side, and the two sides take turns call by call, so a busy machine slows both. The side that starts first changes every round. Each round gives one ratio per op, the median over its call pairs.
 
 An op differs when the 99% interval of the rounds leaves out "no change" and the difference is at least 5%, in the caller's time, the daemon time or the CPU time. A different number of storage calls counts too. The ops that differ are then measured a second time with fresh daemons, and the report lists a difference only when it shows up again in the same measure and direction.
 

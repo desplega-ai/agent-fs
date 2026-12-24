@@ -167,18 +167,21 @@ async function measure(sides: Side[], suspects?: string[]): Promise<BenchResult[
 
   for (let round = 0; round < rounds; round++) {
     const daemons: Daemon[] = [];
-    for (const [n, side] of sides.entries()) {
+    // The side that warms up last still has background work to finish when the first op starts, so they swap places every round.
+    const order = sides.map((_, n) => (n + round) % sides.length);
+    for (const n of order) {
+      const side = sides[n];
       // The daemon and the CLI load the source again in every round.
       if (uncommitted(side.tree) !== side.changes) throw new Error(`${side.tree} changed during the run, so its rounds are not comparable`);
       const home = join(work, `home-${n}`);
       rmSync(home, { recursive: true, force: true });
       cpSync(template, home, { recursive: true });
-      daemons.push(await Daemon.start(side.tree, home, latencyMs));
+      daemons[n] = await Daemon.start(side.tree, home, latencyMs);
       daemons[n].signIn();
     }
     // A fresh daemon answers its first requests slowly. Without this pass the first ops of a run would carry that.
-    for (const daemon of daemons) {
-      for (const s of scenarios.filter((s) => !s.writes && runs(s, "http"))) for (let i = 0; i < 5; i++) await call(daemon, "http", s, i, "");
+    for (const s of scenarios.filter((s) => !s.writes && runs(s, "http"))) {
+      for (let i = 0; i < 5; i++) for (const n of order) await call(daemons[n], "http", s, i, "");
     }
 
     for (const [b, { s, transport, name }] of batches.entries()) {
@@ -189,7 +192,8 @@ async function measure(sides: Side[], suspects?: string[]): Promise<BenchResult[
       const burst = sides.length > 1 || transport === "cli" ? 0 : Math.max(samples, concurrency);
       const dir = `/scratch/${transport}-${s.name.replace(/\W+/g, "-")}`;
       const results = ops.map((o) => (o[name] ??= { ms: [], serverMs: [], cpuMs: [], opsPerSec: [], calls: [] }));
-      for (const daemon of daemons) {
+      for (const n of order) {
+        const daemon = daemons[n];
         for (let i = 0; i < warmup + samples + burst; i++) for (const c of s.prepare?.(i, dir) ?? []) await daemon.op(c);
         for (let i = 0; i < warmup; i++) await call(daemon, transport, s, i, dir);
         await daemon.idle();

@@ -48,7 +48,7 @@ export function runReport(result: BenchResult): string {
 }
 
 const percent = (ratio: number) => `${ratio >= 1 ? "+" : ""}${((ratio - 1) * 100).toFixed(0)}%`;
-const cell = (c: Comparison, confirmed: boolean) => (confirmed ? `**${percent(c.ratio)}** (${percent(c.low)} to ${percent(c.high)})` : "no change");
+const cell = (c: Comparison, confirmed: boolean) => (confirmed ? `**${percent(c.ratio)}** (${percent(c.low)} to ${percent(c.high)})` : "within noise");
 
 function compareOp(a: OpResult, b: OpResult, level: Level) {
   const time = compare(a.ms, b.ms, level);
