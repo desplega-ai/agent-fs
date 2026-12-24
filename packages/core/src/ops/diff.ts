@@ -75,7 +75,7 @@ export async function diff(
 ): Promise<DiffResult> {
   const path = normalizePath(params.path);
   // Get version records
-  const v1Record = ctx.db
+  const v1Record = await ctx.db
     .select()
     .from(schema.fileVersions)
     .where(
@@ -87,7 +87,7 @@ export async function diff(
     )
     .get();
 
-  const v2Record = ctx.db
+  const v2Record = await ctx.db
     .select()
     .from(schema.fileVersions)
     .where(

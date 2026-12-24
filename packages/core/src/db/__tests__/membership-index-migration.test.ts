@@ -1,12 +1,12 @@
-import "../setup-sqlite.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listDrivesForUser, listManageableDrives } from "../../identity/drives.js";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
+import { createTestDb, rawDb } from "../../test-utils.js";
 import { createDatabase } from "../index.js";
-import { CREATE_TABLES_SQL } from "../raw.js";
 
 const plan = (sqlite: Database, sql: string) =>
   (sqlite.query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail).join("\n");
@@ -49,20 +49,16 @@ test("an existing database gets the membership indexes, and org and drive lookup
   }
 });
 
-test("the drive list keeps its order by drive id, because the CLI falls back to the first drive", () => {
-  const db = createDatabase(":memory:");
-  try {
-    db.$client.exec(`
-      INSERT INTO users (id, email, api_key_hash, created_at) VALUES ('u', 'u@example.test', 'h', 1), ('v', 'v@example.test', 'i', 1);
-      INSERT INTO orgs (id, name, created_at) VALUES ('o', 'o', 1);
-      INSERT INTO org_members VALUES ('o', 'u', 'viewer'), ('o', 'v', 'admin');
-      INSERT INTO drives VALUES ('c', 'o', 'default', 1, 1), ('b', 'o', 'older', 0, 2), ('a', 'o', 'newer', 0, 3);
-      INSERT INTO drive_members VALUES ('b', 'u', 'editor'), ('a', 'u', 'admin'), ('b', 'v', 'admin');
-    `);
-    expect(listDrivesForUser(db, "o", "u").map((drive) => drive.id)).toEqual(["a", "b"]);
-    expect(listManageableDrives(db, "o", "u")).toEqual([{ id: "a", name: "newer", isDefault: false, myRole: "admin" }]);
-    expect(listManageableDrives(db, "o", "v").map(({ id, myRole }) => [id, myRole])).toEqual([["c", null], ["b", "admin"], ["a", null]]);
-  } finally {
-    db.$client.close();
-  }
+test("the drive list keeps its order by drive id, because the CLI falls back to the first drive", async () => {
+  const db = createTestDb();
+  for (const insert of [
+    "users (id, email, api_key_hash, created_at) VALUES ('u', 'u@example.test', 'h', 1), ('v', 'v@example.test', 'i', 1)",
+    "orgs (id, name, created_at) VALUES ('o', 'o', 1)",
+    "org_members (org_id, user_id, role) VALUES ('o', 'u', 'viewer'), ('o', 'v', 'admin')",
+    "drives (id, org_id, name, is_default, created_at) VALUES ('c', 'o', 'default', 1, 1), ('b', 'o', 'older', 0, 2), ('a', 'o', 'newer', 0, 3)",
+    "drive_members (drive_id, user_id, role) VALUES ('b', 'u', 'editor'), ('a', 'u', 'admin'), ('b', 'v', 'admin')",
+  ]) await rawDb(db).exec(`INSERT INTO ${insert}`);
+  expect((await listDrivesForUser(db, "o", "u")).map((drive) => drive.id)).toEqual(["a", "b"]);
+  expect(await listManageableDrives(db, "o", "u")).toEqual([{ id: "a", name: "newer", isDefault: false, myRole: "admin" }]);
+  expect((await listManageableDrives(db, "o", "v")).map(({ id, myRole }) => [id, myRole])).toEqual([["c", null], ["b", "admin"], ["a", null]]);
 });

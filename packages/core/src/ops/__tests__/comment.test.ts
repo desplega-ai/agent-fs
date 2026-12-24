@@ -3,8 +3,8 @@ import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { eq } from "drizzle-orm";
-import { createDatabase, schema } from "../../db/index.js";
-import { MockS3Client } from "../../test-utils.js";
+import { schema } from "../../db/index.js";
+import { createTestDb, MockS3Client, onPostgres } from "../../test-utils.js";
 import type { OpContext } from "../types.js";
 import {
   commentAdd,
@@ -33,26 +33,26 @@ let ctxB: OpContext;
 let ctxOtherDrive: OpContext;
 let ctxOtherOrg: OpContext;
 
-beforeAll(() => {
-  const db = createDatabase(TEST_DB);
+beforeAll(async () => {
+  const db = createTestDb(TEST_DB);
   const now = new Date();
 
   // Seed FK data
-  db.insert(schema.users).values({ id: USER_A, email: "a@test.com", apiKeyHash: "a", createdAt: now }).run();
-  db.insert(schema.users).values({ id: USER_B, email: "b@test.com", apiKeyHash: "b", createdAt: now }).run();
-  db.insert(schema.users).values({ id: USER_C, email: "c@test.com", apiKeyHash: "c", createdAt: now }).run();
-  db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
-  db.insert(schema.orgs).values({ id: OTHER_ORG_ID, name: "Other Org", createdAt: now }).run();
-  db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
-  db.insert(schema.drives).values({ id: OTHER_DRIVE_ID, orgId: ORG_ID, name: "second", isDefault: false, createdAt: now }).run();
-  db.insert(schema.drives).values({ id: OTHER_ORG_DRIVE_ID, orgId: OTHER_ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
-  db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_A, role: "admin" }).run();
-  db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_B, role: "editor" }).run();
-  db.insert(schema.orgMembers).values({ orgId: OTHER_ORG_ID, userId: USER_C, role: "admin" }).run();
-  db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_A, role: "admin" }).run();
-  db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_B, role: "editor" }).run();
-  db.insert(schema.driveMembers).values({ driveId: OTHER_DRIVE_ID, userId: USER_A, role: "admin" }).run();
-  db.insert(schema.driveMembers).values({ driveId: OTHER_ORG_DRIVE_ID, userId: USER_C, role: "admin" }).run();
+  await db.insert(schema.users).values({ id: USER_A, email: "a@test.com", apiKeyHash: "a", createdAt: now }).run();
+  await db.insert(schema.users).values({ id: USER_B, email: "b@test.com", apiKeyHash: "b", createdAt: now }).run();
+  await db.insert(schema.users).values({ id: USER_C, email: "c@test.com", apiKeyHash: "c", createdAt: now }).run();
+  await db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
+  await db.insert(schema.orgs).values({ id: OTHER_ORG_ID, name: "Other Org", createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: OTHER_DRIVE_ID, orgId: ORG_ID, name: "second", isDefault: false, createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: OTHER_ORG_DRIVE_ID, orgId: OTHER_ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
+  await db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_A, role: "admin" }).run();
+  await db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_B, role: "editor" }).run();
+  await db.insert(schema.orgMembers).values({ orgId: OTHER_ORG_ID, userId: USER_C, role: "admin" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_A, role: "admin" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_B, role: "editor" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: OTHER_DRIVE_ID, userId: USER_A, role: "admin" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: OTHER_ORG_DRIVE_ID, userId: USER_C, role: "admin" }).run();
 
   // S3 client is not used by comment ops — pass null cast
   const nullS3 = null as any;
@@ -235,7 +235,7 @@ describe("commentList", () => {
       path: "relative-prefix/a.md",
       body: "relative",
     });
-    ctx.db
+    await ctx.db
       .update(schema.comments)
       .set({ path: "relative-prefix/a.md" })
       .where(eq(schema.comments.id, relative.id))
@@ -330,12 +330,11 @@ describe("commentList", () => {
       dispatchOp(ctx, "comment-list", {
         path: "/docs/readme.md",
         pathPrefix: "/docs/",
-      })
-    ).rejects.toThrow("path and pathPrefix cannot be used together");
+      })).rejects.toThrow("path and pathPrefix cannot be used together");
   });
 });
 
-describe("comment query plans", () => {
+describe.skipIf(onPostgres)("comment query plans", () => {
   /** The query plan of every comments and file_versions read that `run` sends to SQLite. */
   async function plansOf(run: () => Promise<unknown>): Promise<string[]> {
     const client = (ctx.db as any).$client;
@@ -355,7 +354,7 @@ describe("comment query plans", () => {
   }
 
   test("reads replies by parent and roots by path, never every comment in the org", async () => {
-    ctx.db.insert(schema.fileVersions).values({
+    await ctx.db.insert(schema.fileVersions).values({
       path: "/plans.md", driveId: DRIVE_ID, version: 1, s3VersionId: "v1", author: USER_A, operation: "write", createdAt: new Date(),
     }).run();
     const root = await commentAdd(ctx, { path: "/plans.md", body: "root" });
@@ -510,7 +509,7 @@ describe("events", () => {
     await commentDelete(ctx, { id: toDelete.id });
 
     // Verify events exist
-    const events = ctx.db
+    const events = await ctx.db
       .select()
       .from(schema.events)
       .where(
@@ -568,7 +567,7 @@ describe("cross-tenant comment scoping", () => {
     // drive (simulates tampered or legacy data) — scoped reply queries must
     // exclude it.
     const now = new Date();
-    ctx.db
+    await ctx.db
       .insert(schema.comments)
       .values({
         id: "forged-cross-drive-reply",
@@ -602,7 +601,7 @@ describe("cross-tenant comment scoping", () => {
 
     // Deleting the root cascades only within the drive — forged row untouched
     await commentDelete(ctx, { id: root.id });
-    const forged = ctx.db
+    const forged = await ctx.db
       .select()
       .from(schema.comments)
       .where(eq(schema.comments.id, "forged-cross-drive-reply"))

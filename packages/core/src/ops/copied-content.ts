@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { indexedContent } from "../search/fts.js";
 import type { OpContext } from "./types.js";
 import { mayHoldText, readForSearch } from "./read-for-search.js";
 import { getHeadVersionRow, getS3Key } from "./versioning.js";
@@ -20,12 +19,12 @@ export async function copiedContent(
   params: { from: string; to: string; etag: string | undefined; contentType: string; needText: boolean }
 ): Promise<{ contentHash: string; body: Uint8Array | null }> {
   const { from, to, etag, contentType, needText } = params;
-  const recorded = getHeadVersionRow(ctx, from);
+  const recorded = await getHeadVersionRow(ctx, from);
   if (etag && recorded?.contentHash && recorded.etag === etag) {
     const { contentHash } = recorded;
     if (!needText || !mayHoldText(contentType)) return { contentHash, body: null };
     // The search copy of a PDF or an HTML page is not the file, and one left by a crash can be older: the hash tells.
-    const text = indexedContent(ctx.db, { path: from, driveId: ctx.driveId });
+    const text = await ctx.db.search.documentContent({ path: from, driveId: ctx.driveId });
     const body = text === null ? null : new TextEncoder().encode(text);
     if (body && sha256(body) === contentHash) return { contentHash, body };
   }

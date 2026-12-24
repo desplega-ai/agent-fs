@@ -17,10 +17,10 @@ export function eventRoutes(db: DB, heartbeatMs = HEARTBEAT_MS, presence?: Prese
   const router = new Hono<AppEnv>();
   const streams = new Map<string, number>();
 
-  router.get("/:orgId/drives/:driveId/events", (c) => {
+  router.get("/:orgId/drives/:driveId/events", async (c) => {
     const userId = c.get("user").id;
     const apiKey = c.req.header("Authorization")!.slice(7);
-    const { driveId } = resolveContext(db, {
+    const { driveId } = await resolveContext(db, {
       userId,
       orgId: c.req.param("orgId"),
       driveId: c.req.param("driveId"),
@@ -99,16 +99,17 @@ export function eventRoutes(db: DB, heartbeatMs = HEARTBEAT_MS, presence?: Prese
             data: JSON.stringify(event),
           }));
         });
-        timer = setInterval(() => {
-          const user = getUserByApiKey(db, apiKey);
+        timer = setInterval(async () => {
           try {
+            const user = await getUserByApiKey(db, apiKey);
             if (!user || user.id !== userId) throw new Error("Event stream authorization revoked");
-            resolveContext(db, { userId, orgId: c.req.param("orgId"), driveId });
+            await resolveContext(db, { userId, orgId: c.req.param("orgId"), driveId });
           } catch {
             abort();
             return;
           }
-          enqueue(() => stream.write(": ping\n\n"));
+          // The stream may have ended while the checks ran.
+          if (!cleaned) enqueue(() => stream.write(": ping\n\n"));
         }, heartbeatMs);
         await pending;
         await done;

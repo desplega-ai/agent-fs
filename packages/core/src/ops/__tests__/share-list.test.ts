@@ -11,7 +11,7 @@ import type { ShareCreateResult } from "../share.js";
 import type { ShareListItem, ShareListResult } from "../share-list.js";
 import type { OpContext } from "../types.js";
 
-let t: ReturnType<typeof createTestContext>;
+let t: Awaited<ReturnType<typeof createTestContext>>;
 /** Org A: D1 (default, t's drive) and D2. Org B: creator's personal org with D3. */
 let d2: string;
 let orgB: string;
@@ -32,36 +32,36 @@ async function list(c: OpContext, params: Record<string, unknown> = {}) {
 
 const ids = (r: ShareListResult) => r.shares.map((s) => s.id).sort();
 
-function addOrgMember(orgId: string, userId: string, role: "viewer" | "editor" | "admin") {
-  t.db.insert(schema.orgMembers).values({ orgId, userId, role }).run();
+async function addOrgMember(orgId: string, userId: string, role: "viewer" | "editor" | "admin") {
+  await t.db.insert(schema.orgMembers).values({ orgId, userId, role }).run();
 }
 
 beforeEach(async () => {
-  t = createTestContext();
-  const mk = (email: string) => createUser(t.db, { email: email + "@example.com" }).user.id;
+  t = await createTestContext();
+  const mk = async (email: string) => (await createUser(t.db, { email: email + "@example.com" })).user.id;
   users = {
-    creator: mk("creator"),
-    peer: mk("peer"),
-    driveAdmin: mk("drive-admin"),
-    orgAdmin: mk("org-admin"),
-    outsider: mk("outsider"),
+    creator: await mk("creator"),
+    peer: await mk("peer"),
+    driveAdmin: await mk("drive-admin"),
+    orgAdmin: await mk("org-admin"),
+    outsider: await mk("outsider"),
   };
   await t.db.update(schema.users).set({ displayName: "Cre Ator" }).where(eq(schema.users.id, users.creator)).run();
 
-  d2 = createDrive(t.db, { orgId: t.orgId, name: "second", creatorUserId: t.userId }).id;
-  addOrgMember(t.orgId, users.creator, "editor");
-  addOrgMember(t.orgId, users.peer, "viewer");
-  addOrgMember(t.orgId, users.driveAdmin, "editor");
-  addOrgMember(t.orgId, users.orgAdmin, "admin");
-  addOrgMember(t.orgId, users.outsider, "viewer");
-  setDriveMember(t.db, { driveId: t.driveId, userId: users.creator, role: "editor" });
-  setDriveMember(t.db, { driveId: d2, userId: users.creator, role: "viewer" });
-  setDriveMember(t.db, { driveId: t.driveId, userId: users.peer, role: "viewer" });
-  setDriveMember(t.db, { driveId: t.driveId, userId: users.driveAdmin, role: "admin" });
-  setDriveMember(t.db, { driveId: t.driveId, userId: users.orgAdmin, role: "viewer" });
+  d2 = (await createDrive(t.db, { orgId: t.orgId, name: "second", creatorUserId: t.userId })).id;
+  await addOrgMember(t.orgId, users.creator, "editor");
+  await addOrgMember(t.orgId, users.peer, "viewer");
+  await addOrgMember(t.orgId, users.driveAdmin, "editor");
+  await addOrgMember(t.orgId, users.orgAdmin, "admin");
+  await addOrgMember(t.orgId, users.outsider, "viewer");
+  await setDriveMember(t.db, { driveId: t.driveId, userId: users.creator, role: "editor" });
+  await setDriveMember(t.db, { driveId: d2, userId: users.creator, role: "viewer" });
+  await setDriveMember(t.db, { driveId: t.driveId, userId: users.peer, role: "viewer" });
+  await setDriveMember(t.db, { driveId: t.driveId, userId: users.driveAdmin, role: "admin" });
+  await setDriveMember(t.db, { driveId: t.driveId, userId: users.orgAdmin, role: "viewer" });
 
-  orgB = listUserOrgs(t.db, users.creator).find((o) => o.id !== t.orgId)!.id;
-  d3 = listDrives(t.db, orgB)[0].id;
+  orgB = (await listUserOrgs(t.db, users.creator)).find((o) => o.id !== t.orgId)!.id;
+  d3 = (await listDrives(t.db, orgB))[0].id;
 
   await dispatchOp(t.ctx, "write", { path: "/a/b.md", content: "b" });
   await dispatchOp(t.ctx, "write", { path: "/a/c.md", content: "c" });
@@ -169,8 +169,8 @@ describe("share-list scope mine", () => {
   test("drops the links of a drive the caller has left", async () => {
     await share(as(users.creator), "/a/b.md");
     const two = await share(as(users.creator, { driveId: d2 }), "/a/b.md");
-    t.db.delete(schema.driveMembers).where(eq(schema.driveMembers.userId, users.creator)).run();
-    setDriveMember(t.db, { driveId: t.driveId, userId: users.creator, role: "editor" });
+    await t.db.delete(schema.driveMembers).where(eq(schema.driveMembers.userId, users.creator)).run();
+    await setDriveMember(t.db, { driveId: t.driveId, userId: users.creator, role: "editor" });
     const r = await list(as(users.creator), { scope: "mine" });
     expect(ids(r)).not.toContain(two.id);
     expect(r.total).toBe(1);
@@ -251,9 +251,9 @@ describe("share-list status", () => {
     await dispatchOp(t.ctx, "share-revoke", { id: revoked.id });
     await dispatchOp(t.ctx, "share-revoke", { id: revokedAndExpired.id });
     const past = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
-    t.db.update(schema.shares).set({ expiresAt: past }).where(eq(schema.shares.id, expired.id)).run();
-    t.db.update(schema.shares).set({ expiresAt: past }).where(eq(schema.shares.id, revokedAndExpired.id)).run();
-    t.db.update(schema.shares).set({ views: 2 }).where(eq(schema.shares.id, exhausted.id)).run();
+    await t.db.update(schema.shares).set({ expiresAt: past }).where(eq(schema.shares.id, expired.id)).run();
+    await t.db.update(schema.shares).set({ expiresAt: past }).where(eq(schema.shares.id, revokedAndExpired.id)).run();
+    await t.db.update(schema.shares).set({ views: 2 }).where(eq(schema.shares.id, exhausted.id)).run();
     return { active, forever, revoked, revokedAndExpired, expired, exhausted };
   }
 

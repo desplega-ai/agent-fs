@@ -7,7 +7,7 @@ import { normalizePath } from "./paths.js";
 import { detectMimeType, htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
-import { clearSearchData, indexBytesForSearch } from "./search-index.js";
+import { clearSearchData, createIndexedVersion } from "./search-index.js";
 import { getMaxUploadBytes } from "../config.js";
 import { NotFoundError, PermissionDeniedError, UnsupportedOperation, ValidationError } from "../errors.js";
 import { supportsMultipartUpload } from "../storage/adapter.js";
@@ -41,9 +41,9 @@ function adapter(ctx: OpContext, op: string): StorageAdapter & MultipartUploadAd
 }
 
 /** The caller's own upload at `path`, or NOT_FOUND / PERMISSION_DENIED. */
-function assertOwnUpload(ctx: OpContext, path: string, uploadId: string): void {
+async function assertOwnUpload(ctx: OpContext, path: string, uploadId: string): Promise<void> {
   const t = schema.multipartUploads;
-  const row = ctx.db
+  const row = await ctx.db
     .select({ userId: t.userId })
     .from(t)
     .where(and(eq(t.orgId, ctx.orgId), eq(t.driveId, ctx.driveId), eq(t.path, path), eq(t.uploadId, uploadId)))
@@ -61,9 +61,9 @@ function assertOwnUpload(ctx: OpContext, path: string, uploadId: string): void {
   }
 }
 
-function forgetUpload(ctx: OpContext, path: string, uploadId: string): void {
+async function forgetUpload(ctx: OpContext, path: string, uploadId: string): Promise<void> {
   const t = schema.multipartUploads;
-  ctx.db
+  await ctx.db
     .delete(t)
     .where(and(eq(t.orgId, ctx.orgId), eq(t.driveId, ctx.driveId), eq(t.path, path), eq(t.uploadId, uploadId)))
     .run();
@@ -92,10 +92,10 @@ export async function uploadStart(ctx: OpContext, params: { path: string; size: 
   const path = normalizePath(params.path);
   assertSize(params.size);
   // Fail before the client sends gigabytes; upload-finish checks again with the real size.
-  assertDriveBudget(ctx, params.size, [path]);
+  await assertDriveBudget(ctx, params.size, [path]);
   const partSize = Math.max(MIN_PART_SIZE, Math.ceil(params.size / MAX_PARTS / 1024 ** 2) * 1024 ** 2);
   const uploadId = await s3.createMultipartUpload(getS3Key(ctx.orgId, ctx.driveId, path), detectMimeType(path));
-  ctx.db
+  await ctx.db
     .insert(schema.multipartUploads)
     .values({ orgId: ctx.orgId, driveId: ctx.driveId, path, uploadId, userId: ctx.userId, createdAt: new Date() })
     .run();
@@ -112,7 +112,7 @@ export async function uploadStart(ctx: OpContext, params: { path: string; size: 
 export async function uploadPartUrl(ctx: OpContext, params: { path: string; uploadId: string; partNumber: number }) {
   const s3 = adapter(ctx, "upload-part-url");
   const path = normalizePath(params.path);
-  assertOwnUpload(ctx, path, params.uploadId);
+  await assertOwnUpload(ctx, path, params.uploadId);
   const url = await s3.getPresignedUploadPartUrl(getS3Key(ctx.orgId, ctx.driveId, path), params.uploadId, params.partNumber, PART_URL_EXPIRES_IN);
   return {
     url,
@@ -128,9 +128,9 @@ export async function uploadAbort(ctx: OpContext, params: { path: string; upload
   // Under the path lock, so an abort sent while upload-finish runs (say, after a
   // client timeout) waits for it, then finds the upload gone: committed data stays.
   return withPathLock(ctx.driveId, [path], async () => {
-    assertOwnUpload(ctx, path, params.uploadId);
+    await assertOwnUpload(ctx, path, params.uploadId);
     await s3.abortMultipartUpload(getS3Key(ctx.orgId, ctx.driveId, path), params.uploadId);
-    forgetUpload(ctx, path, params.uploadId);
+    await forgetUpload(ctx, path, params.uploadId);
     return { aborted: true, path, uploadId: params.uploadId };
   });
 }
@@ -143,7 +143,7 @@ export async function uploadFinish(
   const path = normalizePath(params.path);
   const key = getS3Key(ctx.orgId, ctx.driveId, path);
   assertSize(params.size);
-  assertOwnUpload(ctx, path, params.uploadId);
+  await assertOwnUpload(ctx, path, params.uploadId);
 
   // Storage owns the part list; the client only states the size it sent.
   const parts = await s3.listUploadedParts(key, params.uploadId);
@@ -161,37 +161,37 @@ export async function uploadFinish(
 
   return withPathLock(ctx.driveId, [path], async () => {
     // Again under the lock: an abort may have run while the parts were listed.
-    assertOwnUpload(ctx, path, params.uploadId);
+    await assertOwnUpload(ctx, path, params.uploadId);
     if (params.expectedVersion !== undefined) {
       await assertExpectedVersion(ctx, path, params.expectedVersion);
     }
-    assertDriveBudget(ctx, size, [path]);
+    await assertDriveBudget(ctx, size, [path]);
 
-    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async () => {
+    return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       const result = await s3.completeMultipartUpload(key, params.uploadId, parts);
-      forgetUpload(ctx, path, params.uploadId);
+      await forgetUpload(ctx, path, params.uploadId);
       // One read for the hash and the index. Files under the raw cap are indexed like a
       // raw write; bigger ones (video, archives) are hashed as a stream, never held in
       // memory, and drop the old version's index.
       const body = size <= getMaxUploadBytes() ? (await s3.getObject(key, result.versionId)).body : null;
       const contentHash = body ? await sha256InSteps(body) : await s3.hashObject(key, result.versionId);
       const contentType = detectMimeType(path);
-      const page = body ? await htmlPageText(body, contentType) : undefined;
-      const version = await createVersion(ctx, {
+      const stored = {
         path,
         s3VersionId: result.versionId ?? "",
-        operation: "write",
+        operation: "write" as const,
         message: params.message,
         size,
         etag: result.etag,
         contentType,
         contentHash,
-      });
-      if (body) {
-        await indexBytesForSearch(ctx, path, body, contentType, page);
-      } else {
-        clearSearchData(ctx, path, "all");
-      }
+      };
+      const version = body
+        ? await createIndexedVersion(ctx, stored, body, settle, await htmlPageText(body, contentType))
+        : await createVersion(ctx, stored, async () => {
+            await clearSearchData(ctx, path, "all");
+            await settle();
+          });
       return { version, path, size, contentHash, deduped: false };
     });
   });

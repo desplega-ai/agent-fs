@@ -11,7 +11,7 @@ export async function log(
   const limit = params.limit ?? 50;
   const path = normalizePath(params.path);
 
-  const rows = ctx.db
+  const rows = await ctx.db
     .select()
     .from(schema.fileVersions)
     .where(

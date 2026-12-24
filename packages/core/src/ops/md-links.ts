@@ -73,11 +73,11 @@ export function resolveLinkTarget(docPath: string, target: string): string | nul
  * time. A target counts as present when a live file sits at the path or under
  * it as a folder. Never throws: a failed check only drops the warning.
  */
-export function findMissingLinkTargets(
+export async function findMissingLinkTargets(
   ctx: OpContext,
   docPath: string,
   markdown: string
-): WriteLinkWarning[] {
+): Promise<WriteLinkWarning[]> {
   const byPath = new Map<string, string>();
   const seen = new Set<string>();
   for (const link of extractMarkdownLinkTargets(markdown)) {
@@ -96,7 +96,7 @@ export function findMissingLinkTargets(
   const warnings: WriteLinkWarning[] = [];
   for (const [resolvedPath, link] of byPath) {
     try {
-      if (!pathExists(ctx, resolvedPath)) {
+      if (!await pathExists(ctx, resolvedPath)) {
         warnings.push({
           link,
           resolvedPath,
@@ -110,9 +110,9 @@ export function findMissingLinkTargets(
   return warnings;
 }
 
-function pathExists(ctx: OpContext, path: string): boolean {
+async function pathExists(ctx: OpContext, path: string): Promise<boolean> {
   const { files } = schema;
-  const row = ctx.db
+  const row = await ctx.db
     .select({ path: files.path })
     .from(files)
     .where(

@@ -23,7 +23,7 @@ describe("configured raw upload limits", () => {
       env: Record<string, string>;
     };
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = fly.env.AGENT_FS_MAX_UPLOAD_BYTES;
-    const { db, s3, apiKey, orgId, driveId } = createTestContext();
+    const { db, s3, apiKey, orgId, driveId } = await createTestContext();
     const app = createApp(db, s3);
     expect(getConfig().server.maxUploadBytes).toBe(200 * MiB);
     const server = Bun.serve({
@@ -55,7 +55,7 @@ describe("configured raw upload limits", () => {
 
   test("HTTP accepts more than 50 MiB and advertises the same limit", async () => {
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = String(51 * MiB);
-    const { db, s3, apiKey, orgId, driveId } = createTestContext();
+    const { db, s3, apiKey, orgId, driveId } = await createTestContext();
     const app = createApp(db, s3);
     const health = await (await app.request("/health")).json();
     expect(health.maxUploadBytes).toBe(51 * MiB);
@@ -78,7 +78,7 @@ describe("configured raw upload limits", () => {
 
   test("raising the raw cap keeps non-raw requests at the default cap", async () => {
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = String(100 * MiB);
-    const { db, s3, orgId, driveId } = createTestContext();
+    const { db, s3, orgId, driveId } = await createTestContext();
     const app = createApp(db, s3);
     for (const [method, path] of [
       ["POST", "/auth/register"],
@@ -105,7 +105,7 @@ describe("configured raw upload limits", () => {
   });
 
   test("served health OpenAPI schema includes the upload limit", async () => {
-    const { db, s3, apiKey } = createTestContext();
+    const { db, s3, apiKey } = await createTestContext();
     const app = createApp(db, s3);
     const response = await app.request("/docs/openapi.json", {
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -123,7 +123,7 @@ describe("configured raw upload limits", () => {
 
   test("HTTP counts streamed bytes without Content-Length at a lowered limit", async () => {
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = "4";
-    const { db, s3, apiKey, orgId, driveId } = createTestContext();
+    const { db, s3, apiKey, orgId, driveId } = await createTestContext();
     const app = createApp(db, s3);
     const path = `/orgs/${orgId}/drives/${driveId}/files/small.bin/raw`;
     for (const size of [4, 5]) {
@@ -140,13 +140,13 @@ describe("configured raw upload limits", () => {
 
   test("embedded raw writes enforce the configured boundary and accurate error", async () => {
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = String(1.5 * MiB);
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     expect((await writeRaw(ctx, { path: "/boundary.bin", bytes: new Uint8Array(1.5 * MiB) })).size).toBe(1.5 * MiB);
     await expect(writeRaw(ctx, { path: "/too-large.bin", bytes: new Uint8Array(1.5 * MiB + 1) })).rejects.toThrow("1.5MB limit");
   });
 
   test("unset and invalid use the 100 MiB raw cap", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     for (const value of [undefined, "invalid"]) {
       if (value === undefined) delete process.env.AGENT_FS_MAX_UPLOAD_BYTES;
       else process.env.AGENT_FS_MAX_UPLOAD_BYTES = value;
@@ -157,7 +157,7 @@ describe("configured raw upload limits", () => {
 
   test("raising raw cap preserves the JSON write 10 MiB cap", async () => {
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = String(100 * MiB);
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(write(ctx, { path: "/large.txt", content: "x".repeat(10 * MiB + 1) })).rejects.toThrow("10MB limit");
   });
 });

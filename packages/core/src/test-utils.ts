@@ -1,16 +1,14 @@
-import "./db/setup-sqlite.js";
-
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Database } from "bun:sqlite";
-import * as sqliteVec from "sqlite-vec";
-import { CREATE_TABLES_SQL, VIRTUAL_TABLE_SQL } from "./db/raw.js";
+import { sql } from "drizzle-orm";
+import type { SqlParam } from "@/storage";
+import { openSqliteDatabase, type SqliteDatabase } from "@/storage-sqlite";
 import { createUser, resolveUserByEmail } from "./identity/users.js";
 import { listUserOrgs } from "./identity/orgs.js";
 import { listDrives } from "./identity/drives.js";
 import { acceptInvite, getInviteByToken } from "./identity/invites.js";
-import { openDrizzle, type DB } from "./db/index.js";
+import type { DB } from "./db/index.js";
 import type { OpContext } from "./ops/types.js";
 import type {
   StorageAdapter,
@@ -36,18 +34,51 @@ export async function isMinioAvailable(): Promise<boolean> {
   }
 }
 
+// scripts/test-postgres.ts runs the tests that work on both engines a second time.
+const postgresUrl = process.env.AGENT_FS_TEST_POSTGRES_URL;
+export const onPostgres = !!postgresUrl;
+const createPostgresDb = postgresUrl && (await import("./test-postgres.js")).postgresTestDatabases(postgresUrl);
+
 /**
- * Create an in-memory SQLite database with full schema for testing.
+ * Create an empty database with full schema for testing: SQLite, in memory
+ * unless `path` names a file, or Postgres with AGENT_FS_TEST_POSTGRES_URL set. The type is SQLite's, for the
+ * tests that need its `$client` and never run on Postgres.
  */
-export function createTestDb(): DB {
-  const sqlite = new Database(":memory:");
-  sqlite.exec("PRAGMA busy_timeout=5000;");
-  sqliteVec.load(sqlite);
-  sqlite.exec("PRAGMA journal_mode=WAL;");
-  sqlite.exec("PRAGMA foreign_keys=ON;");
-  sqlite.exec(CREATE_TABLES_SQL);
-  sqlite.exec(VIRTUAL_TABLE_SQL);
-  return openDrizzle(sqlite);
+export function createTestDb(path = ":memory:"): SqliteDatabase {
+  return createPostgresDb ? (createPostgresDb() as unknown as SqliteDatabase) : openSqliteDatabase(path);
+}
+
+/** Runs SQL text with `?` placeholders on the engine under test. */
+export function rawDb(db: DB) {
+  const prepare = (text: string) => {
+    const parts = text.split("?").map((part) => sql.raw(part));
+    const bind = (params: unknown[]) => sql.join(parts.flatMap((part, i) => (i === 0 ? [part] : [sql`${params[i - 1]}`, part])));
+    return {
+      get: async (...params: unknown[]): Promise<unknown> => (await db.get(bind(params))) ?? null,
+      all: async (...params: unknown[]): Promise<unknown[]> => db.all(bind(params)),
+      run: async (...params: unknown[]): Promise<void> => void (await db.run(bind(params))),
+    };
+  };
+  return { prepare, query: prepare, exec: (text: string) => prepare(text).run() };
+}
+
+/** The stored vectors, in no particular order. */
+export async function storedVectors(db: DB): Promise<number[][]> {
+  const rows = (await rawDb(db).query("SELECT embedding FROM chunk_vectors").all()) as { embedding: string | Uint8Array }[];
+  return rows.map(({ embedding }) =>
+    typeof embedding === "string" ? JSON.parse(embedding) : Array.from(new Float32Array(embedding.slice().buffer))
+  );
+}
+
+/** Every statement `db` runs from now on. */
+export function recordQueries(db: DB): { sql: string; params: SqlParam[] }[] {
+  const queries: { sql: string; params: SqlParam[] }[] = [];
+  const execute = db.client.execute.bind(db.client);
+  db.client.execute = (sql, params, mode) => {
+    queries.push({ sql, params: [...params] });
+    return execute(sql, params, mode);
+  };
+  return queries;
 }
 
 /** A SigV4 X-Amz-Date value, so callers can read a mock URL's deadline as they would a real one. */
@@ -320,28 +351,28 @@ export class MockS3Client implements StorageAdapter, MultipartUploadAdapter {
 /**
  * Create a full test context with DB, mock S3, and a pre-created user/org/drive.
  */
-export function createTestContext(opts?: {
+export async function createTestContext(opts?: {
   versioningEnabled?: boolean;
   /** Force adapter capabilities (e.g. `{ versioning: false }`) for gating tests. */
   capabilities?: Partial<StorageCapabilities>;
-}): {
+}): Promise<{
   ctx: OpContext;
-  db: DB;
+  db: SqliteDatabase;
   s3: MockS3Client;
   userId: string;
   orgId: string;
   driveId: string;
   apiKey: string;
-} {
+}> {
   const db = createTestDb();
   const s3 = new MockS3Client({
     versioningEnabled: opts?.versioningEnabled ?? false,
     capabilities: opts?.capabilities,
   });
 
-  const { user, apiKey } = createUser(db, { email: "test@example.com" });
-  const orgs = listUserOrgs(db, user.id);
-  const drives = listDrives(db, orgs[0].id);
+  const { user, apiKey } = await createUser(db, { email: "test@example.com" });
+  const orgs = await listUserOrgs(db, user.id);
+  const drives = await listDrives(db, orgs[0].id);
 
   const ctx: OpContext = {
     db,
@@ -395,10 +426,10 @@ export function createTestConfigDir(): { dir: string; cleanup: () => void } {
  * invitee would with their own key. For tests whose subject is not the invite
  * flow itself but that need the invitee in the org.
  */
-export function acceptInviteAsInvitee(db: DB, token: string) {
-  const invite = getInviteByToken(db, token);
+export async function acceptInviteAsInvitee(db: DB, token: string) {
+  const invite = await getInviteByToken(db, token);
   if (!invite) throw new Error("acceptInviteAsInvitee: no open invite for this token");
-  const lookup = resolveUserByEmail(db, invite.email);
+  const lookup = await resolveUserByEmail(db, invite.email);
   if (lookup.kind !== "found") throw new Error(`acceptInviteAsInvitee: no single account for ${invite.email}`);
   return acceptInvite(db, { token, userId: lookup.user.id });
 }

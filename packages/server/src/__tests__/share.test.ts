@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll, setSystemTime } from "bun:test";
-import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { createUser, setDriveMember } from "../../../core/src/index.js";
 import { generateShareToken, hashShareToken } from "../../../core/src/ops/share.js";
 import { AgentS3Client } from "../../../core/src/s3/client.js";
@@ -67,11 +67,10 @@ async function share(h: Harness, path: string, extra: Record<string, unknown> = 
   };
 }
 
-const sqlite = (h: Harness) => (h.db as any).$client as import("bun:sqlite").Database;
-const shareRow = (h: Harness, id: string) =>
-  sqlite(h).prepare("SELECT * FROM shares WHERE id = ?").get(id) as Record<string, any>;
+const shareRow = async (h: Harness, id: string) =>
+  (await rawDb(h.db).prepare("SELECT * FROM shares WHERE id = ?").get(id)) as Record<string, any>;
 const setShare = (h: Harness, id: string, column: "expires_at" | "last_viewed_at", date: Date) =>
-  sqlite(h).prepare(`UPDATE shares SET ${column} = ? WHERE id = ?`).run(Math.floor(date.getTime() / 1000), id);
+  rawDb(h.db).prepare(`UPDATE shares SET ${column} = ? WHERE id = ?`).run(Math.floor(date.getTime() / 1000), id);
 
 const get = (h: Harness, path: string, headers?: Record<string, string>) => h.app.request(path, { headers });
 
@@ -99,8 +98,8 @@ const scriptsOf = (page: string) => [...page.matchAll(/<script\b[^>]*>([\s\S]*?)
 /** The grant a view-limited page hands to its Download link (`?g=`), or null. */
 const grantOf = (page: string) => /\/download\?g=([A-Za-z0-9_-]{43})"/.exec(page)?.[1] ?? null;
 const withGrant = (path: string, grant: string | null) => (grant ? `${path}?g=${grant}` : path);
-const grantCount = (h: Harness, shareId: string) =>
-  (sqlite(h).prepare("SELECT COUNT(*) AS n FROM share_view_grants WHERE share_id = ?").get(shareId) as { n: number }).n;
+const grantCount = async (h: Harness, shareId: string) =>
+  (await rawDb(h.db).prepare("SELECT COUNT(*) AS n FROM share_view_grants WHERE share_id = ?").get(shareId) as { n: number }).n;
 const urlTtl = (location: string) => Number(new URL(location).searchParams.get("e"));
 
 /**
@@ -243,7 +242,7 @@ describe("GET /share/:token — page", () => {
     for (const secret of [h.apiKey, h.orgId, h.driveId, h.email, "admin", "Bearer"]) {
       expect(body).not.toContain(secret);
     }
-    const org = sqlite(h).prepare("SELECT name FROM orgs WHERE id = ?").get(h.orgId) as { name: string };
+    const org = await rawDb(h.db).prepare("SELECT name FROM orgs WHERE id = ?").get(h.orgId) as { name: string };
     expect(body).not.toContain(org.name);
   });
 
@@ -458,7 +457,7 @@ describe("GET /share/:token — page", () => {
     const res = await get(h, s.sharePath);
     expect(res.status).toBe(404);
     expect(await res.text()).toContain("no longer available");
-    expect(shareRow(h, s.id).views).toBe(0);
+    expect((await shareRow(h, s.id)).views).toBe(0);
   });
 });
 
@@ -478,7 +477,7 @@ describe("expiry, one-off, revoke", () => {
 
   test("an expired link renders 'link expired' on every route", async () => {
     const s = await share(h, "/notes/readme.md");
-    setShare(h, s.id, "expires_at", new Date(Date.now() - 5000));
+    await setShare(h, s.id, "expires_at", new Date(Date.now() - 5000));
     for (const path of [s.sharePath, `${s.sharePath}/download`, `${s.sharePath}/raw`]) {
       const res = await get(h, path);
       expect(res.status).toBe(410);
@@ -515,8 +514,8 @@ describe("expiry, one-off, revoke", () => {
 
   test("revoking needs viewer+ and the right to revoke that link", async () => {
     const s = await share(h, "/notes/readme.md");
-    const viewer = createUser(h.db, { email: "revoker@example.com" });
-    setDriveMember(h.db, { driveId: h.driveId, userId: viewer.user.id, role: "viewer" });
+    const viewer = await createUser(h.db, { email: "revoker@example.com" });
+    await setDriveMember(h.db, { driveId: h.driveId, userId: viewer.user.id, role: "viewer" });
     const denied = await op(h, { op: "share-revoke", id: s.id }, viewer.apiKey);
     expect(denied.status).toBe(403);
     expect((await get(h, s.sharePath)).status).toBe(200);
@@ -538,7 +537,7 @@ describe("byte routes are bound to the counted page view", () => {
     const page = await first.text();
     const grant = grantOf(page)!;
     expect(grant).toBeTruthy();
-    expect(grantCount(h, s.id)).toBe(1);
+    expect(await grantCount(h, s.id)).toBe(1);
     expect((await get(h, s.sharePath)).status).toBe(410); // the page itself is used up
 
     // Someone who only holds the (now used-up) link: no /raw, no /download, however often they ask.
@@ -546,7 +545,7 @@ describe("byte routes are bound to the counted page view", () => {
       expect((await get(h, `${s.sharePath}/raw`)).status).toBe(410);
       expect((await get(h, `${s.sharePath}/download`)).status).toBe(410);
     }
-    expect(shareRow(h, s.id).views).toBe(1);
+    expect((await shareRow(h, s.id)).views).toBe(1);
 
     // The page that spent the view can still load its file.
     expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(302);
@@ -572,7 +571,7 @@ describe("byte routes are bound to the counted page view", () => {
     const grant = grantOf(await (await get(h, s.sharePath)).text())!;
     expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(302);
 
-    sqlite(h).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
+    await rawDb(h.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
       .run(Math.floor(Date.now() / 1000) - 5, s.id);
     // Still has views left, but the bytes need a live grant.
     expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(403);
@@ -590,7 +589,7 @@ describe("byte routes are bound to the counted page view", () => {
     const grants = (await Promise.all(pages.filter((r) => r.status === 200).map((r) => r.text()))).map(grantOf);
     expect(grants).toHaveLength(2);
     expect(new Set(grants).size).toBe(2);
-    expect(grantCount(h, s.id)).toBe(2);
+    expect(await grantCount(h, s.id)).toBe(2);
   });
 
   test("concurrent: one winner for the last view, and bytes only for that winner", async () => {
@@ -600,7 +599,7 @@ describe("byte routes are bound to the counted page view", () => {
     const pages = await Promise.all(Array.from({ length: 8 }, () => get(h, s.sharePath)));
     const winners = pages.filter((r) => r.status === 200);
     expect(winners).toHaveLength(1);
-    expect(grantCount(h, s.id)).toBe(1);
+    expect(await grantCount(h, s.id)).toBe(1);
     const grant = grantOf(await winners[0].text())!;
 
     // Sixteen concurrent byte fetches from clients that only hold the link: all refused.
@@ -620,7 +619,7 @@ describe("byte routes are bound to the counted page view", () => {
       ]).flat()
     );
     expect(owned.map((r) => r.status)).toEqual(Array(16).fill(302));
-    expect(shareRow(h, s.id).views).toBe(1);
+    expect((await shareRow(h, s.id)).views).toBe(1);
   });
 
   test("an unlimited link keeps serving bytes on the token alone, with no grant in its page", async () => {
@@ -628,7 +627,7 @@ describe("byte routes are bound to the counted page view", () => {
     const page = await (await get(h, s.sharePath)).text();
     expect(grantOf(page)).toBeNull();
     expect(page).toContain(`href="/share/${s.token}/download"`);
-    expect(grantCount(h, s.id)).toBe(0);
+    expect(await grantCount(h, s.id)).toBe(0);
     expect((await get(h, `${s.sharePath}/download`)).status).toBe(302);
     expect((await get(h, `${s.sharePath}/raw`)).status).toBe(302);
   });
@@ -765,7 +764,7 @@ describe("a small file is read without asking storage for its size first", () =>
     const s = await share(r, "/gone.txt", { maxViews: 1 });
     await r.s3.deleteObject(keyOf("/gone.txt"));
     expect((await get(r, s.sharePath)).status).toBe(404);
-    expect(shareRow(r, s.id).views).toBe(0);
+    expect((await shareRow(r, s.id)).views).toBe(0);
   });
 });
 
@@ -779,11 +778,11 @@ describe("time is read fresh at every authorization and presign point", () => {
   });
   afterAll(() => setSystemTime());
 
-  const expiresAtMs = (id: string) => shareRow(t, id).expires_at * 1000;
+  const expiresAtMs = async (id: string) => (await shareRow(t, id)).expires_at * 1000;
 
   test("every URL is capped to what is left of the link (no 60 / 300 second floor)", async () => {
     const s = await share(t, "/pic.png", { expiresIn: 60 });
-    setShare(t, s.id, "expires_at", new Date(Math.floor(Date.now() / 1000) * 1000 + 6000));
+    await setShare(t, s.id, "expires_at", new Date(Math.floor(Date.now() / 1000) * 1000 + 6000));
 
     const raw = (await get(t, `${s.sharePath}/raw`)).headers.get("location")!;
     const download = (await get(t, `${s.sharePath}/download`)).headers.get("location")!;
@@ -804,7 +803,7 @@ describe("time is read fresh at every authorization and presign point", () => {
     // A small text file is read at once, an image page asks for the size.
     for (const [path, method] of [["/notes.txt", "getObject"], ["/pic.png", "headObject"]] as const) {
       const s = await share(t, path, { maxViews: 3 });
-      const undo = slowStorage(t, method, jumpClockTo(new Date(expiresAtMs(s.id) + 1000)));
+      const undo = slowStorage(t, method, jumpClockTo(new Date(await expiresAtMs(s.id) + 1000)));
       try {
         const res = await get(t, s.sharePath);
         expect(res.status, path).toBe(410);
@@ -812,16 +811,16 @@ describe("time is read fresh at every authorization and presign point", () => {
       } finally {
         undo();
       }
-      expect(shareRow(t, s.id).views, path).toBe(0);
-      expect(grantCount(t, s.id), path).toBe(0);
-      const events = sqlite(t).prepare("SELECT COUNT(*) AS n FROM events WHERE resource_id = ?").get(s.id) as { n: number };
+      expect((await shareRow(t, s.id)).views, path).toBe(0);
+      expect(await grantCount(t, s.id), path).toBe(0);
+      const events = await rawDb(t.db).prepare("SELECT COUNT(*) AS n FROM events WHERE resource_id = ?").get(s.id) as { n: number };
       expect(events.n, path).toBe(0);
     }
   });
 
   test("a preview that finishes reading after the link ended is not released", async () => {
     const s = await share(t, "/notes.txt", { maxViews: 3 });
-    const undo = slowStorage(t, "getObject", jumpClockTo(new Date(expiresAtMs(s.id) + 1000)));
+    const undo = slowStorage(t, "getObject", jumpClockTo(new Date(await expiresAtMs(s.id) + 1000)));
     try {
       const res = await get(t, s.sharePath);
       expect(res.status).toBe(410);
@@ -847,7 +846,7 @@ describe("time is read fresh at every authorization and presign point", () => {
 
   test("download: a storage call that outlasts the link issues no URL", async () => {
     const s = await share(t, "/notes.txt");
-    const undo = slowStorage(t, "headObject", jumpClockTo(new Date(expiresAtMs(s.id) + 1000)));
+    const undo = slowStorage(t, "headObject", jumpClockTo(new Date(await expiresAtMs(s.id) + 1000)));
     try {
       const res = await get(t, `${s.sharePath}/download`);
       expect(res.status).toBe(410);
@@ -874,8 +873,8 @@ describe("time is read fresh at every authorization and presign point", () => {
   test("a view-limited download re-checks its grant after the storage call too", async () => {
     const s = await share(t, "/notes.txt", { maxViews: 1 });
     const grant = grantOf(await (await get(t, s.sharePath)).text())!;
-    const undo = slowStorage(t, "headObject", () => {
-      sqlite(t).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
+    const undo = slowStorage(t, "headObject", async () => {
+      await rawDb(t.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
         .run(Math.floor(Date.now() / 1000) - 1, s.id);
     });
     try {
@@ -914,7 +913,7 @@ describe("time is read fresh at every authorization and presign point", () => {
     const key = `${t.orgId}/drives/${t.driveId}/../secret.png`;
     await t.s3.putObject(key, "OUTSIDE-BYTES");
     const token = generateShareToken();
-    sqlite(t).prepare(
+    await rawDb(t.db).prepare(
       "INSERT INTO shares (id, org_id, drive_id, path, token_hash, expires_at, max_views, views, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
     ).run(
       crypto.randomUUID(), t.orgId, t.driveId, "/../secret.png", hashShareToken(token),
@@ -993,7 +992,7 @@ describe("a slow presigner cannot extend a link past its expiry", () => {
   async function shortLink(opts: Record<string, unknown> = {}) {
     const t0 = Math.floor(Date.now() / 1000) * 1000;
     const s = await share(p, "/pic.png", { expiresIn: 60, ...opts });
-    setShare(p, s.id, "expires_at", new Date(t0 + 6000));
+    await setShare(p, s.id, "expires_at", new Date(t0 + 6000));
     return { s, t0, expiresAt: t0 + 6000 };
   }
 
@@ -1050,8 +1049,8 @@ describe("a slow presigner cannot extend a link past its expiry", () => {
     const page = await (await get(p, s.sharePath)).text();
     const grant = grantOf(page);
     expect(grant).not.toBeNull();
-    const undo = slowSigner(() => {
-      sqlite(p).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
+    const undo = slowSigner(async () => {
+      await rawDb(p.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
         .run(Math.floor(Date.now() / 1000) - 1, s.id);
     });
     try {
@@ -1069,7 +1068,8 @@ describe("a slow presigner cannot extend a link past its expiry", () => {
     // original overshoot, where the URL is stamped whenever signing happens.
     const undo = slowSigner(
       () => {
-        setSystemTime(new Date(t0 + 2000));
+        // Three seconds: the request may start in the second after t0.
+        setSystemTime(new Date(t0 + 3000));
       },
       (key, ttl, ct, cd) => signer.getPresignedUrl(key, ttl, ct, cd)
     );
@@ -1207,21 +1207,21 @@ describe("every share response carries the security baseline", () => {
 describe("audit trail and privacy of the token", () => {
   test("writes one share_viewed event per counted view, and none for HEAD or crawlers", async () => {
     const s = await share(h, "/notes/readme.md", { maxViews: 2 });
-    const count = () =>
-      sqlite(h)
+    const count = async () =>
+      (await rawDb(h.db)
         .prepare("SELECT * FROM events WHERE resource_id = ? AND type = 'share_viewed'")
-        .all(s.id) as Array<Record<string, any>>;
+        .all(s.id)) as Array<Record<string, any>>;
 
     await h.app.request(s.sharePath, { method: "HEAD" });
     await get(h, s.sharePath, { "User-Agent": "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)" });
     await get(h, s.sharePath, { "User-Agent": "WhatsApp/2.23" });
-    expect(count()).toHaveLength(0);
-    expect(shareRow(h, s.id).views).toBe(0);
+    expect(await count()).toHaveLength(0);
+    expect((await shareRow(h, s.id)).views).toBe(0);
 
     await get(h, s.sharePath);
     await get(h, s.sharePath);
     await get(h, s.sharePath); // over the limit: no event
-    const events = count();
+    const events = await count();
     expect(events).toHaveLength(2);
     expect(events[0].resource_type).toBe("share");
     expect(JSON.parse(events[0].metadata!)).toMatchObject({ anonymous: true, path: "/notes/readme.md", viewNumber: 1 });

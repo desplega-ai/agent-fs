@@ -44,7 +44,7 @@ describe("replaceOnce", () => {
 });
 
 test("a large old_string that differs in the middle does not block the server", async () => {
-  const { ctx } = createTestContext();
+  const { ctx } = await createTestContext();
   const half = "-".repeat(25_000);
   await dispatchOp(ctx, "write", { path: "/rules.txt", content: "-".repeat(100_000) });
   const started = performance.now();

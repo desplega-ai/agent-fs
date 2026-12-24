@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { schema } from "../../db/index.js";
-import { indexedContent } from "../../search/fts.js";
 import { createTestContext, MockS3Client } from "../../test-utils.js";
 import { cat } from "../cat.js";
 import { cp } from "../cp.js";
@@ -42,8 +41,8 @@ class StreamOnlyS3 extends MockS3Client {
   }
 }
 
-function setup() {
-  const t = createTestContext();
+async function setup() {
+  const t = await createTestContext();
   const s3 = new StreamOnlyS3();
   const ctx = { ...t.ctx, s3 };
   const key = (path: string) => getS3Key(ctx.orgId, ctx.driveId, path);
@@ -51,7 +50,7 @@ function setup() {
   const head = (path: string) => t.db.select().from(schema.fileVersions)
     .where(and(eq(schema.fileVersions.path, path), eq(schema.fileVersions.driveId, ctx.driveId)))
     .orderBy(desc(schema.fileVersions.version)).limit(1).get();
-  const text = (path: string) => indexedContent(t.db, { path, driveId: ctx.driveId });
+  const text = (path: string) => t.db.search.documentContent({ path, driveId: ctx.driveId });
   return { ctx, db: t.db, s3, key, put, head, text };
 }
 
@@ -64,7 +63,7 @@ describe("cat and tail of a streamed file", () => {
   const lines = TEXT.split("\n");
   for (const end of ["", "\n"]) {
     test(`give the same lines as the whole text ${end ? "with" : "without"} a last newline`, async () => {
-      const { ctx, put } = setup();
+      const { ctx, put } = await setup();
       await put("/a.log", TEXT + end, "application/octet-stream");
       for (let offset = 0; offset <= lines.length + 1; offset++) {
         for (let limit = 1; limit <= lines.length + 1; limit++) {
@@ -88,7 +87,7 @@ describe("cat and tail of a streamed file", () => {
   }
 
   test("an empty file is one empty line", async () => {
-    const { ctx, put } = setup();
+    const { ctx, put } = await setup();
     await put("/a.txt", "", "text/plain");
     const empty = { content: "", totalLines: 1, truncated: false };
     expect(await cat(ctx, { path: "/a.txt" })).toEqual(empty);
@@ -96,7 +95,7 @@ describe("cat and tail of a streamed file", () => {
   });
 
   test("cat stops reading a file that is not text", async () => {
-    const { ctx, s3, put } = setup();
+    const { ctx, s3, put } = await setup();
     const files: [string, string | Uint8Array, string, number][] = [
       ["/v.mp4", "x".repeat(400), "video/mp4", 1],
       ["/v.ts", BINARY, "text/plain", 2],
@@ -118,7 +117,7 @@ describe("cat and tail of a streamed file", () => {
 
 describe("reads for the version row and the search index", () => {
   test("keep the bytes of text only, and hash every byte", async () => {
-    const { s3, put, key } = setup();
+    const { s3, put, key } = await setup();
     const files: [string, string | Uint8Array<ArrayBuffer>, string, boolean][] = [
       ["/a.md", TEXT, "text/markdown", true],
       ["/a.pdf", BINARY, "application/pdf", true],
@@ -138,42 +137,42 @@ describe("reads for the version row and the search index", () => {
 
   for (const [name, op] of [["cp", cp], ["mv", mv]] as const) {
     test(`${name} hashes a copy with a new etag as a stream`, async () => {
-      const { ctx, put, head, text } = setup();
+      const { ctx, put, head, text } = await setup();
       await put("/v.mp4", BINARY, "video/mp4");
       await put("/a.dat", BINARY, "application/octet-stream");
       await put("/a.log", TEXT, "application/octet-stream");
       await op(ctx, { from: "/v.mp4", to: "/w.mp4" });
       await op(ctx, { from: "/a.dat", to: "/b.dat" });
       await op(ctx, { from: "/a.log", to: "/b.log" });
-      expect([head("/w.mp4")?.contentHash, text("/w.mp4")]).toEqual([sha(BINARY), null]);
-      expect([head("/b.dat")?.contentHash, text("/b.dat")]).toEqual([sha(BINARY), null]);
-      expect([head("/b.log")?.contentHash, text("/b.log")]).toEqual([sha(TEXT), TEXT]);
+      expect([(await head("/w.mp4"))?.contentHash, await text("/w.mp4")]).toEqual([sha(BINARY), null]);
+      expect([(await head("/b.dat"))?.contentHash, await text("/b.dat")]).toEqual([sha(BINARY), null]);
+      expect([(await head("/b.log"))?.contentHash, await text("/b.log")]).toEqual([sha(TEXT), TEXT]);
     });
   }
 
   test("the sweep settles a file left by a failed upload as a stream", async () => {
-    const { ctx, db, s3, put, head, text } = setup();
+    const { ctx, db, s3, put, head, text } = await setup();
     for (const [path, body, type] of [["/v.mp4", BINARY, "video/mp4"], ["/a.md", TEXT, "text/markdown"]] as const) {
       await put(path, body, type);
-      db.insert(schema.storageIntents)
+      await db.insert(schema.storageIntents)
         .values({ orgId: ctx.orgId, driveId: ctx.driveId, path, op: "write", author: ctx.userId, createdAt: new Date(0) }).run();
     }
     expect(await reconcileStorageIntents({ db, s3 })).toBe(2);
-    expect(head("/v.mp4")).toMatchObject({ contentHash: sha(BINARY), size: BINARY.length });
-    expect(text("/v.mp4")).toBeNull();
-    expect(head("/a.md")).toMatchObject({ contentHash: sha(TEXT), size: Buffer.byteLength(TEXT) });
-    expect(text("/a.md")).toBe(TEXT);
+    expect(await head("/v.mp4")).toMatchObject({ contentHash: sha(BINARY), size: BINARY.length });
+    expect(await text("/v.mp4")).toBeNull();
+    expect(await head("/a.md")).toMatchObject({ contentHash: sha(TEXT), size: Buffer.byteLength(TEXT) });
+    expect(await text("/a.md")).toBe(TEXT);
   });
 
   test("reindex reads a video no further than its type", async () => {
-    const { ctx, s3, put, text } = setup();
+    const { ctx, s3, put, text } = await setup();
     await put("/v.mp4", BINARY, "video/mp4");
     await put("/a.md", TEXT, "text/markdown");
     for (const path of ["/v.mp4", "/a.md"]) await createVersion(ctx, { path, s3VersionId: "", operation: "write" });
     s3.chunksRead = 0;
     await reindex(ctx, {});
-    expect(text("/v.mp4")).toBeNull();
-    expect(text("/a.md")).toBe(TEXT);
+    expect(await text("/v.mp4")).toBeNull();
+    expect(await text("/a.md")).toBe(TEXT);
     expect(s3.chunksRead).toBeLessThanOrEqual(1 + Math.ceil(Buffer.byteLength(TEXT) / CHUNK));
     expect(s3.cancelled).toBe(1);
   });

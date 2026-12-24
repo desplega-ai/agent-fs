@@ -11,12 +11,12 @@ import type { OpContext } from "../types.js";
 
 const MARKUP = `<img src=x onerror="document.title='marker'">`;
 
-function setup() {
-  const base = createTestContext();
-  const editor = createUser(base.db, { email: "editor@example.test" });
-  const viewer = createUser(base.db, { email: "viewer@example.test" });
-  setDriveMember(base.db, { driveId: base.driveId, userId: editor.user.id, role: "editor" });
-  setDriveMember(base.db, { driveId: base.driveId, userId: viewer.user.id, role: "viewer" });
+async function setup() {
+  const base = await createTestContext();
+  const editor = await createUser(base.db, { email: "editor@example.test" });
+  const viewer = await createUser(base.db, { email: "viewer@example.test" });
+  await setDriveMember(base.db, { driveId: base.driveId, userId: editor.user.id, role: "editor" });
+  await setDriveMember(base.db, { driveId: base.driveId, userId: viewer.user.id, role: "viewer" });
   const asEditor: OpContext = { ...base.ctx, userId: editor.user.id };
   const asViewer: OpContext = { ...base.ctx, userId: viewer.user.id };
   return { asEditor, asViewer };
@@ -32,7 +32,7 @@ type SearchOut = { results: { path: string; snippet: string }[] };
 
 describe("search snippets are HTML-escaped", () => {
   test("plain text keeps only the <b> highlight", async () => {
-    const { asEditor, asViewer } = setup();
+    const { asEditor, asViewer } = await setup();
     await dispatchOp(asEditor, "write", { path: "/plain.md", content: "alpha beta canary gamma delta" });
     const r = (await dispatchOp(asViewer, "fts", { pattern: "canary" })) as FtsOut;
     expect(r.matches.length).toBe(1);
@@ -40,14 +40,14 @@ describe("search snippets are HTML-escaped", () => {
   });
 
   test("viewer cannot write", async () => {
-    const { asViewer } = setup();
+    const { asViewer } = await setup();
     await expect(dispatchOp(asViewer, "write", { path: "/x.md", content: "x" })).rejects.toThrow(
       PermissionDeniedError
     );
   });
 
   test("fts snippet of a small document (FTS5 snippet())", async () => {
-    const { asEditor, asViewer } = setup();
+    const { asEditor, asViewer } = await setup();
     await dispatchOp(asEditor, "write", {
       path: "/canary.md",
       content: `alpha beta canary ${MARKUP} gamma & delta`,
@@ -62,7 +62,7 @@ describe("search snippets are HTML-escaped", () => {
   });
 
   test("fts snippet of a document over 32 KiB (plainSnippet)", async () => {
-    const { asEditor, asViewer } = setup();
+    const { asEditor, asViewer } = await setup();
     const filler = "lorem ipsum dolor sit amet ".repeat(1400);
     await dispatchOp(asEditor, "write", {
       path: "/big.md",
@@ -76,7 +76,7 @@ describe("search snippets are HTML-escaped", () => {
   });
 
   test("hybrid search snippet", async () => {
-    const { asEditor, asViewer } = setup();
+    const { asEditor, asViewer } = await setup();
     await dispatchOp(asEditor, "write", {
       path: "/canary.md",
       content: `alpha beta canary ${MARKUP} gamma delta`,

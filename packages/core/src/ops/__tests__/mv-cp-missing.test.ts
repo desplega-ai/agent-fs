@@ -1,6 +1,5 @@
 import { describe, expect, test, spyOn } from "bun:test";
-import type { Database } from "bun:sqlite";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 import { NotFoundError } from "../../errors.js";
 import { subscribeDrive } from "../../events/bus.js";
 import { cp } from "../cp.js";
@@ -14,8 +13,8 @@ for (const [name, operation] of [["cp", cp], ["mv", mv]] as const) {
       { $metadata: { httpStatusCode: 404 } },
     ]) {
       test("maps " + JSON.stringify(shape) + " without side effects", async () => {
-        const { ctx, db } = createTestContext({ versioningEnabled: true });
-        const raw = (db as unknown as { $client: Database }).$client;
+        const { ctx, db } = await createTestContext({ versioningEnabled: true });
+        const raw = rawDb(db);
         const head = spyOn(ctx.s3, "headObject").mockRejectedValue(shape);
         const copy = spyOn(ctx.s3, "copyObject");
         const events: string[] = [];
@@ -27,7 +26,7 @@ for (const [name, operation] of [["cp", cp], ["mv", mv]] as const) {
           expect(error.path).toBe("/missing.md");
           expect(copy).not.toHaveBeenCalled();
           for (const table of ["files", "file_versions", "webhook_deliveries"]) {
-            expect(raw.query(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+            expect(await raw.query(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
           }
           expect(events).toEqual([]);
         } finally {
@@ -39,7 +38,7 @@ for (const [name, operation] of [["cp", cp], ["mv", mv]] as const) {
     }
 
     test("propagates unrelated storage failures", async () => {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       const failure = new Error("Storage unavailable");
       const head = spyOn(ctx.s3, "headObject").mockRejectedValue(failure);
       try {

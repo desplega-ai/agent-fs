@@ -21,11 +21,11 @@ describe("revealAncestors", () => {
 describe("reveal", () => {
   let root: string;
   let ctx: OpContext;
-  let db: ReturnType<typeof createTestContext>["db"];
+  let db: Awaited<ReturnType<typeof createTestContext>>["db"];
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "afs-reveal-"));
-    const base = createTestContext();
+    const base = await createTestContext();
     db = base.db;
     ctx = { ...base.ctx, s3: new LocalStorageAdapter({ root }) };
 
@@ -72,8 +72,8 @@ describe("reveal", () => {
   });
 
   test("dispatchOp applies ls permissions: viewers may reveal, non-members may not", async () => {
-    const viewer = createUser(db, { email: "viewer@example.com" });
-    inviteToOrg(db, { orgId: ctx.orgId, email: "viewer@example.com", role: "viewer" });
+    const viewer = await createUser(db, { email: "viewer@example.com" });
+    await inviteToOrg(db, { orgId: ctx.orgId, email: "viewer@example.com", role: "viewer" });
     const viewerRes = (await dispatchOp(
       { ...ctx, userId: viewer.user.id },
       "reveal",
@@ -81,18 +81,17 @@ describe("reveal", () => {
     )) as Awaited<ReturnType<typeof reveal>>;
     expect(viewerRes.listings).toHaveLength(4);
 
-    const outsider = createUser(db, { email: "outsider@example.com" });
+    const outsider = await createUser(db, { email: "outsider@example.com" });
     await expect(
-      dispatchOp({ ...ctx, userId: outsider.user.id }, "reveal", { path: "/a/b/c/deep.md" })
-    ).rejects.toBeInstanceOf(PermissionDeniedError);
+      dispatchOp({ ...ctx, userId: outsider.user.id }, "reveal", { path: "/a/b/c/deep.md" })).rejects.toBeInstanceOf(PermissionDeniedError);
   });
 });
 
 describe("reveal input limits", () => {
   let ctx: OpContext;
 
-  beforeEach(() => {
-    ctx = createTestContext().ctx;
+  beforeEach(async () => {
+    ctx = (await createTestContext()).ctx;
   });
 
   /** Wrap the context's storage so every listObjects call is counted. */

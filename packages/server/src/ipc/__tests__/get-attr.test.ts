@@ -11,16 +11,16 @@ let orgId: string;
 
 beforeEach(async () => {
   const db = createTestDb();
-  const { user, apiKey } = createUser(db, { email: "attr@example.com" });
-  orgId = listUserOrgs(db, user.id)[0].id;
-  drive = listDrives(db, orgId)[0].id;
+  const { user, apiKey } = await createUser(db, { email: "attr@example.com" });
+  orgId = (await listUserOrgs(db, user.id))[0].id;
+  drive = (await listDrives(db, orgId))[0].id;
   ctx = { db, s3: new MockS3Client(), embeddingProvider: null, resolveApiKey: () => apiKey };
   for (const path of ["/docs/deep/a.md", "/docs/b.md", "/docs/c.md"]) {
     const res: any = await dispatchIpc(ctx, { op: "open_write", drive, path, base_version: 0, bytes: Buffer.from("x") });
     expect(res.open_write.version).toBe(1);
   }
 });
-afterEach(() => ctx.db.$client.close());
+afterEach(() => ctx.db.close());
 
 const kind = async (path: string) => {
   const res: any = await dispatchIpc(ctx, { op: "get_attr", drive, path });
@@ -57,7 +57,7 @@ test("a folder that only storage knows is still a Dir", async () => {
 test("a file has the hash of its bytes, and none while an unfinished write may have replaced them", async () => {
   const attr = async () => ((await dispatchIpc(ctx, { op: "get_attr", drive, path: "/docs/b.md" })) as any).attr;
   expect(await attr()).toMatchObject({ version: 1, content_hash: createHash("sha256").update("x").digest("hex") });
-  ctx.db.insert(schema.storageIntents)
+  await ctx.db.insert(schema.storageIntents)
     .values({ orgId, driveId: drive, path: "/docs/b.md", op: "write", author: "a", createdAt: new Date() }).run();
   expect(await attr()).toMatchObject({ version: 1, content_hash: null });
 });

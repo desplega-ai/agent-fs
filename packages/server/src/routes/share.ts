@@ -128,11 +128,11 @@ export function shareRoutes(
 
   router.get("/:token", async (c) => {
     const token = c.req.param("token");
-    const share = findShareByToken(db, token);
+    const share = await findShareByToken(db, token);
     if (!share) return expired(null);
 
     // A password link's session outlives the last view: that view was its own.
-    const session = share.passwordHash !== null && authorizeBytes(c).ok;
+    const session = share.passwordHash !== null && (await authorizeBytes(c)).ok;
     const state = getShareState(share, new Date());
     if (state !== "active" && !(state === "exhausted" && session)) return expired(share);
 
@@ -176,11 +176,11 @@ export function shareRoutes(
     let spent = share;
     let grant: string | null = null;
     if (!session) {
-      const opened = openShareView(db, token, new Date());
+      const opened = await openShareView(db, token, new Date());
       if (!opened) return expired(share);
       spent = opened.share;
       grant = opened.grant?.token ?? null;
-      recordShareViewed(db, spent);
+      await recordShareViewed(db, spent);
     }
     // else: the view was counted at unlock, and the session cookie authorizes /raw and /download.
 
@@ -202,7 +202,7 @@ export function shareRoutes(
     // Last look before anything is released: building the page waited on
     // storage again, and the link may have been revoked or run out meanwhile.
     const releasedAt = new Date();
-    const live = findShareByToken(db, token);
+    const live = await findShareByToken(db, token);
     if (!live || live.revokedAt || live.expiresAt.getTime() <= releasedAt.getTime()) return expired(live);
 
     return html(
@@ -242,7 +242,7 @@ export function shareRoutes(
     bodyLimit({ maxSize: 1024, onError: () => plain(413, "Request too large") }),
     async (c) => {
       const token = c.req.param("token");
-      const share = findShareByToken(db, token);
+      const share = await findShareByToken(db, token);
       if (!share) return expired(null);
       if (!share.passwordHash || share.kind !== "file") return seeOther(`/share/${token}`);
       if (getShareState(share, new Date()) !== "active") return expired(share);
@@ -259,7 +259,7 @@ export function shareRoutes(
         res.headers.set("Retry-After", String(attempt.retryAfterSeconds));
         return res;
       }
-      if (attempt.tripped) recordShareUnlockLocked(db, share);
+      if (attempt.tripped) await recordShareUnlockLocked(db, share);
 
       if (!(await verifySharePassword(password, share.passwordHash))) {
         return html(401, renderPasswordPage({ token, error: "Wrong password." }), PASSWORD_PAGE_CSP);
@@ -267,9 +267,9 @@ export function shareRoutes(
       unlockLimiter.succeed(share.id, ip);
 
       const now = new Date();
-      const opened = unlockShare(db, token, now);
+      const opened = await unlockShare(db, token, now);
       if (!opened?.grant) return expired(share);
-      recordShareViewed(db, opened.share);
+      await recordShareViewed(db, opened.share);
 
       const maxAge = Math.max(1, Math.floor((opened.grant.expiresAt.getTime() - now.getTime()) / 1000));
       const secure = resolveApiUrl(c)?.startsWith("https://") ? "; Secure" : "";
@@ -286,7 +286,7 @@ export function shareRoutes(
   // --- Inline bytes for the page's embed ---
 
   router.get("/:token/raw", async (c) => {
-    const access = authorizeBytes(c);
+    const access = await authorizeBytes(c);
     if (!access.ok) return deniedBytes(access);
     const share = access.share;
     if (share.kind === "site") return plain(404, "Not found");
@@ -316,7 +316,7 @@ export function shareRoutes(
         embed: { csp: HTML_RAW_CSP },
         bytes,
         maxBytes: SHARE_HTML_MAX_BYTES,
-        stillAllowed: () => authorizeBytes(c).ok,
+        stillAllowed: async () => (await authorizeBytes(c)).ok,
       });
     }
 
@@ -327,21 +327,21 @@ export function shareRoutes(
         disposition: contentDisposition("inline", filename),
       });
       // Signing took time: authorize again before any redirect is released.
-      const again = authorizeBytes(c);
+      const again = await authorizeBytes(c);
       if (!again.ok) return deniedBytes(again);
       if (url === null) return plain(410, "This link has expired");
       return redirect(url);
     }
     return streamObject(s3, key, shareContentType(type), contentDisposition("inline", filename), {
       embed: { pdf: type.kind === "pdf" },
-      stillAllowed: () => authorizeBytes(c).ok,
+      stillAllowed: async () => (await authorizeBytes(c)).ok,
     });
   });
 
   // --- Download (attachment) ---
 
   router.get("/:token/download", async (c) => {
-    const access = authorizeBytes(c);
+    const access = await authorizeBytes(c);
     if (!access.ok) return deniedBytes(access);
     const share = access.share;
     if (share.kind === "site") return plain(404, "Not found");
@@ -356,7 +356,7 @@ export function shareRoutes(
       if (s3.capabilities.presignedUrls) {
         await s3.headObject(key);
         // Storage took its time: authorize again, and size the URL from now.
-        const again = authorizeBytes(c);
+        const again = await authorizeBytes(c);
         if (!again.ok) return deniedBytes(again);
         const url = await presignShareUrl(s3, again.share, key, {
           capSeconds: DOWNLOAD_URL_TTL_SECONDS,
@@ -364,13 +364,13 @@ export function shareRoutes(
           disposition,
         });
         // And so did signing: nothing is released on the strength of the check above.
-        const last = authorizeBytes(c);
+        const last = await authorizeBytes(c);
         if (!last.ok) return deniedBytes(last);
         if (url === null) return plain(410, "This link has expired");
         return redirect(url);
       }
       return await streamObject(s3, key, shareContentType(type), disposition, {
-        stillAllowed: () => authorizeBytes(c).ok,
+        stillAllowed: async () => (await authorizeBytes(c)).ok,
       });
     } catch (err: any) {
       if (isNotFound(err)) return plain(404, "This file is no longer available");
@@ -433,7 +433,7 @@ async function streamObject(
     /** The object, when the caller already read it. */
     bytes?: Uint8Array | null;
     maxBytes?: number;
-    stillAllowed: () => boolean;
+    stillAllowed: () => Promise<boolean>;
   }
 ): Promise<Response> {
   const { embed } = opts;
@@ -442,7 +442,7 @@ async function streamObject(
     // The object may have grown since its size was checked.
     if (bytes && opts.maxBytes !== undefined && bytes.length > opts.maxBytes) return htmlTooLarge();
     const { body, size } = bytes ? { body: bytes, size: bytes.length } : await s3.getObjectStream(key);
-    if (!opts.stillAllowed()) {
+    if (!(await opts.stillAllowed())) {
       await cancelBody(body);
       return plain(410, "This link has expired");
     }

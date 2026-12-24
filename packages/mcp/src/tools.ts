@@ -6,7 +6,7 @@ import type { Extra, ToolRegistry } from "./server.js";
 // Register all ops from the core registry as MCP tools
 export function registerTools(
   server: ToolRegistry,
-  getContext: (extra: Extra) => OpContext
+  getContext: (extra: Extra) => Promise<OpContext>
 ) {
   const ops = getRegisteredOps();
 
@@ -27,7 +27,7 @@ export function registerTools(
         ? (schema as z.ZodObject<any>).shape
         : { params: z.any() },
       async (params: any, extra: Extra) => {
-        const ctx = getContext(extra);
+        const ctx = await getContext(extra);
         try {
           const result = await dispatchOp(ctx, opName, params);
           return {

@@ -4,13 +4,13 @@ import { createTestContext } from "../../test-utils.js";
 
 describe("getNextVersion", () => {
   test("returns 1 for new file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const v = await getNextVersion(ctx, "/new-file.txt");
     expect(v).toBe(1);
   });
 
   test("increments for existing file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await createVersion(ctx, {
       path: "/inc.txt",
@@ -24,7 +24,7 @@ describe("getNextVersion", () => {
   });
 
   test("independent per path", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await createVersion(ctx, {
       path: "/a.txt",
@@ -44,7 +44,7 @@ describe("getNextVersion", () => {
 
 describe("createVersion", () => {
   test("inserts version record and file metadata", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
 
     const version = await createVersion(ctx, {
       path: "/test.txt",
@@ -59,7 +59,7 @@ describe("createVersion", () => {
     // Verify file metadata was created
     const { schema } = await import("../../db/index.js");
     const { eq, and } = await import("drizzle-orm");
-    const file = db
+    const file = await db
       .select()
       .from(schema.files)
       .where(
@@ -77,7 +77,7 @@ describe("createVersion", () => {
   });
 
   test("upserts file metadata on subsequent versions", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
 
     await createVersion(ctx, {
       path: "/up.txt",
@@ -95,7 +95,7 @@ describe("createVersion", () => {
 
     const { schema } = await import("../../db/index.js");
     const { eq, and } = await import("drizzle-orm");
-    const file = db
+    const file = await db
       .select()
       .from(schema.files)
       .where(
@@ -111,7 +111,7 @@ describe("createVersion", () => {
   });
 
   test("delete operation marks file as deleted", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
 
     await createVersion(ctx, {
       path: "/del.txt",
@@ -128,7 +128,7 @@ describe("createVersion", () => {
 
     const { schema } = await import("../../db/index.js");
     const { eq, and } = await import("drizzle-orm");
-    const file = db
+    const file = await db
       .select()
       .from(schema.files)
       .where(

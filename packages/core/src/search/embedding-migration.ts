@@ -1,16 +1,17 @@
 import { bootStep } from "../boot-log.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes, getMaxUploadBytes } from "../config.js";
-import type { Database } from "bun:sqlite";
-import type { DB } from "../db/index.js";
+import { and, eq, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { FILE_QUEUES } from "@/storage";
+import { schema, type DB } from "../db/index.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { getS3Key } from "../ops/versioning.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "../ops/mime.js";
 import { withPathLock } from "../ops/path-lock.js";
 import { readForSearch } from "../ops/read-for-search.js";
-import { removeFromIndex } from "./fts.js";
 import {
   clearEmbeddings,
+  fileAtVersion,
   indexFileEmbeddings,
   withEmbeddingSlot,
   withEmbeddingMigrationSlot,
@@ -71,18 +72,38 @@ export function embeddingFormat(provider: EmbeddingProvider): string {
   return `${provider.name}:v${REVISIONS[provider.name] ?? 2}`;
 }
 
-export function storedFormat(sqlite: Database): string | undefined {
-  const row = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(FORMAT_KEY) as { value: string } | null;
+/** Reads one value of the `meta` table. */
+export async function readMeta(db: DB, key: string): Promise<string | undefined> {
+  const row = await db.get<{ value: string } | undefined>(sql`SELECT value FROM meta WHERE key = ${key}`);
   return row?.value;
 }
 
-export function hasChunks(sqlite: Database): boolean {
-  return !!sqlite.prepare("SELECT 1 FROM content_chunks LIMIT 1").get();
+export async function writeMeta(db: DB, key: string, value: string): Promise<void> {
+  await db.run(sql`INSERT INTO meta(key, value) VALUES (${key}, ${value}) ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+}
+
+export async function clearMeta(db: DB, key: string): Promise<void> {
+  await db.run(sql`DELETE FROM meta WHERE key = ${key}`);
+}
+
+/** Deletes the image chunks that match `where`, with their vectors. */
+async function deleteImageChunks(db: DB, where?: SQL): Promise<void> {
+  const images = and(eq(schema.contentChunks.kind, "image"), where);
+  await db.run(sql`DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT ${schema.contentChunks.id} FROM ${schema.contentChunks} WHERE ${images})`);
+  await db.delete(schema.contentChunks).where(images).run();
+}
+
+export function storedFormat(db: DB): Promise<string | undefined> {
+  return readMeta(db, FORMAT_KEY);
+}
+
+export async function hasChunks(db: DB): Promise<boolean> {
+  return (await db.select({ id: schema.contentChunks.id }).from(schema.contentChunks).limit(1).get()) !== undefined;
 }
 
 /** Warm the provider before a format change. A failed warmup leaves the index unchanged. */
-export async function prepareEmbeddingMigrationWithWarmup(sqlite: Database, provider: EmbeddingProvider): Promise<boolean> {
-  if (storedFormat(sqlite) !== embeddingFormat(provider)) {
+export async function prepareEmbeddingMigrationWithWarmup(db: DB, provider: EmbeddingProvider): Promise<boolean> {
+  if ((await storedFormat(db)) !== embeddingFormat(provider)) {
     try {
       await provider.embedQuery("warmup");
     } catch (err) {
@@ -91,138 +112,116 @@ export async function prepareEmbeddingMigrationWithWarmup(sqlite: Database, prov
       return false;
     }
   }
-  return bootStep("embedding queue check", () => prepareEmbeddingMigration(sqlite, provider));
+  return bootStep("embedding queue check", () => prepareEmbeddingMigration(db, provider));
 }
 
 /** Returns `true` when `runPendingEmbeddings()` has files to embed. */
-export function prepareEmbeddingMigration(sqlite: Database, provider: EmbeddingProvider): boolean {
+export async function prepareEmbeddingMigration(db: DB, provider: EmbeddingProvider): Promise<boolean> {
   const format = embeddingFormat(provider);
-  const setMeta = sqlite.prepare(
-    "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  );
+  const { files } = schema;
+  const live = eq(files.isDeleted, false);
 
-  if (storedFormat(sqlite) !== format) {
-    sqlite.transaction(() => {
-      sqlite
-        .prepare("UPDATE files SET embedding_status = 'pending' WHERE embedding_status IN ('indexed', 'skipped') AND is_deleted = 0")
-        .run();
-      sqlite.prepare("DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT id FROM content_chunks WHERE kind = 'image')").run();
-      sqlite.prepare("DELETE FROM content_chunks WHERE kind = 'image'").run();
-      sqlite.prepare("UPDATE files SET image_embedding_status = NULL").run();
-      setMeta.run(FORMAT_KEY, format);
-    })();
+  if ((await storedFormat(db)) !== format) {
+    await db.transaction(async (tx) => {
+      await tx.update(files).set({ embeddingStatus: "pending" })
+        .where(and(inArray(files.embeddingStatus, ["indexed", "skipped"]), live)).run();
+      await deleteImageChunks(tx);
+      await tx.update(files).set({ imageEmbeddingStatus: null }).run();
+      await writeMeta(tx, FORMAT_KEY, format);
+    });
   }
 
   const maxBytes = getEmbeddingMaxBytes();
   const excludedDrives = getEmbeddingExcludeDrives();
-  const settings = [
-    { key: MAX_BYTES_KEY, value: maxBytes === undefined ? "" : String(maxBytes), fallback: "" },
-    { key: EXCLUDE_DRIVES_KEY, value: JSON.stringify(excludedDrives), fallback: "[]" },
-  ].map((setting) => {
-    const stored = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(setting.key) as { value: string } | null;
-    const previous = stored?.value ?? setting.fallback;
-    return { ...setting, previous, changed: previous !== setting.value };
-  });
+  const maxBytesSetting = maxBytes === undefined ? "" : String(maxBytes);
+  const maxBytesChanged = ((await readMeta(db, MAX_BYTES_KEY)) ?? "") !== maxBytesSetting;
+  const drivesSetting = JSON.stringify(excludedDrives);
+  const previousDrivesSetting = (await readMeta(db, EXCLUDE_DRIVES_KEY)) ?? "[]";
   let previousDrives: string[] = [];
   try {
-    const parsed = JSON.parse(settings[1].previous);
+    const parsed = JSON.parse(previousDrivesSetting);
     if (Array.isArray(parsed)) previousDrives = parsed.filter((id): id is string => typeof id === "string");
   } catch {
     // A malformed list must not prevent startup.
   }
-  const addedDrives = JSON.stringify(excludedDrives.filter((id) => !previousDrives.includes(id)));
-  const removedDrives = JSON.stringify(previousDrives.filter((id) => !excludedDrives.includes(id)));
-  sqlite.transaction(() => {
-    if (settings[0].changed) {
-      sqlite.prepare(
-        `UPDATE files SET embedding_status = 'pending'
-         WHERE is_deleted = 0 AND drive_id NOT IN (SELECT value FROM json_each(?)) AND (
-           embedding_status = 'skipped' OR (
-             embedding_status = 'indexed' AND COALESCE((
-               SELECT octet_length(d.content) FROM files_fts_docs d
-               WHERE d.drive_id = files.drive_id AND d.path = files.path
-             ), CASE WHEN content_type = 'application/pdf' THEN 0 ELSE size END) > ?
-           ) OR (
-             embedding_status IS NULL AND ? IS NOT NULL AND EXISTS (
-               SELECT 1 FROM files_fts_docs d
-               WHERE d.drive_id = files.drive_id AND d.path = files.path
-                 AND octet_length(d.content) > ?
-             )
-           )
-         )`
-      ).run(JSON.stringify(excludedDrives), maxBytes ?? Number.MAX_SAFE_INTEGER, maxBytes ?? null, maxBytes ?? null);
+  const addedDrives = excludedDrives.filter((id) => !previousDrives.includes(id));
+  const removedDrives = previousDrives.filter((id) => !excludedDrives.includes(id));
+  await db.transaction(async (tx) => {
+    if (maxBytesChanged) {
+      // Bytes of the text in the full-text index; NULL when the file has none.
+      const textBytes = sql`(
+        SELECT octet_length(d.content) FROM files_fts_docs d
+        WHERE d.drive_id = ${files.driveId} AND d.path = ${files.path}
+      )`;
+      await tx.update(files).set({ embeddingStatus: "pending" })
+        .where(and(live, notInArray(files.driveId, excludedDrives), or(
+          eq(files.embeddingStatus, "skipped"),
+          maxBytes === undefined ? undefined : and(
+            eq(files.embeddingStatus, "indexed"),
+            sql`COALESCE(${textBytes}, CASE WHEN ${files.contentType} = 'application/pdf' THEN 0 ELSE ${files.size} END) > ${maxBytes}`
+          ),
+          maxBytes === undefined ? undefined : and(isNull(files.embeddingStatus), sql`${textBytes} > ${maxBytes}`),
+        ))).run();
     }
-    if (settings[1].changed) {
-      sqlite.prepare(
-        `UPDATE files SET embedding_status = 'pending'
-         WHERE is_deleted = 0 AND drive_id IN (SELECT value FROM json_each(?))
-           AND embedding_status IN ('indexed', 'pending', 'failed')`
-      ).run(addedDrives);
-      sqlite.prepare(
-        `UPDATE files SET embedding_status = 'pending'
-         WHERE is_deleted = 0 AND drive_id IN (SELECT value FROM json_each(?)) AND embedding_status = 'skipped'`
-      ).run(removedDrives);
-      sqlite.prepare(
-        `DELETE FROM chunk_vectors WHERE chunk_id IN (
-           SELECT id FROM content_chunks WHERE kind = 'image' AND drive_id IN (SELECT value FROM json_each(?))
-         )`
-      ).run(addedDrives);
-      sqlite.prepare("DELETE FROM content_chunks WHERE kind = 'image' AND drive_id IN (SELECT value FROM json_each(?))").run(addedDrives);
-      sqlite.prepare("UPDATE files SET image_embedding_status = NULL WHERE drive_id IN (SELECT value FROM json_each(?))").run(addedDrives);
+    if (previousDrivesSetting !== drivesSetting) {
+      await tx.update(files).set({ embeddingStatus: "pending" })
+        .where(and(live, inArray(files.driveId, addedDrives), inArray(files.embeddingStatus, ["indexed", "pending", "failed"]))).run();
+      await tx.update(files).set({ embeddingStatus: "pending" })
+        .where(and(live, inArray(files.driveId, removedDrives), eq(files.embeddingStatus, "skipped"))).run();
+      await deleteImageChunks(tx, inArray(schema.contentChunks.driveId, addedDrives));
+      await tx.update(files).set({ imageEmbeddingStatus: null }).where(inArray(files.driveId, addedDrives)).run();
     }
-    for (const setting of settings) setMeta.run(setting.key, setting.value);
-  })();
+    await writeMeta(tx, MAX_BYTES_KEY, maxBytesSetting);
+    await writeMeta(tx, EXCLUDE_DRIVES_KEY, drivesSetting);
+  });
 
   // Keyed by format too: a new provider gets its own try at old failures.
   const retry = `${format}#${FAILED_RETRY}`;
-  const retried = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(FAILED_RETRY_KEY) as
-    | { value: string }
-    | null;
-  if (retried?.value !== retry) {
-    sqlite.transaction(() => {
-      sqlite
-        .prepare("UPDATE files SET embedding_status = 'pending' WHERE embedding_status = 'failed' AND is_deleted = 0")
-        .run();
-      setMeta.run(FAILED_RETRY_KEY, retry);
-    })();
+  if ((await readMeta(db, FAILED_RETRY_KEY)) !== retry) {
+    await db.transaction(async (tx) => {
+      await tx.update(files).set({ embeddingStatus: "pending" }).where(and(eq(files.embeddingStatus, "failed"), live)).run();
+      await writeMeta(tx, FAILED_RETRY_KEY, retry);
+    });
   }
 
   // A processed PDF always ends indexed, skipped or failed, so IS NULL selects only PDFs that still need the backfill.
   // See indexFileEmbeddings.pageStarts for the terminal PDF status rule.
-  sqlite
-    .prepare(
-      "UPDATE files SET embedding_status = 'pending' " +
-        "WHERE embedding_status IS NULL AND is_deleted = 0 AND content_type = 'application/pdf'"
-    )
-    .run();
+  await db.update(files).set({ embeddingStatus: "pending" })
+    .where(sql.raw(FILE_QUEUES.pdfUnqueued)).run();
 
-  prepareHtmlTextRefresh(sqlite);
+  await prepareHtmlTextRefresh(db);
 
   // Last, so this boot's failed-file retry cannot queue the interrupted file again.
-  const current = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(CURRENT_KEY) as { value: string } | null;
-  if (current) {
-    sqlite.transaction(() => {
-      try {
-        const file = JSON.parse(current.value) as { driveId: string; path: string; version: string | null };
+  const current = await readMeta(db, CURRENT_KEY);
+  if (current !== undefined) {
+    const file = parseMarker(current);
+    await db.transaction(async (tx) => {
+      if (file) {
         // In an excluded drive the pass reads HTML only, so only an HTML file can have stopped it there.
-        const stored = sqlite.prepare("SELECT content_type AS contentType FROM files WHERE drive_id = ? AND path = ?")
-          .get(file.driveId, file.path) as { contentType: string | null } | null;
+        const stored = await tx.select({ contentType: files.contentType }).from(files)
+          .where(and(eq(files.driveId, file.driveId), eq(files.path, file.path))).get();
         if (!excludedDrives.includes(file.driveId) || isHtmlMimeType(stored?.contentType ?? detectMimeType(file.path))) {
-          sqlite.prepare(
-            `UPDATE files SET embedding_status = 'failed'
-             WHERE drive_id = ? AND path = ? AND embedding_status = 'pending' AND current_version_id IS ? AND is_deleted = 0`
-          ).run(file.driveId, file.path, file.version);
+          await tx.update(files).set({ embeddingStatus: "failed" })
+            .where(and(fileAtVersion(file), eq(files.embeddingStatus, "pending"))).run();
         }
-      } catch {
-        // A malformed marker must not prevent startup.
       }
-      sqlite.prepare("DELETE FROM meta WHERE key = ?").run(CURRENT_KEY);
-    })();
+      await clearMeta(tx, CURRENT_KEY);
+    });
   }
 
-  return !!sqlite
-    .prepare("SELECT 1 FROM files WHERE embedding_status = 'pending' AND is_deleted = 0 LIMIT 1")
-    .get();
+  return (await db.select({ path: files.path }).from(files)
+    .where(sql.raw(FILE_QUEUES.textPending)).limit(1).get()) !== undefined;
+}
+
+/** The file a job was reading when the process stopped, or `null` for a malformed marker, which must not prevent startup. */
+export function parseMarker(value: string): { driveId: string; path: string; version: string | null } | null {
+  try {
+    const { driveId, path, version } = JSON.parse(value);
+    if (typeof driveId !== "string" || typeof path !== "string") return null;
+    return { driveId, path, version: version ?? null };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -232,21 +231,18 @@ export function prepareEmbeddingMigration(sqlite: Database, provider: EmbeddingP
  * Without an embedding provider that pass never runs: the server calls this at
  * boot and the `reindex` op, which takes `pending` files, refreshes FTS.
  */
-export function prepareHtmlTextRefresh(sqlite: Database): void {
-  const done = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(HTML_TEXT_KEY) as { value: string } | null;
-  if (done?.value === String(HTML_TEXT)) return;
-  sqlite.transaction(() => {
+export async function prepareHtmlTextRefresh(db: DB): Promise<void> {
+  if ((await readMeta(db, HTML_TEXT_KEY)) === String(HTML_TEXT)) return;
+  const { files } = schema;
+  await db.transaction(async (tx) => {
     // A row with no stored type is HTML by its extension, as `detectMimeType()` has it.
-    sqlite
-      .prepare(
-        "UPDATE files SET embedding_status = 'pending' WHERE is_deleted = 0 AND " +
-          "(lower(ltrim(content_type)) LIKE 'text/html%' OR (content_type IS NULL AND lower(path) LIKE '%.html'))"
-      )
-      .run();
-    sqlite
-      .prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(HTML_TEXT_KEY, String(HTML_TEXT));
-  })();
+    await tx.update(files).set({ embeddingStatus: "pending" })
+      .where(and(eq(files.isDeleted, false), or(
+        sql`lower(ltrim(${files.contentType})) LIKE 'text/html%'`,
+        and(isNull(files.contentType), sql`lower(${files.path}) LIKE '%.html'`)
+      ))).run();
+    await writeMeta(tx, HTML_TEXT_KEY, String(HTML_TEXT));
+  });
 }
 
 /**
@@ -260,11 +256,9 @@ export function readHtmlUnderUploadCap<T>(
   file: { driveId: string; path: string; version: string | null },
   read: () => Promise<T>
 ): Promise<T | null> {
-  const sqlite = (db as any).$client as Database;
   return withPathLock(file.driveId, [file.path], async () => {
-    const current = sqlite
-      .query("SELECT size FROM files WHERE drive_id = ? AND path = ? AND current_version_id IS ? AND is_deleted = 0")
-      .get(file.driveId, file.path, file.version) as { size: number } | null;
+    const current = await db.select({ size: schema.files.size }).from(schema.files)
+      .where(fileAtVersion(file)).get();
     return current && current.size <= getMaxUploadBytes() ? read() : null;
   });
 }
@@ -277,14 +271,6 @@ export interface PendingEmbeddingsResult {
   /** Files written again during the run; the write's own job embeds them. */
   superseded: number;
 }
-
-type PendingRow = {
-  orgId: string;
-  driveId: string;
-  path: string;
-  version: string | null;
-  contentType: string | null;
-};
 
 export const DEFAULT_CPU_SHARE = 0.25;
 const MAX_PAUSE_MS = 30_000;
@@ -331,9 +317,8 @@ export function runEmbeddingMigration(
   opts: PendingEmbeddingsOptions & { afterMigration?: () => void | Promise<void> } = {}
 ): Promise<PendingEmbeddingsResult | null> {
   return withEmbeddingMigrationSlot(db, async () => {
-    const sqlite = (db as any).$client as Database;
     try {
-      if (!await prepareEmbeddingMigrationWithWarmup(sqlite, provider)) return null;
+      if (!await prepareEmbeddingMigrationWithWarmup(db, provider)) return null;
       return await runPendingEmbeddingsUnlocked(db, s3, provider, opts);
     } finally {
       await opts.afterMigration?.();
@@ -356,7 +341,7 @@ async function runPendingEmbeddingsUnlocked(
   provider: EmbeddingProvider,
   opts: PendingEmbeddingsOptions = {}
 ): Promise<PendingEmbeddingsResult> {
-  const sqlite = (db as any).$client as Database;
+  const { files, drives } = schema;
   const batchSize = opts.batchSize ?? 50;
   const log = opts.log ?? (() => {});
   const cpuShare = opts.cpuShare ?? DEFAULT_CPU_SHARE;
@@ -364,31 +349,28 @@ async function runPendingEmbeddingsUnlocked(
   const sleep = opts.sleep ?? ((ms: number) => Bun.sleep(ms));
   const result: PendingEmbeddingsResult = { indexed: 0, failed: 0, skipped: 0, superseded: 0 };
 
-  // One pass in key order. A row that a write queues again behind the cursor
-  // is left to that write's own job, so the loop always ends.
-  const selectBatch = sqlite.prepare(
-    `SELECT drives.org_id AS orgId, files.drive_id AS driveId, files.path AS path,
-            files.current_version_id AS version, files.content_type AS contentType
-     FROM files INNER JOIN drives ON drives.id = files.drive_id
-     WHERE files.embedding_status = 'pending' AND files.is_deleted = 0
-       AND (files.drive_id, files.path) > (?, ?)
-     ORDER BY files.drive_id, files.path
-     LIMIT ?`
-  );
-  // Only while the row still holds the version that was read.
-  const setStatus = sqlite.prepare(
-    `UPDATE files SET embedding_status = ?
-     WHERE drive_id = ? AND path = ? AND embedding_status = 'pending' AND current_version_id IS ?`
-  );
-  const setCurrent = sqlite.prepare(
-    "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  );
-  const clearCurrent = sqlite.prepare("DELETE FROM meta WHERE key = ?");
-
   let cursor: [string, string] = ["", ""];
 
   for (;;) {
-    const rows = selectBatch.all(cursor[0], cursor[1], batchSize) as PendingRow[];
+    // One pass in key order. A row that a write queues again behind the cursor
+    // is left to that write's own job, so the loop always ends.
+    const rows = await db
+      .select({
+        orgId: drives.orgId,
+        driveId: files.driveId,
+        path: files.path,
+        version: files.currentVersionId,
+        contentType: files.contentType,
+      })
+      .from(files)
+      .innerJoin(drives, eq(drives.id, files.driveId))
+      .where(and(
+        sql.raw(FILE_QUEUES.textPending),
+        sql`(${files.driveId}, ${files.path}) > (${cursor[0]}, ${cursor[1]})`
+      ))
+      .orderBy(files.driveId, files.path)
+      .limit(batchSize)
+      .all();
     if (rows.length === 0) break;
 
     for (const row of rows) {
@@ -403,7 +385,7 @@ async function runPendingEmbeddingsUnlocked(
           continue;
         }
         // Spans the read and extraction only; a marker left at boot names the file that stopped the process.
-        setCurrent.run(CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
+        await writeMeta(db, CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
         const read = () => readForSearch(s3, getS3Key(row.orgId, row.driveId, row.path));
         // A page over the raw cap is not read and leaves both indexes below. PDFs keep their backfill.
         const object = html ? await readHtmlUnderUploadCap(db, row, read) : await read();
@@ -413,16 +395,16 @@ async function runPendingEmbeddingsUnlocked(
           contentType = object.contentType;
           extracted = object.body && await extractIndexableText(object.body, contentType);
         }
-        clearCurrent.run(CURRENT_KEY);
+        await clearMeta(db, CURRENT_KEY);
         // Nothing to embed: drop chunks of an older, text version too.
         if (extracted === null) {
           // A page that opts out with `noindex` leaves full-text search too, in the
           // same transaction as the version check so a newer write keeps its entry.
-          const cleared = sqlite.transaction(() => {
-            if (!clearEmbeddings(db, row, "text")) return false;
-            if (isHtmlMimeType(contentType)) removeFromIndex(db, row);
+          const cleared = await db.transaction(async (tx) => {
+            if (!(await clearEmbeddings(tx, row, "text"))) return false;
+            if (isHtmlMimeType(contentType)) await tx.search.deleteDocument(row);
             return true;
-          })();
+          }, { snapshot: true });
           if (cleared) result.skipped++;
           else result.superseded++;
           continue;
@@ -441,9 +423,11 @@ async function runPendingEmbeddingsUnlocked(
         );
         result[outcome]++;
       } catch (err) {
-        clearCurrent.run(CURRENT_KEY);
+        await clearMeta(db, CURRENT_KEY);
         // indexFileEmbeddings marks its own failures; this covers the read.
-        setStatus.run("failed", row.driveId, row.path, row.version);
+        // Only while the row still holds the version that was read.
+        await db.update(files).set({ embeddingStatus: "failed" })
+          .where(and(fileAtVersion(row), eq(files.embeddingStatus, "pending"))).run();
         result.failed++;
         log(`embedding failed for ${row.path}: ${err instanceof Error ? err.message : String(err)}`);
       } finally {

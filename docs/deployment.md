@@ -170,7 +170,7 @@ Deploy agent-fs as shared infrastructure for autonomous agents.
 
 ```
 Agent A (Claude Code) ──┐
-Agent B (Cursor)     ───┤──→ agent-fs server ──→ SQLite + S3
+Agent B (Cursor)     ───┤──→ agent-fs server ──→ SQLite or Postgres + S3
 Agent C (custom)     ───┘        :7433
 ```
 
@@ -187,6 +187,8 @@ curl -X POST http://agent-fs:7433/auth/register -d '{"email": "agent-a@agents.lo
 curl -X POST http://agent-fs:7433/auth/register -d '{"email": "agent-b@agents.local"}'
 ```
 
+The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. See [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) for the requirements, the copy command and the differences.
+
 Each agent gets its own identity, so file operations are attributed to the agent that performed them. Use `log` to see who wrote what.
 
 ### Multi-tenant isolation model
@@ -194,7 +196,7 @@ Each agent gets its own identity, so file operations are attributed to the agent
 When mutually distrustful users or agents share one server, understand what the boundary is — and is not:
 
 - **Isolation is enforced at the application layer** by RBAC: every HTTP, MCP, raw, and FUSE operation proves the caller has an explicit role on the target org/drive before touching data. Cross-tenant org/drive/comment IDs resolve to `404`, so tenants can't probe each other's resources.
-- **Storage is a single shared S3 bucket**, namespaced by `<orgId>/drives/<driveId>/...` key prefixes. There is no per-tenant bucket, credential, or encryption key — anyone holding the *server's* S3 credentials (or the server's SQLite DB) can read all tenants' data. Tenant isolation holds only as long as the server host and its credentials are trusted.
+- **Storage is a single shared S3 bucket**, namespaced by `<orgId>/drives/<driveId>/...` key prefixes. There is no per-tenant bucket, credential, or encryption key — anyone holding the *server's* S3 credentials (or access to the server's database) can read all tenants' data. Tenant isolation holds only as long as the server host and its credentials are trusted.
 - **Signed URLs are an intentional escape hatch.** Generation is RBAC-checked (viewer-or-better on the drive), but the resulting presigned S3 URL is an unauthenticated bearer secret until it expires. A tenant who shares a signed URL is sharing read access to that file with anyone who has the URL.
 
 If you need isolation that survives a server-credential leak, run separate agent-fs instances (or buckets) per tenant.

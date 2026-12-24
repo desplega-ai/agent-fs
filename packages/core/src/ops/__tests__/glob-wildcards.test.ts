@@ -12,7 +12,7 @@ async function timed<T>(fn: () => Promise<T>): Promise<{ ms: number; result: T }
 
 describe("glob matching time stays bounded", () => {
   test("control: ordinary patterns match as before", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/docs/readme.md", content: "x" });
     await dispatchOp(ctx, "write", { path: "/docs/sub/deep.md", content: "x" });
     await dispatchOp(ctx, "write", { path: "/notes.txt", content: "x" });
@@ -28,7 +28,7 @@ describe("glob matching time stays bounded", () => {
   });
 
   test("many wildcards against a long repetitive name finish quickly", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/" + "a".repeat(96), content: "x" });
 
     const { ms, result } = await timed(() =>
@@ -40,8 +40,8 @@ describe("glob matching time stays bounded", () => {
   }, 60_000);
 
   /** A drive whose listing is `paths`, without a write for each. */
-  function driveWith(paths: string[]) {
-    const { ctx } = createTestContext();
+  async function driveWith(paths: string[]) {
+    const { ctx } = await createTestContext();
     const prefix = `${ctx.orgId}/drives/${ctx.driveId}/`;
     ctx.s3.listObjects = async () => ({
       objects: paths.map((path) => ({ key: prefix + path, size: 1, lastModified: new Date(0) })),
@@ -61,7 +61,7 @@ describe("glob matching time stays bounded", () => {
       return out;
     };
     const paths = [...new Set(Array.from({ length: 300 }, () => pick("ab/", 7)))].filter((p) => p && !p.endsWith("/"));
-    const ctx = driveWith(paths);
+    const ctx = await driveWith(paths);
     let matched = 0;
     for (let i = 0; i < 2_000; i++) {
       const pattern = pick("ab/?***", 8);
@@ -75,7 +75,7 @@ describe("glob matching time stays bounded", () => {
   });
 
   test("a long pattern costs little when no path is long enough, or its wildcards repeat", async () => {
-    const ctx = driveWith(Array.from({ length: 2_000 }, (_, i) => "a".repeat(80) + i));
+    const ctx = await driveWith(Array.from({ length: 2_000 }, (_, i) => "a".repeat(80) + i));
     for (const [pattern, count] of [["*a".repeat(2_000), 0], ["**/".repeat(1_300) + "*", 2_000]] as const) {
       const { ms, result } = await timed(() => dispatchOp(ctx, "glob", { pattern }));
       expect((result as any).matches).toHaveLength(count);
@@ -84,7 +84,7 @@ describe("glob matching time stays bounded", () => {
   });
 
   test("other requests get turns while many paths are matched", async () => {
-    const ctx = driveWith(Array.from({ length: 2_000 }, (_, i) => "a".repeat(200) + i));
+    const ctx = await driveWith(Array.from({ length: 2_000 }, (_, i) => "a".repeat(200) + i));
     const turns = spyOn(globalThis, "setImmediate");
     try {
       await dispatchOp(ctx, "glob", { pattern: "*a".repeat(50) });

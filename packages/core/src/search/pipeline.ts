@@ -1,17 +1,11 @@
-import { eq, and, sql } from "drizzle-orm";
-import { Database } from "bun:sqlite";
+import { eq, and, isNull, type SQL } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { EmbeddingProvider } from "./embeddings/provider.js";
-import { indexFile } from "./fts.js";
 import { chunkContent, type Chunk } from "./chunker.js";
 import { stripBase64 } from "./strip-base64.js";
 import { embedChunks } from "./vector-cache.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes } from "../config.js";
-
-function getRawDb(db: DB): Database {
-  return (db as any).$client as Database;
-}
 
 // Simple concurrency semaphore
 class Semaphore {
@@ -130,6 +124,9 @@ export async function withEmbeddingSlot<T>(
  */
 export const MAX_EMBED_CHARS = 2_000_000;
 
+/** Chunk rows per INSERT. Bounds the statement's parameters. */
+const CHUNK_INSERT_BATCH = 200;
+
 /** Maps each chunk's first non-whitespace character to its PDF page. */
 export function chunkPages(chunks: Chunk[], pageStarts: number[]): number[] {
   let pageIndex = 0;
@@ -145,33 +142,20 @@ export function chunkPages(chunks: Chunk[], pageStarts: number[]): number[] {
 export type ChunkKind = "text" | "image";
 export type ChunkDeleteScope = ChunkKind | "all";
 
-export function deleteChunks(db: DB, params: { path: string; driveId: string }, kind: ChunkDeleteScope): void {
-  const raw = getRawDb(db);
-  const oldChunks = db
-    .select({ id: schema.contentChunks.id })
-    .from(schema.contentChunks)
-    .where(
-      and(
-        eq(schema.contentChunks.filePath, params.path),
-        eq(schema.contentChunks.driveId, params.driveId),
-        kind === "all" ? undefined : eq(schema.contentChunks.kind, kind)
+export async function deleteChunks(db: DB, params: { path: string; driveId: string }, kind: ChunkDeleteScope): Promise<void> {
+  await db.transaction(async (tx) => {
+    const removed = await tx
+      .delete(schema.contentChunks)
+      .where(
+        and(
+          eq(schema.contentChunks.filePath, params.path),
+          eq(schema.contentChunks.driveId, params.driveId),
+          kind === "all" ? undefined : eq(schema.contentChunks.kind, kind)
+        )
       )
-    )
-    .all();
-
-  for (const chunk of oldChunks) {
-    raw.prepare("DELETE FROM chunk_vectors WHERE chunk_id = ?").run(chunk.id);
-  }
-
-  db.delete(schema.contentChunks)
-    .where(
-      and(
-        eq(schema.contentChunks.filePath, params.path),
-        eq(schema.contentChunks.driveId, params.driveId),
-        kind === "all" ? undefined : eq(schema.contentChunks.kind, kind)
-      )
-    )
-    .run();
+      .returning({ id: schema.contentChunks.id });
+    await tx.search.deleteVectors(removed.map((chunk) => chunk.id));
+  });
 }
 
 /**
@@ -179,15 +163,15 @@ export function deleteChunks(db: DB, params: { path: string; driveId: string }, 
  * indexable text. Does nothing and returns `false` when a newer write owns the
  * file (same `version` contract as `indexFileEmbeddings`).
  */
-export function clearEmbeddings(
+export async function clearEmbeddings(
   db: DB,
   params: { path: string; driveId: string; version: string | null },
   kind: ChunkDeleteScope
-): boolean {
-  return getRawDb(db).transaction(() => {
-    if (readCurrentVersion(db, params) !== params.version) return false;
-    deleteChunks(db, params, kind);
-    db.update(schema.files)
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if ((await readCurrentVersion(tx, params)) !== params.version) return false;
+    await deleteChunks(tx, params, kind);
+    await tx.update(schema.files)
       .set({
         ...(kind !== "image" ? { embeddingStatus: null } : {}),
         ...(kind !== "text" ? { imageEmbeddingStatus: null } : {}),
@@ -200,15 +184,15 @@ export function clearEmbeddings(
       )
       .run();
     return true;
-  })();
+  }, { snapshot: true });
 }
 
 /** The file's `current_version_id`, or `undefined` when the file is gone or deleted. */
-export function readCurrentVersion(
+export async function readCurrentVersion(
   db: DB,
   params: { path: string; driveId: string }
-): string | null | undefined {
-  const file = db
+): Promise<string | null | undefined> {
+  const file = await db
     .select({
       currentVersionId: schema.files.currentVersionId,
       isDeleted: schema.files.isDeleted,
@@ -255,10 +239,9 @@ export async function indexFileEmbeddings(
     yieldSlot?: (charsLeft: number) => Promise<void>;
   }
 ): Promise<"indexed" | "skipped" | "superseded"> {
-  const raw = getRawDb(db);
-  const isCurrent = () => readCurrentVersion(db, params) === params.version;
+  const isCurrent = async () => (await readCurrentVersion(db, params)) === params.version;
 
-  if (!isCurrent()) return "superseded";
+  if (!(await isCurrent())) return "superseded";
   // Preserve PDF offsets for chunkPages. Other offsets refer to the stripped text.
   const content = params.pageStarts === undefined ? stripBase64(params.content) : params.content;
   const maxBytes = getEmbeddingMaxBytes();
@@ -282,42 +265,38 @@ export async function indexFileEmbeddings(
     if (vectors === null) return "superseded";
     const pages = params.pageStarts === undefined ? undefined : chunkPages(chunks, params.pageStarts);
 
-    const insertVec = raw.prepare(
-      "INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)"
-    );
-
-    return raw.transaction((): "indexed" | "skipped" | "superseded" => {
-      if (!isCurrent()) return "superseded";
+    return await db.transaction(async (tx): Promise<"indexed" | "skipped" | "superseded"> => {
+      if (!(await isCurrent())) return "superseded";
 
       // Refresh FTS inside this version-guarded transaction so an old version never overwrites a newer FTS row.
       if (params.refreshFts) {
-        indexFile(db, { path: params.path, driveId: params.driveId, content: params.content });
+        await tx.search.putDocument({ path: params.path, driveId: params.driveId, content: params.content });
       }
 
       // 3. Delete old chunks + vectors for this file
-      deleteChunks(db, params, "text");
+      await deleteChunks(tx, params, "text");
 
       // 4. Insert new chunks + vectors (paired)
-      for (let i = 0; i < chunks.length; i++) {
-        const result = db
+      for (let start = 0; start < chunks.length; start += CHUNK_INSERT_BATCH) {
+        const inserted = await tx
           .insert(schema.contentChunks)
-          .values({
+          .values(chunks.slice(start, start + CHUNK_INSERT_BATCH).map((chunk, offset) => ({
             filePath: params.path,
             driveId: params.driveId,
-            chunkIndex: i,
-            content: chunks[i].content,
-            charOffset: chunks[i].charOffset,
-            tokenCount: chunks[i].tokenCount,
-            page: pages?.[i] ?? null,
-          })
-          .returning({ id: schema.contentChunks.id })
-          .get();
-
-        insertVec.run(result.id, vectors[i]);
+            chunkIndex: start + offset,
+            content: chunk.content,
+            charOffset: chunk.charOffset,
+            tokenCount: chunk.tokenCount,
+            page: pages?.[start + offset] ?? null,
+          })))
+          .returning({ id: schema.contentChunks.id, chunkIndex: schema.contentChunks.chunkIndex });
+        await tx.search.insertVectors(
+          inserted.map(({ id, chunkIndex }) => ({ chunkId: id, driveId: params.driveId, vector: vectors[chunkIndex] }))
+        );
       }
 
       // 5. Update embedding status
-      db.update(schema.files)
+      await tx.update(schema.files)
         .set({ embeddingStatus: status })
         .where(
           and(
@@ -327,22 +306,27 @@ export async function indexFileEmbeddings(
         )
         .run();
       return status ?? "skipped";
-    })();
+    }, { snapshot: true });
   } catch (err) {
-    // A newer write is pending: its own job sets the status.
-    if (!isCurrent()) return "superseded";
-    // Mark as failed but don't block
-    db.update(schema.files)
+    // Mark as failed but don't block. When a newer write is pending, its own job sets the status.
+    const { changes } = await db.update(schema.files)
       .set({ embeddingStatus: "failed" })
-      .where(
-        and(
-          eq(schema.files.path, params.path),
-          eq(schema.files.driveId, params.driveId)
-        )
-      )
+      .where(fileAtVersion(params))
       .run();
+    if (changes === 0) return "superseded";
     throw err;
   }
+}
+
+/** Selects one file while it is live at `version`, so a version check and its write can be one statement. */
+export function fileAtVersion(file: { path: string; driveId: string; version: string | null }): SQL {
+  const { path, driveId, currentVersionId, isDeleted } = schema.files;
+  return and(
+    eq(path, file.path),
+    eq(driveId, file.driveId),
+    file.version === null ? isNull(currentVersionId) : eq(currentVersionId, file.version),
+    eq(isDeleted, false)
+  )!;
 }
 
 /** Text the on-write jobs may hold in memory while they wait for or use a slot. */
@@ -350,7 +334,8 @@ export const MAX_QUEUED_EMBED_CHARS = 8_000_000;
 let queuedChars = 0;
 
 /**
- * Marks the file `pending` and queues an embedding job that holds `content`.
+ * Queues an embedding job that holds `content`, the text of `version`. The
+ * caller has already committed the file's `pending` status with that version.
  * Returns `false` when the queue already holds `MAX_QUEUED_EMBED_CHARS` of text:
  * the file stays `pending` and the caller must start `schedulePendingEmbeddings`,
  * which reads it back from storage.
@@ -358,33 +343,16 @@ let queuedChars = 0;
 export function scheduleEmbedding(
   db: DB,
   provider: EmbeddingProvider | null,
-  params: { path: string; driveId: string; content: string; pageStarts?: number[] }
+  params: { path: string; driveId: string; content: string; version: string | null; pageStarts?: number[] }
 ): boolean {
   if (!provider) return true;
 
-  // Set pending synchronously so status is accurate during async window.
-  // A write already did, in its own commit: rewriting the value costs one more
-  // commit once an index holds the column.
-  db.update(schema.files)
-    .set({ embeddingStatus: "pending" })
-    .where(
-      and(
-        eq(schema.files.path, params.path),
-        eq(schema.files.driveId, params.driveId),
-        sql`${schema.files.embeddingStatus} IS NOT 'pending'`
-      )
-    )
-    .run();
-
-  // Callers schedule after createVersion(), so this is the version of `content`.
-  const version = readCurrentVersion(db, params);
-  if (version === undefined) return true;
   const chars = params.content.length;
   if (queuedChars + chars > MAX_QUEUED_EMBED_CHARS) return false;
   queuedChars += chars;
 
   void withEmbeddingSlot({ driveId: params.driveId, chars }, (yieldSlot) =>
-    indexFileEmbeddings(db, provider, { ...params, version, yieldSlot })
+    indexFileEmbeddings(db, provider, { ...params, yieldSlot })
   )
     .catch((e) => console.error("Embedding failed", { path: params.path, error: e }))
     .finally(() => { queuedChars -= chars; });

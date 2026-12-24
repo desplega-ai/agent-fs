@@ -1,10 +1,8 @@
-import { Database } from "bun:sqlite";
+import type { DocumentSource } from "@/storage";
 import type { OpContext } from "./types.js";
-import { likePrefix, normalizePath, normalizePrefix } from "./paths.js";
-import { hasLegacyFts, LEGACY_FTS_TABLE } from "../db/fts-migration.js";
-import { legacyRowIsCurrent } from "../search/fts.js";
+import { normalizePath, normalizePrefix } from "./paths.js";
 import { ValidationError } from "../errors.js";
-import { waitForSearch } from "../search/cancellation.js";
+import { waitForSearch } from "@/storage/cancellation.js";
 
 export interface GrepParams {
   pattern: string;
@@ -90,11 +88,7 @@ self.onmessage = (event) => {
 
 let workerUrl: string | undefined;
 
-type GrepInput =
-  | { query: { dbPath: string; sql: string; binds: string[] } }
-  | { files: Array<{ path: string; content: string }> };
-
-async function matchInWorker(pattern: string, input: GrepInput, timeoutMs: number, signal?: AbortSignal): Promise<GrepMatch[]> {
+async function matchInWorker(pattern: string, input: DocumentSource, timeoutMs: number, signal?: AbortSignal): Promise<GrepMatch[]> {
   signal?.throwIfAborted();
   workerUrl ??= URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
   const worker = new Worker(workerUrl);
@@ -158,36 +152,8 @@ export async function grep(
       throw invalidPattern(params.pattern, err instanceof Error ? err.message : String(err));
     }
   }
-  const pathPattern = likePrefix(normalizePrefix(params.path));
-  const raw = (ctx.db as any).$client as Database;
-
-  // Read content from the local search index instead of fetching each file
-  // from S3. files_fts_docs holds the full text and is indexed by (drive, path).
-  const sql = "SELECT path, content FROM files_fts_docs WHERE drive_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')";
+  // Read content from the local search index instead of fetching each file from S3.
   // The path can name one file or a folder.
-  const binds = [ctx.driveId, normalizePath(params.path), pathPattern];
-  const legacyIndex = hasLegacyFts(raw);
-
-  // The worker cannot open an in-memory database, and the legacy table can go
-  // away while it runs. Both cases read here and post the rows.
-  if (raw.filename !== ":memory:" && !legacyIndex) {
-    const query = { dbPath: raw.filename, sql, binds };
-    return { matches: await matchInWorker(params.pattern, { query }, timeoutMs, ctx.signal) };
-  }
-
-  const files = raw.prepare(sql).all(...binds) as Array<{ path: string; content: string }>;
-
-  // During the one-time index migration, rows not yet copied still live in
-  // the legacy table, minus the ones the new layout has superseded.
-  if (legacyIndex) {
-    const legacy = raw
-      .prepare(
-        `SELECT path, content FROM ${LEGACY_FTS_TABLE}
-         WHERE drive_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')${legacyRowIsCurrent(LEGACY_FTS_TABLE)}`
-      )
-      .all(...binds) as Array<{ path: string; content: string }>;
-    files.push(...legacy);
-  }
-
-  return { matches: await matchInWorker(params.pattern, { files }, timeoutMs, ctx.signal) };
+  const source = await ctx.db.search.documentsUnder({ driveId: ctx.driveId, path: normalizePath(params.path) }, normalizePrefix(params.path));
+  return { matches: await matchInWorker(params.pattern, source, timeoutMs, ctx.signal) };
 }

@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { schema } from "../db/index.js";
@@ -79,10 +79,10 @@ function coveringFolders(path: string): string[] {
  * The same predicate `shareRevoke` uses to let someone revoke links they did
  * not create. Keep the two in step: listing follows revoke authority.
  */
-function isShareAdmin(ctx: OpContext): boolean {
+async function isShareAdmin(ctx: OpContext): Promise<boolean> {
   return (
-    getUserDriveRole(ctx.db, ctx.userId, ctx.driveId) === "admin" ||
-    getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin"
+    await getUserDriveRole(ctx.db, ctx.userId, ctx.driveId) === "admin" ||
+    await getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin"
   );
 }
 
@@ -131,13 +131,13 @@ export async function shareList(
 
   if (scope === "mine") {
     visibility = "own";
-    const driveIds = listDrivesForUser(ctx.db, ctx.orgId, ctx.userId).map((d) => d.id);
+    const driveIds = (await listDrivesForUser(ctx.db, ctx.orgId, ctx.userId)).map((d) => d.id);
     if (driveIds.length === 0) {
       return { shares: [], total: 0, limit, offset, scope, visibility };
     }
-    filters.push(eq(s.orgId, ctx.orgId), eq(s.createdBy, ctx.userId), inArray(s.driveId, driveIds));
+    filters.push(eq(s.orgId, ctx.orgId), eq(s.createdBy, ctx.userId), ctx.db.oneOf(s.driveId, driveIds));
   } else {
-    admin = isShareAdmin(ctx);
+    admin = await isShareAdmin(ctx);
     visibility = admin ? "all" : "own";
     filters.push(eq(s.driveId, ctx.driveId));
     if (!admin) filters.push(eq(s.createdBy, ctx.userId));
@@ -145,7 +145,7 @@ export async function shareList(
       const folders = coveringFolders(path);
       filters.push(
         folders.length > 0
-          ? or(eq(s.path, path), and(eq(s.kind, "site"), inArray(s.path, folders)))!
+          ? or(eq(s.path, path), and(eq(s.kind, "site"), ctx.db.oneOf(s.path, folders)))!
           : eq(s.path, path)
       );
     }
@@ -163,11 +163,11 @@ export async function shareList(
   }
   const where = and(...filters);
 
-  const total = ctx.db.select({ n: count() }).from(s).where(where).get()?.n ?? 0;
+  const total = (await ctx.db.select({ n: count() }).from(s).where(where).get())?.n ?? 0;
 
   // Explicit projection: never `select()` the whole row, so token_hash (and
   // any column added later) cannot leak into the result.
-  const rows = ctx.db
+  const rows = await ctx.db
     .select({
       id: s.id,
       orgId: s.orgId,

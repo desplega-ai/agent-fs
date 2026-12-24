@@ -242,11 +242,11 @@ function isGzip(path: string, format: SqlFormat): boolean {
   return /\.gz$/i.test(path) && GZIPPABLE.has(format);
 }
 
-function findFileByPath(
+async function findFileByPath(
   ctx: OpContext,
   path: string
-): { path: string; size: number } | null {
-  const row = ctx.db
+): Promise<{ path: string; size: number } | null> {
+  const row = await ctx.db
     .select({ path: schema.files.path, size: schema.files.size })
     .from(schema.files)
     .where(
@@ -280,7 +280,7 @@ async function listGlob(
   const found: Array<{ path: string; size: number }> = [];
   for (const m of matches) {
     // The listing comes from storage; only paths with a live document count.
-    const file = findFileByPath(ctx, m.path);
+    const file = await findFileByPath(ctx, m.path);
     if (!file) continue;
     found.push({ path: m.path, size: file.size });
     if (found.length > maxFiles) {

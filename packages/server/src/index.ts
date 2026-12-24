@@ -1,23 +1,18 @@
 import {
-  createDatabase,
   getConfig,
+  getDatabaseUrl,
   DEFAULT_MAX_UPLOAD_BYTES,
   getHome,
-  getDbPath,
   createStorageAdapter,
   createEmbeddingProviderFromEnv,
   storedFormat,
   hasChunks,
-  prepareFtsMigration,
-  runFtsMigration,
   runEmbeddingMigration,
   prepareHtmlTextRefresh,
   prepareImageEmbeddings,
   canRenderPdfPages,
   scheduleImageEmbeddings,
   migrationCpuShare,
-  startVectorSearchWorker,
-  startFtsSearchWorker,
   startServerTelemetry,
   isWebhookWorkerEnabled,
   startWebhookWorker,
@@ -27,14 +22,14 @@ import {
   drainStorageIntents,
   bootStep,
   initOtel,
+  openDatabase,
   shutdownOtel,
 } from "@/core";
-import type { Database } from "bun:sqlite";
 import type { EmbeddingProvider } from "@/core";
 import { join } from "node:path";
 import { createApp } from "./app.js";
 import { startIpcServer } from "./ipc/server.js";
-import { runEmbeddingStatusMigration } from "@/core/db/embedding-status-migration.js";
+import { isSqlite, prepareFtsMigration, runEmbeddingStatusMigration, startSqliteSearch } from "@/storage-sqlite";
 import { runPathNormalizationAtStartup } from "./startup-migrations.js";
 
 const config = getConfig();
@@ -46,18 +41,30 @@ console.log(`boot: code loaded after ${Math.round(performance.now())} ms`);
 await bootStep("tracing setup", () => initOtel("api"));
 
 // Initialize database
-const db = bootStep("open database", () => createDatabase());
-const sqlite = (db as any).$client as Database;
-bootStep("bare path check", () => runPathNormalizationAtStartup(sqlite));
-// Extend the legacy text status constraint before any indexer starts.
-// Fresh databases already admit skipped in CREATE_TABLES_SQL.
-bootStep("embedding status migration", () => runEmbeddingStatusMigration(sqlite));
+const databaseUrl = getDatabaseUrl();
+if (databaseUrl) {
+  const { holdServerLock } = await import("@/storage-postgres");
+  await bootStep("server lock", () => holdServerLock(databaseUrl, () => {
+    console.error("Another agent-fs server took over the Postgres database. Stopping");
+    process.exit(1);
+  }));
+}
+const db = await bootStep("open database", () => openDatabase());
+// Upgrades of database files that older releases wrote.
+if (isSqlite(db)) {
+  const sqlite = db.$client;
+  bootStep("bare path check", () => runPathNormalizationAtStartup(sqlite));
+  // Extend the legacy text status constraint before any indexer starts.
+  // Fresh databases already admit skipped in CREATE_TABLES_SQL.
+  bootStep("embedding status migration", () => runEmbeddingStatusMigration(sqlite));
 
-// Databases from before 0.13.1 carry the old full-text index layout. Swap the
-// name over now (instant DDL) so every write from here on lands in the new
-// layout; the row copy itself runs in the background once we are listening,
-// in small batches, so /health keeps answering and a restart resumes it.
-const ftsMigrationPending = bootStep("full-text index check", () => prepareFtsMigration(sqlite));
+  // Databases from before 0.13.1 carry the old full-text index layout. Swap the
+  // name over now (instant DDL) so every write from here on lands in the new
+  // layout; the row copy itself runs in the background once we are listening
+  // (startSqliteSearch), in small batches, so /health keeps answering and a
+  // restart resumes it.
+  bootStep("full-text index check", () => prepareFtsMigration(sqlite));
+}
 
 // Initialize the storage adapter for the configured backend (S3/MinIO or
 // local-FS). The factory also applies the test-only AGENT_FS_CAPABILITY_OVERRIDE
@@ -88,9 +95,9 @@ try {
 // Initialize embedding provider (graceful failure — semantic search unavailable if this fails)
 let embeddingProvider: EmbeddingProvider | null = null;
 try {
-  embeddingProvider = await bootStep("embedding provider", () => createEmbeddingProviderFromEnv(config.embedding, {
-    storedFormat: storedFormat(sqlite),
-    hasChunks: hasChunks(sqlite),
+  embeddingProvider = await bootStep("embedding provider", async () => createEmbeddingProviderFromEnv(config.embedding, {
+    storedFormat: await storedFormat(db),
+    hasChunks: await hasChunks(db),
     log: (message) => console.log(message),
   }));
 } catch (err) {
@@ -110,7 +117,7 @@ const embeddingMigration = provider
     cpuShare: migrationCpuShare(process.env.AGENT_FS_EMBEDDING_MIGRATION_CPU_SHARE),
     afterMigration: async () => {
       try {
-        imageEmbeddingsPending = await bootStep("image queue check", () => prepareImageEmbeddings(sqlite, provider));
+        imageEmbeddingsPending = await bootStep("image queue check", () => prepareImageEmbeddings(db, provider));
       } catch (err) {
         console.error("image embedding preparation failed (will retry on next start):", err);
       }
@@ -118,7 +125,7 @@ const embeddingMigration = provider
   })
   : null;
 // That pass needs a provider. Without one, queue existing HTML files once, so `agent-fs reindex` refreshes their text.
-if (!provider) prepareHtmlTextRefresh(sqlite);
+if (!provider) await prepareHtmlTextRefresh(db);
 
 // Settle writes a crash or kill cut off between the storage call and the
 // database commit (ops/storage-intent.ts), before serving reads. Bounded so an
@@ -154,26 +161,11 @@ const server = Bun.serve({
 console.log(`boot: port open after ${Math.round(performance.now())} ms`);
 console.log(`agent-fs daemon running on http://${server.hostname}:${server.port}`);
 
-if (ftsMigrationPending) {
-  runFtsMigration(sqlite, { log: (msg) => console.log(msg) })
-    .catch((err) => {
-      console.error("search index migration failed (will resume on next start):", err);
-    })
-    // While files_fts_legacy exists startFtsSearchWorker() declined to start,
-    // so nothing was started below. Now that the rename is done, try again.
-    .finally(() => startFtsSearchWorker(sqlite, getDbPath(), { log: (msg) => console.log(msg) }));
-}
-
-// A daemon without query embeddings cannot use the vector index.
-if (provider) startVectorSearchWorker(sqlite, getDbPath());
-
-// FTS5 spends its time inside SQLite too: the MATCH scan, the ORDER BY rank
-// over every candidate, and snippet() per returned row. A query matching a
-// common token can be slow enough to stall the whole server, so the keyword
-// half of search moves off-thread here as well. runFtsMigration() may still be
-// running; startFtsSearchWorker declines to start while files_fts_legacy
-// exists, and searches just run inline in the meantime.
-startFtsSearchWorker(sqlite, getDbPath(), { log: (msg) => console.log(msg) });
+// FTS5 spends its time inside SQLite: the MATCH scan, the ORDER BY rank over
+// every candidate, and snippet() per returned row. A query matching a common
+// token can stall the whole server, and so can a vector scan, so both run on
+// worker threads. A daemon without query embeddings cannot use the vector index.
+if (isSqlite(db)) startSqliteSearch(db, { vectors: provider !== null, log: (msg) => console.log(msg) });
 
 if (provider && embeddingMigration) {
   embeddingMigration
@@ -197,7 +189,7 @@ if (provider && embeddingMigration) {
 // Anonymized telemetry: `server.started` now, `server.heartbeat` every 24h
 // and once more on graceful shutdown.
 // Opt out with ANONYMIZED_TELEMETRY=false or DO_NOT_TRACK=1 (docs/telemetry.md).
-const stopTelemetry = bootStep("usage counts", () => startServerTelemetry(sqlite));
+const stopTelemetry = bootStep("usage counts", () => startServerTelemetry(db));
 
 // Outbound webhooks. The worker runs only where AGENT_FS_WEBHOOK_WORKER is
 // set (exactly one process per database). Deliveries wait in SQLite until it
@@ -212,7 +204,7 @@ if (isWebhookWorkerEnabled(process.env)) {
   }
   console.log("webhook worker running");
 } else {
-  const subscriptions = countEnabledWebhookSubscriptions(db);
+  const subscriptions = await countEnabledWebhookSubscriptions(db);
   if (subscriptions > 0) {
     console.warn(
       `webhook worker disabled (AGENT_FS_WEBHOOK_WORKER unset): ${subscriptions} subscriptions will not deliver`,

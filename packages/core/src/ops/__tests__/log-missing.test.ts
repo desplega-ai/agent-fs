@@ -7,7 +7,7 @@ import { log } from "../log.js";
 
 describe("log on a missing path", () => {
   test("a path that never existed throws NOT_FOUND", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "v1" });
 
     const err = await log(ctx, { path: "/notes/plna.md" }).catch((e) => e);
@@ -18,7 +18,7 @@ describe("log on a missing path", () => {
   });
 
   test("a deleted file still returns its history", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "v1" });
     await rm(ctx, { path: "/notes/plan.md" });
 
@@ -27,7 +27,7 @@ describe("log on a missing path", () => {
   });
 
   test("a deleted file with limit 1 returns only its delete entry", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "v1" });
     await rm(ctx, { path: "/notes/plan.md" });
 

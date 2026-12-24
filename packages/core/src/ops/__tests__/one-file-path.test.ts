@@ -6,7 +6,7 @@ import type { OpContext } from "../types.js";
 import { write } from "../write.js";
 
 async function setup() {
-  const { ctx } = createTestContext();
+  const { ctx } = await createTestContext();
   for (const path of ["/docs/a.md", "/docs/a.md.bak", "/docs/b.md"]) await write(ctx, { path, content: "needle" });
   return ctx;
 }

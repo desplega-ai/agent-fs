@@ -532,7 +532,7 @@ describe("S3 Client", () => {
   });
 
   test("glob and tree include an object from a later page", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const prefix = getS3Key(ctx.orgId, ctx.driveId, "/");
 
     const globClient = mockListResponses([
@@ -558,7 +558,7 @@ describe("S3 Client", () => {
   });
 
   test("ls includes prefixes returned on a later delimiter page", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const prefix = getS3Key(ctx.orgId, ctx.driveId, "/");
     ctx.s3 = mockListResponses([
       { CommonPrefixes: [{ Prefix: `${prefix}first/` }], IsTruncated: true, NextContinuationToken: "next" },

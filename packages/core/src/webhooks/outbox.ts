@@ -1,12 +1,12 @@
 // Transactional webhook outbox. The comment ops call enqueueCommentWebhooks()
-// inside the same SQLite transaction that writes their `events` rows, and
+// inside the same transaction that writes their `events` rows, and
 // createVersion() calls enqueueFileWebhooks() inside the one that writes the
-// version row, so a delivery row exists exactly when the change does. Everything here is
-// synchronous (the bun-sqlite transaction callback is sync): SQL and JSON
-// only, no crypto and no network.
+// version row, so a delivery row exists exactly when the change does. Keep
+// everything here to SQL and JSON: a transaction must not wait on crypto or
+// the network.
 
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { creationOrder, schema } from "../db/index.js";
 import type { CommentEntry, OpContext } from "../ops/types.js";
 import { addMentions } from "../ops/comment-mentions.js";
 import { normalizePath } from "../ops/paths.js";
@@ -132,13 +132,13 @@ function parseEventTypes(raw: string, subscriptionId: string): string[] | null {
  * propagates and rolls the op back, so a comment change never commits
  * without its deliveries.
  */
-export function enqueueCommentWebhooks(
+export async function enqueueCommentWebhooks(
   ctx: OpContext,
   input: { comment: CommentSnapshot; events: CommentWebhookEvent[]; at: Date }
-): number {
+): Promise<number> {
   if (input.events.length === 0) return 0;
 
-  const subs = ctx.db
+  const subs = await ctx.db
     .select({ id: schema.webhookSubscriptions.id, eventTypes: schema.webhookSubscriptions.eventTypes })
     .from(schema.webhookSubscriptions)
     .where(
@@ -176,7 +176,7 @@ export function enqueueCommentWebhooks(
   // actor, in order of first appearance. rowid breaks same-second ties.
   let participantIds: string[] = [];
   if (comment.parentId) {
-    participantIds = ctx.db
+    participantIds = (await ctx.db
       .select({ author: schema.comments.author })
       .from(schema.comments)
       .where(
@@ -188,17 +188,17 @@ export function enqueueCommentWebhooks(
         )
       )
       .groupBy(schema.comments.author)
-      .orderBy(sql`MIN(${schema.comments.createdAt})`, sql`MIN(rowid)`)
-      .all()
+      .orderBy(sql`MIN(${schema.comments.createdAt})`, sql`MIN(${creationOrder(schema.comments)})`)
+      .all())
       .map((r) => r.author);
   }
 
   const userIds = new Set<string>([ctx.userId, comment.author, ...participantIds]);
   for (const { event } of work) if (event.mentionedUserId) userIds.add(event.mentionedUserId);
-  const users = ctx.db
+  const users = await ctx.db
     .select({ id: schema.users.id, email: schema.users.email, displayName: schema.users.displayName })
     .from(schema.users)
-    .where(inArray(schema.users.id, [...userIds]))
+    .where(ctx.db.oneOf(schema.users.id, [...userIds]))
     .all();
   const byId = new Map(users.map((u) => [u.id, u]));
   const ref = (id: string): WebhookUserRef => {
@@ -206,7 +206,7 @@ export function enqueueCommentWebhooks(
     return { id, email: u?.email ?? null, displayName: u?.displayName ?? null };
   };
 
-  const [withMentions] = addMentions<{ id: string; mentions?: CommentEntry["mentions"] }>(ctx, [{ id: comment.id }]);
+  const [withMentions] = await addMentions<{ id: string; mentions?: CommentEntry["mentions"] }>(ctx, [{ id: comment.id }]);
   const { body, truncated } = truncateWebhookBody(comment.body);
 
   const base: Omit<CommentWebhookData, "eventId" | "mentioned"> = {
@@ -268,14 +268,14 @@ export function enqueueCommentWebhooks(
     }
   }
 
-  return ctx.db
+  return (await ctx.db
     .insert(schema.webhookDeliveries)
     .values(rows)
     .onConflictDoNothing({
       target: [schema.webhookDeliveries.subscriptionId, schema.webhookDeliveries.eventId],
     })
     .returning({ id: schema.webhookDeliveries.id })
-    .all().length;
+    .all()).length;
 }
 
 /**
@@ -285,7 +285,7 @@ export function enqueueCommentWebhooks(
  * createVersion's transaction (`ctx.db` is the tx); an error rolls the
  * version back. Returns the number of rows inserted.
  */
-export function enqueueFileWebhooks(
+export async function enqueueFileWebhooks(
   ctx: OpContext,
   input: {
     path: string;
@@ -295,13 +295,13 @@ export function enqueueFileWebhooks(
     etag: string | null;
     at: Date;
   }
-): number {
+): Promise<number> {
   const s = schema.webhookSubscriptions;
   // Stored file paths are usually absolute, but some writers store them
   // without the leading "/". A prefix is stored as "/dir/"; match the path
   // against it and its relative form. "0" follows "/" in BINARY collation, so
   // [prefix, prefix-without-slash + "0") holds exactly the paths under it.
-  const subs = ctx.db
+  const subs = await ctx.db
     .select({ id: s.id, eventTypes: s.eventTypes })
     .from(s)
     .where(
@@ -326,7 +326,7 @@ export function enqueueFileWebhooks(
     .map((sub) => sub.id);
   if (subIds.length === 0) return 0;
 
-  const user = ctx.db
+  const user = await ctx.db
     .select({ id: schema.users.id, email: schema.users.email, displayName: schema.users.displayName })
     .from(schema.users)
     .where(eq(schema.users.id, ctx.userId))
@@ -353,7 +353,7 @@ export function enqueueFileWebhooks(
   };
   const payload = JSON.stringify(envelope);
 
-  return ctx.db
+  return (await ctx.db
     .insert(schema.webhookDeliveries)
     .values(
       subIds.map((subscriptionId) => ({
@@ -369,7 +369,7 @@ export function enqueueFileWebhooks(
       }))
     )
     .returning({ id: schema.webhookDeliveries.id })
-    .all().length;
+    .all()).length;
 }
 
 // --- Early-tick signal -------------------------------------------------------

@@ -64,12 +64,12 @@ beforeAll(async () => {
   const me = await (await app.request("/auth/me", { headers: { Authorization: `Bearer ${regBody.apiKey}` } })).json();
   driveId = me.defaultDriveId;
 
-  const editor = createUser(db, { email: "editor@example.test" });
+  const editor = await createUser(db, { email: "editor@example.test" });
   editorKey = editor.apiKey;
-  setDriveMember(db, { driveId, userId: editor.user.id, role: "editor" });
-  const viewer = createUser(db, { email: "viewer@example.test" });
+  await setDriveMember(db, { driveId, userId: editor.user.id, role: "editor" });
+  const viewer = await createUser(db, { email: "viewer@example.test" });
   viewerKey = viewer.apiKey;
-  setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
+  await setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
 });
 
 afterAll(async () => {

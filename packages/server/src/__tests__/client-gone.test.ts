@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { AgentS3Client } from "../../../core/src/s3/client.js";
-import { indexFile } from "../../../core/src/search/fts.js";
+import { schema } from "../../../core/src/db/index.js";
 import { createTestContext } from "../../../core/src/test-utils.js";
 import { createApp } from "../app.js";
 
@@ -27,7 +27,7 @@ const storage = Bun.serve({
     );
   },
 });
-const { db, apiKey, orgId, driveId } = createTestContext();
+const { db, apiKey, orgId, driveId } = await createTestContext();
 const s3 = new AgentS3Client({
   provider: "s3", bucket: "b", region: "us-east-1", versioningEnabled: true,
   endpoint: `http://127.0.0.1:${storage.port}`, accessKeyId: "k", secretAccessKey: "s",
@@ -85,7 +85,7 @@ async function listingStops() {
 test("a dropped grep stops matching", async () => {
   // Each line backtracks for milliseconds, so matching all of them takes seconds.
   // One longer line would not do: the engine gives up on it after about a second.
-  indexFile(db, { path: "/slow.txt", driveId, content: Array(400).fill("a".repeat(22) + "!").join("\n") });
+  await db.search.putDocument({ path: "/slow.txt", driveId, content: Array(400).fill("a".repeat(22) + "!").join("\n") });
   const controller = new AbortController();
   onRequest = () => { setTimeout(() => controller.abort(), 100); };
   const answered = new Promise<number>((resolve) => { onAnswer = resolve; });
@@ -113,8 +113,8 @@ test("a write whose client left still finishes", async () => {
   onPut = async () => { controller.abort(); await Bun.sleep(100); };
   await expect(call({ op: "write", path: "/kept.md", content: "kept" }, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
 
-  const row = () => db.$client.query("SELECT size, is_deleted FROM files WHERE path = '/kept.md'").get();
+  const row = () => db.select().from(schema.files).get();
   const until = Date.now() + 2_000;
-  while (!row() && Date.now() < until) await Bun.sleep(20);
-  expect(row()).toMatchObject({ size: 4, is_deleted: 0 });
+  while (!(await row()) && Date.now() < until) await Bun.sleep(20);
+  expect(await row()).toMatchObject({ path: "/kept.md", size: 4, isDeleted: false });
 });

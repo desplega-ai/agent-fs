@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { and, desc, eq } from "drizzle-orm";
 import { createDatabase, schema } from "../../db/index.js";
 import { LocalStorageAdapter } from "../../storage/local-adapter.js";
-import { indexedContent } from "../../search/fts.js";
 import { reconcileStorageIntents } from "../storage-intent.js";
 import { dispatchOp } from "../index.js";
 import { write } from "../write.js";
@@ -59,19 +58,19 @@ describe("crash between the storage call and the database commit", () => {
         const key = `${orgId}/drives/${driveId}/f.txt`;
         expect(new TextDecoder().decode((await s3.getObject(key)).body)).toBe("new content, longer");
         // The crash window: the version row does not describe the bytes readers get.
-        expect(head(db, driveId)?.contentHash ?? null).toBe(scenario === "new" ? null : sha("old content"));
+        expect((await head(db, driveId))?.contentHash ?? null).toBe(scenario === "new" ? null : sha("old content"));
 
         expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
 
-        const h = head(db, driveId)!;
+        const h = (await head(db, driveId))!;
         expect(h.operation).toBe("write");
         expect(h.contentHash).toBe(sha("new content, longer"));
         expect(h.size).toBe("new content, longer".length);
         expect(h.version).toBe(scenario === "new" ? 1 : 2);
         // The local backend can revert to it: the handle is the content hash.
         expect(h.s3VersionId).toBe(sha("new content, longer"));
-        expect(indexedContent(db, { path: "/f.txt", driveId })).toBe("new content, longer");
-        expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+        expect(await db.search.documentContent({ path: "/f.txt", driveId })).toBe("new content, longer");
+        expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
         // A second pass has nothing left to do.
         expect(await reconcileStorageIntents({ db, s3 })).toBe(0);
       } finally {
@@ -88,14 +87,14 @@ describe("crash between the storage call and the database commit", () => {
       const { driveId } = await killMidOp(dbPath, root, "rm");
       const db = createDatabase(dbPath);
       const s3 = new LocalStorageAdapter({ root });
-      expect(head(db, driveId)?.operation).toBe("write");
-      expect(indexedContent(db, { path: "/f.txt", driveId })).toBe("old content");
+      expect((await head(db, driveId))?.operation).toBe("write");
+      expect(await db.search.documentContent({ path: "/f.txt", driveId })).toBe("old content");
 
       expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
 
-      expect(head(db, driveId)?.operation).toBe("delete");
-      expect(indexedContent(db, { path: "/f.txt", driveId })).toBeNull();
-      const file = db.select().from(schema.files).where(eq(schema.files.driveId, driveId)).get();
+      expect((await head(db, driveId))?.operation).toBe("delete");
+      expect(await db.search.documentContent({ path: "/f.txt", driveId })).toBeNull();
+      const file = await db.select().from(schema.files).where(eq(schema.files.driveId, driveId)).get();
       expect(file?.isDeleted).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -116,16 +115,16 @@ describe("crash between the storage call and the database commit", () => {
         const stars = () => db.select().from(schema.favorites)
           .where(and(eq(schema.favorites.driveId, driveId), eq(schema.favorites.path, "/f.txt"))).all();
         // The crash window: the tombstone is in, the cleanup is not.
-        expect(head(db, driveId)?.operation).toBe("delete");
-        expect(stars()).toHaveLength(1);
-        if (scenario === "rm-tombstoned") expect(liveComments()).toHaveLength(1);
+        expect((await head(db, driveId))?.operation).toBe("delete");
+        expect(await stars()).toHaveLength(1);
+        if (scenario === "rm-tombstoned") expect(await liveComments()).toHaveLength(1);
 
         expect(await reconcileStorageIntents({ db, s3 })).toBeGreaterThan(0);
 
-        expect(stars()).toHaveLength(0);
-        if (scenario === "rm-tombstoned") expect(liveComments()).toHaveLength(0);
-        expect(head(db, driveId)?.operation).toBe("delete");
-        expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+        expect(await stars()).toHaveLength(0);
+        if (scenario === "rm-tombstoned") expect(await liveComments()).toHaveLength(0);
+        expect((await head(db, driveId))?.operation).toBe("delete");
+        expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -136,7 +135,7 @@ describe("crash between the storage call and the database commit", () => {
 describe("legacy version rows without a content hash", () => {
   // Same length as "old content", so size alone cannot tell them apart.
   const NEW = "new content";
-  type Ctx = ReturnType<typeof createTestContext>;
+  type Ctx = Awaited<ReturnType<typeof createTestContext>>;
   const ops: Record<string, { target: string; run: (t: Ctx) => Promise<unknown> }> = {
     write: { target: "/f.txt", run: (t) => write(t.ctx, { path: "/f.txt", content: NEW }) },
     edit: { target: "/f.txt", run: (t) => edit(t.ctx, { path: "/f.txt", old_string: "old", new_string: "new" }) },
@@ -147,7 +146,7 @@ describe("legacy version rows without a content hash", () => {
 
   for (const [name, op] of Object.entries(ops)) {
     test(`${name}: an equal-length overwrite cut off before its commit is recorded`, async () => {
-      const t = createTestContext({ versioningEnabled: true });
+      const t = await createTestContext({ versioningEnabled: true });
       const { ctx, db, s3 } = t;
       if (name === "revert") {
         await write(ctx, { path: "/f.txt", content: NEW });
@@ -155,7 +154,7 @@ describe("legacy version rows without a content hash", () => {
       await write(ctx, { path: "/f.txt", content: "old content" });
       await write(ctx, { path: "/src.txt", content: NEW });
       // Rows from before content_hash existed.
-      db.update(schema.fileVersions).set({ contentHash: null }).run();
+      await db.update(schema.fileVersions).set({ contentHash: null }).run();
 
       const put = s3.putObject.bind(s3);
       const copy = s3.copyObject.bind(s3);
@@ -168,21 +167,21 @@ describe("legacy version rows without a content hash", () => {
 
       await reconcileStorageIntents({ db, s3 });
 
-      const h = db.select().from(schema.fileVersions)
+      const h = (await db.select().from(schema.fileVersions)
         .where(and(eq(schema.fileVersions.path, op.target), eq(schema.fileVersions.driveId, ctx.driveId)))
-        .orderBy(desc(schema.fileVersions.version)).limit(1).get()!;
+        .orderBy(desc(schema.fileVersions.version)).limit(1).get())!;
       expect(h.contentHash).toBe(sha(NEW));
       // The recorded handle reads back the bytes readers get.
       const viaHandle = await s3.getObject(`${ctx.orgId}/drives/${ctx.driveId}/f.txt`, h.s3VersionId);
       expect(new TextDecoder().decode(viaHandle.body)).toBe(NEW);
-      expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+      expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
     });
   }
 
   test("an untouched legacy row whose handle reads back the same bytes is left alone", async () => {
-    const { ctx, db, s3 } = createTestContext({ versioningEnabled: true });
+    const { ctx, db, s3 } = await createTestContext({ versioningEnabled: true });
     await write(ctx, { path: "/f.txt", content: "old content" });
-    db.update(schema.fileVersions).set({ contentHash: null }).run();
+    await db.update(schema.fileVersions).set({ contentHash: null }).run();
     const put = s3.putObject.bind(s3);
     s3.putObject = async () => { throw new Error("storage down"); };
     await expect(write(ctx, { path: "/f.txt", content: NEW })).rejects.toThrow("storage down");
@@ -190,16 +189,16 @@ describe("legacy version rows without a content hash", () => {
 
     await reconcileStorageIntents({ db, s3 });
 
-    const versions = db.select().from(schema.fileVersions).where(eq(schema.fileVersions.path, "/f.txt")).all();
+    const versions = await db.select().from(schema.fileVersions).where(eq(schema.fileVersions.path, "/f.txt")).all();
     expect(versions).toHaveLength(1);
   });
 });
 
 describe("storage intents in a live process", () => {
   test("a committed write leaves no intent; a failed one leaves its intent for the sweep", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     await write(ctx, { path: "/a.txt", content: "a" });
-    expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+    expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
 
     const put = s3.putObject.bind(s3);
     s3.putObject = async (...args) => {
@@ -207,11 +206,11 @@ describe("storage intents in a live process", () => {
       throw new Error("timeout after the store applied it");
     };
     await expect(write(ctx, { path: "/a.txt", content: "b" })).rejects.toThrow("timeout");
-    expect(db.select().from(schema.storageIntents).all()).toHaveLength(1);
+    expect(await db.select().from(schema.storageIntents).all()).toHaveLength(1);
     // Too young for the timed sweep.
     expect(await reconcileStorageIntents({ db, s3 }, { olderThanMs: 60_000 })).toBe(0);
     expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
-    const h = db.select().from(schema.fileVersions).orderBy(desc(schema.fileVersions.version)).limit(1).get()!;
+    const h = (await db.select().from(schema.fileVersions).orderBy(desc(schema.fileVersions.version)).limit(1).get())!;
     expect(h.version).toBe(2);
     expect(h.contentHash).toBe(sha("b"));
   });
@@ -233,7 +232,7 @@ describe("paths that storage never accepts", () => {
     test(`${op} refuses a dot segment without leaving an intent`, async () => {
       const root = mkdtempSync(join(tmpdir(), "afs-dots-"));
       try {
-        const { ctx, db, s3 } = createTestContext();
+        const { ctx, db, s3 } = await createTestContext();
         const params = { ...args };
         if (op === "upload-finish") {
           // Only S3 takes uploads. The mock takes any key, so the op itself must refuse.
@@ -244,11 +243,11 @@ describe("paths that storage never accepts", () => {
           ctx.s3 = new LocalStorageAdapter({ root });
           await write(ctx, { path: "/src.txt", content: "old content" });
           // A version from before storage refused such a path, so revert gets past its lookup.
-          if (op === "revert") db.update(schema.fileVersions).set({ path: "/./a.txt" }).run();
+          if (op === "revert") await db.update(schema.fileVersions).set({ path: "/./a.txt" }).run();
         }
 
         await expect(dispatchOp(ctx, op, params)).rejects.toThrow("'.' or '..' segments");
-        expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+        expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -258,10 +257,10 @@ describe("paths that storage never accepts", () => {
   test("the sweep removes an old row for such a path and keeps one that storage failed on", async () => {
     const root = mkdtempSync(join(tmpdir(), "afs-dots-"));
     try {
-      const { ctx, db } = createTestContext();
+      const { ctx, db } = await createTestContext();
       const s3 = new LocalStorageAdapter({ root });
       const row = { orgId: ctx.orgId, driveId: ctx.driveId, author: ctx.userId, op: "cp" as const, createdAt: new Date(0) };
-      db.insert(schema.storageIntents).values([
+      await db.insert(schema.storageIntents).values([
         { ...row, path: "/./a.png" },
         { ...row, path: "/x/../b.png" },
         { ...row, path: "/ok.png" },
@@ -275,7 +274,7 @@ describe("paths that storage never accepts", () => {
       const lines: string[] = [];
       expect(await reconcileStorageIntents({ db, s3 }, { log: (l) => lines.push(l) })).toBe(2);
 
-      expect(db.select().from(schema.storageIntents).all().map((r) => r.path)).toEqual(["/ok.png"]);
+      expect((await db.select().from(schema.storageIntents).all()).map((r) => r.path)).toEqual(["/ok.png"]);
       expect(lines).toEqual([
         "storage intent cp /./a.png: removed, storage never accepts this path",
         "storage intent cp /x/../b.png: removed, storage never accepts this path",

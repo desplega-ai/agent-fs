@@ -1,0 +1,13 @@
+{
+  "name": "@desplega.ai/agent-fs-storage-postgres",
+  "version": "0.18.59",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": {
+    "@desplega.ai/agent-fs-storage": "workspace:*",
+    "@opentelemetry/api": "^1.10.0",
+    "drizzle-orm": "^0.44.0"
+  }
+}

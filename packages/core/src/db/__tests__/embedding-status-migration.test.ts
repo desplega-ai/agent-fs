@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { CREATE_TABLES_SQL } from "../raw.js";
-import { runEmbeddingStatusMigration } from "../embedding-status-migration.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
+import { runEmbeddingStatusMigration } from "@/storage-sqlite/embedding-status-migration.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 
 test("old databases accept skipped while preserving data, schema objects and foreign keys", () => {
   const db = new Database(":memory:");

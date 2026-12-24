@@ -1,5 +1,5 @@
 import type { S3Object } from "../storage/adapter.js";
-import { waitForSearch } from "../search/cancellation.js";
+import { waitForSearch } from "@/storage/cancellation.js";
 
 const TTL_MS = 3_000;
 const MAX_ENTRIES = 100;

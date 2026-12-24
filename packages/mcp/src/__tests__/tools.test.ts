@@ -19,7 +19,7 @@ import { registerIdentityTools } from "../server.js";
 import { acceptInviteAsInvitee, createTestContext, createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
 
 describe("registerTools", () => {
-  test("registers all ops as MCP tools", () => {
+  test("registers all ops as MCP tools", async () => {
     const registeredTools: Array<{
       name: string;
       description: string;
@@ -33,8 +33,8 @@ describe("registerTools", () => {
       },
     };
 
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ctx);
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ctx);
 
     const ops = getRegisteredOps();
     expect(registeredTools.length).toBe(ops.length);
@@ -56,7 +56,7 @@ describe("registerTools", () => {
     }
   });
 
-  test("tool descriptions are rich descriptions from the registry", () => {
+  test("tool descriptions are rich descriptions from the registry", async () => {
     const registeredTools: Array<{ name: string; description: string }> = [];
 
     const mockServer = {
@@ -65,8 +65,8 @@ describe("registerTools", () => {
       },
     };
 
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ctx);
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ctx);
 
     for (const tool of registeredTools) {
       // Descriptions should be rich (not just "agentfs <op>")
@@ -86,8 +86,8 @@ describe("registerTools", () => {
       },
     };
 
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ctx);
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ctx);
 
     expect(capturedHandler).not.toBeNull();
 
@@ -112,10 +112,10 @@ describe("registerTools", () => {
         handlers.set(name, handler);
       },
     };
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ctx);
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ctx);
     await handlers.get("write")!({ path: "/large.txt", content: "large text" });
-    ctx.db.update(schema.files).set({ embeddingStatus: "skipped" }).run();
+    await ctx.db.update(schema.files).set({ embeddingStatus: "skipped" }).run();
 
     const result = await handlers.get("stat")!({ path: "/large.txt" });
     expect(result.isError).toBeFalsy();
@@ -130,8 +130,8 @@ describe("registerTools", () => {
       },
     };
 
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ({ ...ctx, apiUrl: "http://127.0.0.1:7433" }));
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ({ ...ctx, apiUrl: "http://127.0.0.1:7433" }));
 
     const write = handlers.get("write")!;
     await write({ path: "/mcp-site/index.html", content: "<!doctype html><p>hi</p>" }, {});
@@ -153,8 +153,8 @@ describe("registerTools", () => {
       },
     };
 
-    const { ctx } = createTestContext();
-    registerTools(mockServer as any, () => ({ ...ctx, apiUrl: "http://127.0.0.1:7433" }));
+    const { ctx } = await createTestContext();
+    registerTools(mockServer as any, async () => ({ ...ctx, apiUrl: "http://127.0.0.1:7433" }));
     await handlers.get("write")!({ path: "/forever.md", content: "# keep" }, {});
 
     const result = await handlers.get("share-create")!({ path: "/forever.md", expiresIn: null }, {});
@@ -174,8 +174,8 @@ describe("ops tool error surfacing", () => {
       },
     };
 
-    const { ctx } = createTestContext({ capabilities: { versioning: false } });
-    registerTools(mockServer as any, () => ctx);
+    const { ctx } = await createTestContext({ capabilities: { versioning: false } });
+    registerTools(mockServer as any, async () => ctx);
 
     // Seed a file via the captured write handler so a version row exists.
     const write = handlers.get("write")!;
@@ -208,22 +208,22 @@ type TestUser = { id: string; email: string };
  * All handlers run with the active org pinned to `sharedOrg` (mirrors the
  * production `getContext`, which binds member tools to the resolved org).
  */
-function createIdentityHarness() {
+async function createIdentityHarness() {
   const db = createTestDb();
   const s3 = new MockS3Client();
 
-  const { user: admin } = createUser(db, { email: "admin@example.com" });
-  const { user: editor } = createUser(db, { email: "editor@example.com" });
-  const { user: viewer } = createUser(db, { email: "viewer@example.com" });
-  const { user: outsider } = createUser(db, { email: "outsider@example.com" });
+  const { user: admin } = await createUser(db, { email: "admin@example.com" });
+  const { user: editor } = await createUser(db, { email: "editor@example.com" });
+  const { user: viewer } = await createUser(db, { email: "viewer@example.com" });
+  const { user: outsider } = await createUser(db, { email: "outsider@example.com" });
 
-  const sharedOrg = createOrg(db, { name: "shared", userId: admin.id });
-  inviteToOrg(db, { orgId: sharedOrg.id, email: editor.email, role: "editor" });
-  inviteToOrg(db, { orgId: sharedOrg.id, email: viewer.email, role: "viewer" });
-  const sharedDriveId = listDrives(db, sharedOrg.id).find((d) => d.isDefault)!.id;
+  const sharedOrg = await createOrg(db, { name: "shared", userId: admin.id });
+  await inviteToOrg(db, { orgId: sharedOrg.id, email: editor.email, role: "editor" });
+  await inviteToOrg(db, { orgId: sharedOrg.id, email: viewer.email, role: "viewer" });
+  const sharedDriveId = (await listDrives(db, sharedOrg.id)).find((d) => d.isDefault)!.id;
 
-  const foreignOrg = createOrg(db, { name: "foreign", userId: outsider.id });
-  const foreignDriveId = listDrives(db, foreignOrg.id).find((d) => d.isDefault)!.id;
+  const foreignOrg = await createOrg(db, { name: "foreign", userId: outsider.id });
+  const foreignDriveId = (await listDrives(db, foreignOrg.id)).find((d) => d.isDefault)!.id;
 
   const handlers = new Map<string, ToolHandler>();
   const mockServer = {
@@ -232,7 +232,7 @@ function createIdentityHarness() {
     },
   };
 
-  const getContext = (extra: any): OpContext => {
+  const getContext = async (extra: any): Promise<OpContext> => {
     const user = extra.authInfo.extra.user as TestUser;
     return {
       db,
@@ -271,15 +271,15 @@ function createIdentityHarness() {
 }
 
 describe("member tool RBAC", () => {
-  test("registers whoami and all member tools", () => {
-    const h = createIdentityHarness();
+  test("registers whoami and all member tools", async () => {
+    const h = await createIdentityHarness();
     expect([...h.handlers.keys()].sort()).toEqual(
       ["invite-accept", "member-add", "member-invite", "member-invites", "member-list", "member-remove", "member-update-role", "whoami", "profile-get", "profile-set"].sort()
     );
   });
 
   test("org member list requires org admin", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     for (const user of [h.viewer, h.editor]) {
       const { result, body } = await h.call("member-list", {}, user);
@@ -294,14 +294,14 @@ describe("member tool RBAC", () => {
   });
 
   test("org member list rejects non-members of the org", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
     const { result, body } = await h.call("member-list", {}, h.outsider);
     expect(result.isError).toBe(true);
     expect(body.error).toContain("do not have access");
   });
 
   test("member-invite requires org admin", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     const denied = await h.call(
       "member-invite",
@@ -309,7 +309,7 @@ describe("member tool RBAC", () => {
       h.editor
     );
     expect(denied.result.isError).toBe(true);
-    expect(getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBeNull();
+    expect(await getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBeNull();
 
     const allowed = await h.call(
       "member-invite",
@@ -320,13 +320,13 @@ describe("member tool RBAC", () => {
     expect(allowed.body.ok).toBe(true);
     // An existing account joins only once it accepts.
     expect(allowed.body.status).toBe("pending");
-    expect(getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBeNull();
-    acceptInviteAsInvitee(h.db, allowed.body.token);
-    expect(getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBeNull();
+    await acceptInviteAsInvitee(h.db, allowed.body.token);
+    expect(await getUserOrgRole(h.db, h.outsider.id, h.sharedOrg.id)).toBe("viewer");
   });
 
   test("org member-update-role requires org admin", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     const denied = await h.call(
       "member-update-role",
@@ -334,7 +334,7 @@ describe("member tool RBAC", () => {
       h.editor
     );
     expect(denied.result.isError).toBe(true);
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
 
     const allowed = await h.call(
       "member-update-role",
@@ -342,24 +342,24 @@ describe("member tool RBAC", () => {
       h.admin
     );
     expect(allowed.result.isError).toBeUndefined();
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("editor");
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("editor");
   });
 
   test("org member-remove requires org admin", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     const denied = await h.call("member-remove", { email: h.viewer.email }, h.editor);
     expect(denied.result.isError).toBe(true);
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
 
     const allowed = await h.call("member-remove", { email: h.viewer.email }, h.admin);
     expect(allowed.result.isError).toBeUndefined();
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBeNull();
-    expect(getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBeNull();
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBeNull();
+    expect(await getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBeNull();
   });
 
   test("non-admins cannot probe account existence via member tools", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
     const { result, body } = await h.call(
       "member-remove",
       { email: "ghost@example.com" },
@@ -372,7 +372,7 @@ describe("member tool RBAC", () => {
   });
 
   test("drive member list requires drive admin or org admin", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     // Drive editor is not enough.
     const denied = await h.call("member-list", { driveId: h.sharedDriveId }, h.editor);
@@ -380,22 +380,22 @@ describe("member tool RBAC", () => {
     expect(denied.body.error).toContain("drive admin or org admin");
 
     // Explicit drive admin works, even though org role is still 'editor'.
-    setDriveMember(h.db, { driveId: h.sharedDriveId, userId: h.editor.id, role: "admin" });
+    await setDriveMember(h.db, { driveId: h.sharedDriveId, userId: h.editor.id, role: "admin" });
     const asDriveAdmin = await h.call("member-list", { driveId: h.sharedDriveId }, h.editor);
     expect(asDriveAdmin.result.isError).toBeUndefined();
     expect(asDriveAdmin.body.members.length).toBeGreaterThan(0);
   });
 
   test("org admin can manage drives without an explicit drive membership", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     // Drive created by editor — admin has no drive_members row for it.
-    const drive = createDrive(h.db, {
+    const drive = await createDrive(h.db, {
       orgId: h.sharedOrg.id,
       name: "editor-drive",
       creatorUserId: h.editor.id,
     });
-    expect(getUserDriveRole(h.db, h.admin.id, drive.id)).toBeNull();
+    expect(await getUserDriveRole(h.db, h.admin.id, drive.id)).toBeNull();
 
     const { result, body } = await h.call("member-list", { driveId: drive.id }, h.admin);
     expect(result.isError).toBeUndefined();
@@ -403,8 +403,8 @@ describe("member tool RBAC", () => {
   });
 
   test("drive admin can update and remove drive members", async () => {
-    const h = createIdentityHarness();
-    setDriveMember(h.db, { driveId: h.sharedDriveId, userId: h.editor.id, role: "admin" });
+    const h = await createIdentityHarness();
+    await setDriveMember(h.db, { driveId: h.sharedDriveId, userId: h.editor.id, role: "admin" });
 
     const updated = await h.call(
       "member-update-role",
@@ -412,9 +412,9 @@ describe("member tool RBAC", () => {
       h.editor
     );
     expect(updated.result.isError).toBeUndefined();
-    expect(getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBe("editor");
+    expect(await getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBe("editor");
     // Org role untouched — drive-scoped update only.
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
 
     const removed = await h.call(
       "member-remove",
@@ -422,13 +422,13 @@ describe("member tool RBAC", () => {
       h.editor
     );
     expect(removed.result.isError).toBeUndefined();
-    expect(getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBeNull();
-    expect(getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserDriveRole(h.db, h.viewer.id, h.sharedDriveId)).toBeNull();
+    expect(await getUserOrgRole(h.db, h.viewer.id, h.sharedOrg.id)).toBe("viewer");
   });
 
   test("member-invite grants only the listed drives", async () => {
-    const h = createIdentityHarness();
-    const ledger = createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
+    const h = await createIdentityHarness();
+    const ledger = await createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
 
     const { result, body } = await h.call(
       "member-invite",
@@ -437,14 +437,14 @@ describe("member tool RBAC", () => {
     );
     expect(result.isError).toBeUndefined();
     expect(body.drives).toEqual([{ driveId: ledger.id, role: "editor" }]);
-    expect(getUserDriveRole(h.db, h.outsider.id, ledger.id)).toBeNull();
-    acceptInviteAsInvitee(h.db, body.token);
-    expect(getUserDriveRole(h.db, h.outsider.id, ledger.id)).toBe("editor");
-    expect(getUserDriveRole(h.db, h.outsider.id, h.sharedDriveId)).toBeNull();
+    expect(await getUserDriveRole(h.db, h.outsider.id, ledger.id)).toBeNull();
+    await acceptInviteAsInvitee(h.db, body.token);
+    expect(await getUserDriveRole(h.db, h.outsider.id, ledger.id)).toBe("editor");
+    expect(await getUserDriveRole(h.db, h.outsider.id, h.sharedDriveId)).toBeNull();
   });
 
   test("member-invite reports the org role an existing admin keeps, not the one asked for", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
     const { result, body } = await h.call(
       "member-invite",
       { email: h.admin.email, role: "viewer", drives: [] },
@@ -455,18 +455,18 @@ describe("member tool RBAC", () => {
   });
 
   test("member-add: drive admin adds an org member; non-admins and non-members fail", async () => {
-    const h = createIdentityHarness();
-    const ledger = createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
+    const h = await createIdentityHarness();
+    const ledger = await createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
 
     const denied = await h.call("member-add", { email: h.viewer.email, driveId: ledger.id, role: "viewer" }, h.editor);
     expect(denied.result.isError).toBe(true);
     expect(denied.body.error).toContain("requires drive admin");
 
-    setDriveMember(h.db, { driveId: ledger.id, userId: h.editor.id, role: "admin" });
+    await setDriveMember(h.db, { driveId: ledger.id, userId: h.editor.id, role: "admin" });
     const added = await h.call("member-add", { email: h.viewer.email, driveId: ledger.id, role: "viewer" }, h.editor);
     expect(added.result.isError).toBeUndefined();
     expect(added.body.created).toBe(true);
-    expect(getUserDriveRole(h.db, h.viewer.id, ledger.id)).toBe("viewer");
+    expect(await getUserDriveRole(h.db, h.viewer.id, ledger.id)).toBe("viewer");
 
     const outsider = await h.call("member-add", { email: h.outsider.email, driveId: ledger.id, role: "viewer" }, h.editor);
     expect(outsider.result.isError).toBe(true);
@@ -474,15 +474,15 @@ describe("member tool RBAC", () => {
   });
 
   test("member-invite and member-add: exact email wins, an ambiguous casing writes nothing", async () => {
-    const h = createIdentityHarness();
-    const ledger = createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
-    const { user: upper } = createUser(h.db, { email: "Twin@example.com" });
-    const { user: lower } = createUser(h.db, { email: "twin@example.com" });
+    const h = await createIdentityHarness();
+    const ledger = await createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
+    const { user: upper } = await createUser(h.db, { email: "Twin@example.com" });
+    const { user: lower } = await createUser(h.db, { email: "twin@example.com" });
     const writes = () =>
-      [upper.id, lower.id].flatMap((id) => [
+      Promise.all([upper.id, lower.id].flatMap((id) => [
         getUserOrgRole(h.db, id, h.sharedOrg.id),
         getUserDriveRole(h.db, id, ledger.id),
-      ]);
+      ]));
 
     const ambiguous = await h.call(
       "member-invite",
@@ -491,28 +491,28 @@ describe("member tool RBAC", () => {
     );
     expect(ambiguous.result.isError).toBe(true);
     expect(ambiguous.body.error).toContain("accounts match");
-    expect(writes()).toEqual([null, null, null, null]);
+    expect(await writes()).toEqual([null, null, null, null]);
 
     // Invites are stored by lowercased email, so the lowercase twin is the
     // one that can accept; the other twin is added through the trusted path.
     const invited = await h.call("member-invite", { email: lower.email, role: "viewer", drives: [] }, h.admin);
     expect(invited.body.invited).toBe(lower.email);
-    acceptInviteAsInvitee(h.db, invited.body.token);
-    inviteToOrg(h.db, { orgId: h.sharedOrg.id, email: upper.email, role: "viewer", drives: [] });
+    await acceptInviteAsInvitee(h.db, invited.body.token);
+    await inviteToOrg(h.db, { orgId: h.sharedOrg.id, email: upper.email, role: "viewer", drives: [] });
 
     const ambiguousAdd = await h.call("member-add", { email: "TWIN@example.com", driveId: ledger.id, role: "admin" }, h.admin);
     expect(ambiguousAdd.result.isError).toBe(true);
     expect(ambiguousAdd.body.error).toContain("accounts match");
-    expect(getUserDriveRole(h.db, upper.id, ledger.id)).toBeNull();
-    expect(getUserDriveRole(h.db, lower.id, ledger.id)).toBeNull();
+    expect(await getUserDriveRole(h.db, upper.id, ledger.id)).toBeNull();
+    expect(await getUserDriveRole(h.db, lower.id, ledger.id)).toBeNull();
 
     const added = await h.call("member-add", { email: "twin@example.com", driveId: ledger.id, role: "admin" }, h.admin);
     expect(added.body.userId).toBe(lower.id);
-    expect(getUserDriveRole(h.db, upper.id, ledger.id)).toBeNull();
+    expect(await getUserDriveRole(h.db, upper.id, ledger.id)).toBeNull();
   });
 
   test("drive-scoped tools reject driveIds outside the active org", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     // Even the org admin of the active org cannot reach a foreign drive...
     for (const [tool, params] of [
@@ -539,10 +539,10 @@ describe("member tool RBAC", () => {
 
 describe("whoami hides inaccessible drives", () => {
   test("only drives with explicit membership are listed", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
 
     // Drive in the shared org that viewer is NOT a member of.
-    const secret = createDrive(h.db, {
+    const secret = await createDrive(h.db, {
       orgId: h.sharedOrg.id,
       name: "secret",
       creatorUserId: h.admin.id,
@@ -572,7 +572,7 @@ describe("whoami hides inaccessible drives", () => {
   });
 
   test("foreign orgs and their drives never appear", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
     const { body } = await h.call("whoami", {}, h.viewer);
     const orgIds = body.memberships.map((m: any) => m.orgId);
     expect(orgIds).not.toContain(h.foreignOrg.id);
@@ -585,7 +585,7 @@ describe("whoami hides inaccessible drives", () => {
 
 describe("profile tools", () => {
   test("get/set stay scoped to the authenticated user", async () => {
-    const { call, editor, admin } = createIdentityHarness();
+    const { call, editor, admin } = await createIdentityHarness();
     const updated = await call("profile-set", { displayName: "Editor" }, editor);
     expect(updated.body.displayName).toBe("Editor");
     expect((await call("profile-get", {}, editor)).body.displayName).toBe("Editor");
@@ -596,8 +596,8 @@ describe("profile tools", () => {
 
 describe("pending invite tools", () => {
   test("member-invite to an unknown email returns a pending invite that invite-accept consumes", async () => {
-    const h = createIdentityHarness();
-    const ledger = createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
+    const h = await createIdentityHarness();
+    const ledger = await createDrive(h.db, { orgId: h.sharedOrg.id, name: "ledger", creatorUserId: h.admin.id });
 
     const invited = await h.call(
       "member-invite",
@@ -616,28 +616,28 @@ describe("pending invite tools", () => {
     const wrong = await h.call("invite-accept", { token: invited.body.token }, h.outsider);
     expect(wrong.result.isError).toBe(true);
 
-    const { user: newcomer } = createUser(h.db, { email: "newcomer@example.com" });
+    const { user: newcomer } = await createUser(h.db, { email: "newcomer@example.com" });
     const accepted = await h.call(
       "invite-accept",
       { token: `https://live.example.com/invite#${invited.body.token}` },
       newcomer
     );
     expect(accepted.result.isError).toBeUndefined();
-    expect(getUserOrgRole(h.db, newcomer.id, h.sharedOrg.id)).toBe("viewer");
-    expect(getUserDriveRole(h.db, newcomer.id, ledger.id)).toBe("editor");
-    expect(getUserDriveRole(h.db, newcomer.id, h.sharedDriveId)).toBeNull();
+    expect(await getUserOrgRole(h.db, newcomer.id, h.sharedOrg.id)).toBe("viewer");
+    expect(await getUserDriveRole(h.db, newcomer.id, ledger.id)).toBe("editor");
+    expect(await getUserDriveRole(h.db, newcomer.id, h.sharedDriveId)).toBeNull();
   });
 
   test("member-invites revokeId revokes, so the token no longer accepts", async () => {
-    const h = createIdentityHarness();
+    const h = await createIdentityHarness();
     const invited = await h.call("member-invite", { email: "late@example.com", role: "viewer" }, h.admin);
     const revoked = await h.call("member-invites", { revokeId: invited.body.inviteId }, h.admin);
     expect(revoked.body).toEqual({ ok: true, revoked: invited.body.inviteId });
     expect((await h.call("member-invites", {}, h.admin)).body.invites).toEqual([]);
 
-    const { user: late } = createUser(h.db, { email: "late@example.com" });
+    const { user: late } = await createUser(h.db, { email: "late@example.com" });
     const accepted = await h.call("invite-accept", { token: invited.body.token }, late);
     expect(accepted.result.isError).toBe(true);
-    expect(getUserOrgRole(h.db, late.id, h.sharedOrg.id)).toBeNull();
+    expect(await getUserOrgRole(h.db, late.id, h.sharedOrg.id)).toBeNull();
   });
 });

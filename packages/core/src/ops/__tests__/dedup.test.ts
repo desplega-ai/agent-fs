@@ -9,7 +9,7 @@ import { createTestContext, type MockS3Client } from "../../test-utils.js";
 
 describe("write op — content-hash dedup short-circuit", () => {
   test("identical content with matching expectedVersion → deduped, no new version", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
 
     // v1
     const first = await write(ctx, {
@@ -21,7 +21,7 @@ describe("write op — content-hash dedup short-circuit", () => {
     expect(first.contentHash).toMatch(/^[0-9a-f]{64}$/);
 
     // Count rows + s3 puts before second call
-    const versionsBefore = db
+    const versionsBefore = await db
       .select()
       .from(schema.fileVersions)
       .where(
@@ -54,7 +54,7 @@ describe("write op — content-hash dedup short-circuit", () => {
     expect(s3Puts).toBe(0); // short-circuit hit, no S3 call
 
     // No new file_versions row
-    const versionsAfter = db
+    const versionsAfter = await db
       .select()
       .from(schema.fileVersions)
       .where(
@@ -69,7 +69,7 @@ describe("write op — content-hash dedup short-circuit", () => {
   });
 
   test("different content with matching expectedVersion → creates v2", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await write(ctx, { path: "/d2.txt", content: "v1" });
     const second = await write(ctx, {
@@ -85,7 +85,7 @@ describe("write op — content-hash dedup short-circuit", () => {
   test("identical content without expectedVersion → NOT deduped (always creates new version)", async () => {
     // Without expectedVersion the caller hasn't proven they read head,
     // so we can't safely short-circuit; the write goes through normally.
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await write(ctx, { path: "/d3.txt", content: "same" });
     const second = await write(ctx, { path: "/d3.txt", content: "same" });
@@ -116,28 +116,28 @@ describe("dedup short-circuit while an earlier op on the path is unsettled", () 
   ] as const;
   for (const [name, method, op] of cases) {
     test(`a rewrite of the head's content is stored after ${name} whose answer was lost`, async () => {
-      const { ctx, db, s3 } = createTestContext();
+      const { ctx, db, s3 } = await createTestContext();
       const versions = () => db.select().from(schema.fileVersions).where(eq(schema.fileVersions.path, "/f.txt")).all();
       await write(ctx, { path: "/f.txt", content: "A" });
       await loseAnswer(s3, method, () => op(ctx));
       // Storage changed, the head row still says A, and the intent row waits for the sweep.
-      expect(db.select().from(schema.storageIntents).all()).toHaveLength(1);
+      expect(await db.select().from(schema.storageIntents).all()).toHaveLength(1);
 
       const again = await write(ctx, { path: "/f.txt", content: "A", expectedVersion: 1 });
       expect(again).toMatchObject({ version: 2, deduped: false });
 
       expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
       expect((await cat(ctx, { path: "/f.txt" })).content).toBe("A");
-      expect(versions().map((v) => [v.version, v.contentHash])).toEqual([[1, again.contentHash!], [2, again.contentHash!]]);
-      expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+      expect((await versions()).map((v) => [v.version, v.contentHash])).toEqual([[1, again.contentHash!], [2, again.contentHash!]]);
+      expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
     });
   }
 
   test("an unsettled op on another path or drive does not stop the short-circuit", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     await write(ctx, { path: "/f.txt", content: "A" });
     await loseAnswer(s3, "putObject", () => write(ctx, { path: "/other.txt", content: "B" }));
-    db.insert(schema.storageIntents).values({
+    await db.insert(schema.storageIntents).values({
       orgId: ctx.orgId, driveId: "another-drive", path: "/f.txt", op: "write", author: ctx.userId, createdAt: new Date(),
     }).run();
     let puts = 0;

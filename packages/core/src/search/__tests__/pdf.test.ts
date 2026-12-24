@@ -1,24 +1,21 @@
 import { EmbeddingGemmaRuntime } from "../embeddings/embeddinggemma-runtime.mjs";
 import { describe, expect, spyOn, test } from "bun:test";
-import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 import { write, writeRaw } from "../../ops/write.js";
 import { reindex } from "../../ops/reindex.js";
 import { mv } from "../../ops/mv.js";
 import { createVersion, getS3Key } from "../../ops/versioning.js";
 import { indexTextForSearch } from "../../ops/search-index.js";
 import { extractPdfText, PDF_PAGE_IMAGES, renderPdfPages } from "../pdf.js";
-import { ftsQuery, removeFromIndex } from "../fts.js";
 import { prepareEmbeddingMigration, runPendingEmbeddings } from "../embedding-migration.js";
 import { chunkPages, indexFileEmbeddings, readCurrentVersion } from "../pipeline.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 
 const fixture = async (name: string) => new Uint8Array(await Bun.file(new URL(`fixtures/${name}.pdf`, import.meta.url)).arrayBuffer());
-const raw = (db: DB) => (db as any).$client as Database;
-const status = (db: DB, path: string) =>
-  (raw(db).query("SELECT embedding_status AS status FROM files WHERE path = ?").get(path) as { status: string | null }).status;
-const chunks = (db: DB) => raw(db).query("SELECT content, char_offset AS offset, page FROM content_chunks ORDER BY chunk_index").all() as
+const status = async (db: DB, path: string) =>
+  (await rawDb(db).query("SELECT embedding_status AS status FROM files WHERE path = ?").get(path) as { status: string | null }).status;
+const chunks = async (db: DB) => (await rawDb(db).query("SELECT content, char_offset AS offset, page FROM content_chunks ORDER BY chunk_index").all()) as
   { content: string; offset: number; page: number | null }[];
 
 const provider: EmbeddingProvider = {
@@ -32,8 +29,8 @@ const provider: EmbeddingProvider = {
 };
 
 async function waitForIndexed(db: DB, path: string) {
-  for (let i = 0; i < 500 && status(db, path) === "pending"; i++) await Bun.sleep(2);
-  expect(status(db, path)).toBe("indexed");
+  for (let i = 0; i < 500 && await status(db, path) === "pending"; i++) await Bun.sleep(2);
+  expect(await status(db, path)).toBe("indexed");
 }
 
 describe("PDF text", () => {
@@ -57,13 +54,13 @@ describe("PDF text", () => {
   test("a truncated PDF returns empty text and still accepts a raw write", async () => {
     const bytes = await fixture("truncated");
     expect(await extractPdfText(bytes)).toEqual({ text: "", pageStarts: [] });
-    const { ctx, s3, orgId, driveId } = createTestContext();
+    const { ctx, s3, orgId, driveId } = await createTestContext();
     await writeRaw(ctx, { path: "/broken.pdf", bytes });
     expect((await s3.getObject(getS3Key(orgId, driveId, "/broken.pdf"))).body).toEqual(bytes);
   });
 
   test("an image-only write ends indexed without calling the provider", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     let calls = 0;
     ctx.embeddingProvider = {
       ...provider,
@@ -74,37 +71,37 @@ describe("PDF text", () => {
     };
     await writeRaw(ctx, { path: "/image.pdf", bytes: await fixture("image-only") });
     await waitForIndexed(db, "/image.pdf");
-    expect(chunks(db)).toEqual([]);
+    expect(await chunks(db)).toEqual([]);
     expect(calls).toBe(0);
   });
 
   test("reindex marks an image-only PDF indexed without embedding an empty batch", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await writeRaw(ctx, { path: "/image.pdf", bytes: await fixture("image-only") });
     ctx.embeddingProvider = provider;
     expect(await reindex(ctx, {})).toEqual({ reindexed: 1, failed: 0, skipped: 0 });
-    expect(status(db, "/image.pdf")).toBe("indexed");
-    expect(chunks(db)).toEqual([]);
+    expect(await status(db, "/image.pdf")).toBe("indexed");
+    expect(await chunks(db)).toEqual([]);
   });
 
   test("boot indexes NULL PDFs once, including empty PDFs, and restores FTS", async () => {
-    const { ctx, db, s3, driveId } = createTestContext();
+    const { ctx, db, s3, driveId } = await createTestContext();
     for (const name of ["text", "image-only", "truncated"]) {
       const path = `/${name}.pdf`;
       await writeRaw(ctx, { path, bytes: await fixture(name) });
-      raw(db).query("UPDATE files SET embedding_status = NULL WHERE path = ?").run(path);
-      expect(status(db, path)).toBeNull();
-      removeFromIndex(db, { path, driveId });
+      await rawDb(db).query("UPDATE files SET embedding_status = NULL WHERE path = ?").run(path);
+      expect(await status(db, path)).toBeNull();
+      await db.search.deleteDocument({ path, driveId });
     }
-    expect(ftsQuery(db, { pattern: "basalt", driveId })).toEqual([]);
-    expect(prepareEmbeddingMigration(raw(db), provider)).toBe(true);
-    for (const name of ["text", "image-only", "truncated"]) expect(status(db, `/${name}.pdf`)).toBe("pending");
+    expect(await db.search.keywordSearch({ pattern: "basalt", driveId })).toEqual([]);
+    expect(await prepareEmbeddingMigration(db, provider)).toBe(true);
+    for (const name of ["text", "image-only", "truncated"]) expect(await status(db, `/${name}.pdf`)).toBe("pending");
     expect(await runPendingEmbeddings(db, s3, provider, { cpuShare: 1 })).toEqual({
       indexed: 3, failed: 0, skipped: 0, superseded: 0,
     });
-    for (const name of ["text", "image-only", "truncated"]) expect(status(db, `/${name}.pdf`)).toBe("indexed");
-    expect(ftsQuery(db, { pattern: "basalt lighthouse maintenance log", driveId }).map((hit) => hit.path)).toEqual(["/text.pdf"]);
-    expect(prepareEmbeddingMigration(raw(db), provider)).toBe(false);
+    for (const name of ["text", "image-only", "truncated"]) expect(await status(db, `/${name}.pdf`)).toBe("indexed");
+    expect((await db.search.keywordSearch({ pattern: "basalt lighthouse maintenance log", driveId })).map((hit) => hit.path)).toEqual(["/text.pdf"]);
+    expect(await prepareEmbeddingMigration(db, provider)).toBe(false);
   });
 
   test("a chunk that starts in the page separator maps to the next page", () => {
@@ -115,16 +112,16 @@ describe("PDF text", () => {
   });
 
   test("PDF text keeps encoded payloads so page offsets still match the original text", async () => {
-    const { ctx, db, driveId } = createTestContext();
+    const { ctx, db, driveId } = await createTestContext();
     const path = "/encoded.pdf";
     const firstPage = `data:image/png;base64,${"A".repeat(2100)}\n\n`;
     const content = firstPage + "basalt lighthouse maintenance log";
     await write(ctx, { path, content });
     expect(await indexFileEmbeddings(db, provider, {
       path, driveId, content, pageStarts: [0, firstPage.length],
-      version: readCurrentVersion(db, { path, driveId }) ?? null,
+      version: await readCurrentVersion(db, { path, driveId }) ?? null,
     })).toBe("indexed");
-    const stored = chunks(db);
+    const stored = await chunks(db);
     expect(stored.map((chunk) => chunk.content).join("")).toBe(content);
     for (const chunk of stored) {
       expect(content.slice(chunk.offset, chunk.offset + chunk.content.length)).toBe(chunk.content);
@@ -140,24 +137,24 @@ describe("PDF text", () => {
   });
 
   test("PDF fixture chunks carry the page of each phrase", async () => {
-    const { ctx, db, driveId } = createTestContext();
+    const { ctx, db, driveId } = await createTestContext();
     const bytes = await fixture("text");
     const { text: content, pageStarts } = await extractPdfText(bytes);
     await writeRaw(ctx, { path: "/pages.pdf", bytes });
     expect(await indexFileEmbeddings(db, provider, {
       path: "/pages.pdf", driveId, content, pageStarts,
-      version: readCurrentVersion(db, { path: "/pages.pdf", driveId }) ?? null,
+      version: await readCurrentVersion(db, { path: "/pages.pdf", driveId }) ?? null,
     })).toBe("indexed");
-    const stored = chunks(db);
+    const stored = await chunks(db);
     expect(stored).toHaveLength(3);
     expect(stored.find((chunk) => chunk.content.includes("quarterly aurora invoice"))?.page).toBe(1);
     expect(stored.find((chunk) => chunk.content.includes("basalt lighthouse maintenance log"))?.page).toBe(2);
   });
 
   test("a newer write prevents migration from restoring stale PDF text in FTS", async () => {
-    const { ctx, db, s3, driveId } = createTestContext();
+    const { ctx, db, s3, driveId } = await createTestContext();
     await writeRaw(ctx, { path: "/report.pdf", bytes: await fixture("text") });
-    prepareEmbeddingMigration(raw(db), provider);
+    await prepareEmbeddingMigration(db, provider);
     let release!: () => void;
     let started!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -177,12 +174,12 @@ describe("PDF text", () => {
       release();
     }
     expect(await pending).toEqual({ indexed: 0, failed: 0, skipped: 0, superseded: 1 });
-    expect(ftsQuery(db, { pattern: "basalt", driveId })).toEqual([]);
-    expect(ftsQuery(db, { pattern: "currentcontent", driveId }).map((hit) => hit.path)).toEqual(["/report.pdf"]);
+    expect(await db.search.keywordSearch({ pattern: "basalt", driveId })).toEqual([]);
+    expect((await db.search.keywordSearch({ pattern: "currentcontent", driveId })).map((hit) => hit.path)).toEqual(["/report.pdf"]);
   });
 
   test("a move preserves search data from a newer destination write", async () => {
-    const { ctx, db, s3, driveId } = createTestContext();
+    const { ctx, db, s3, driveId } = await createTestContext();
     ctx.embeddingProvider = provider;
     await writeRaw(ctx, { path: "/source.pdf", bytes: await fixture("text") });
     await waitForIndexed(db, "/source.pdf");
@@ -204,11 +201,11 @@ describe("PDF text", () => {
 
     await mv(ctx, { from: "/source.pdf", to: "/target.pdf" });
 
-    expect(ftsQuery(db, { pattern: "basalt", driveId })).toEqual([]);
-    expect(ftsQuery(db, { pattern: "currentcontent", driveId }).map((hit) => hit.path)).toEqual(["/target.pdf"]);
-    expect(raw(db).query("SELECT 1 FROM content_chunks WHERE file_path = '/target.pdf'").get()).toBeNull();
-    expect(raw(db).query("SELECT 1 FROM content_chunks WHERE file_path = '/source.pdf'").get()).toBeNull();
-    expect(raw(db).query("SELECT 1 FROM chunk_vectors LIMIT 1").get()).toBeNull();
+    expect(await db.search.keywordSearch({ pattern: "basalt", driveId })).toEqual([]);
+    expect((await db.search.keywordSearch({ pattern: "currentcontent", driveId })).map((hit) => hit.path)).toEqual(["/target.pdf"]);
+    expect(await rawDb(db).query("SELECT 1 FROM content_chunks WHERE file_path = '/target.pdf'").get()).toBeNull();
+    expect(await rawDb(db).query("SELECT 1 FROM content_chunks WHERE file_path = '/source.pdf'").get()).toBeNull();
+    expect(await rawDb(db).query("SELECT 1 FROM chunk_vectors LIMIT 1").get()).toBeNull();
   });
 });
 

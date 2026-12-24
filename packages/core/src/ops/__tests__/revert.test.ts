@@ -7,7 +7,7 @@ import { UnsupportedOperation } from "../../errors.js";
 
 describe("capability gating: revert", () => {
   test("revert on a no-versioning backend throws UnsupportedOperation", async () => {
-    const { ctx } = createTestContext({ capabilities: { versioning: false } });
+    const { ctx } = await createTestContext({ capabilities: { versioning: false } });
 
     await dispatchOp(ctx, "write", { path: "/r.txt", content: "v1" });
     await dispatchOp(ctx, "edit", {
@@ -18,8 +18,7 @@ describe("capability gating: revert", () => {
 
     // Call the op directly so we can assert on the concrete error instance/code.
     await expect(
-      revert(ctx, { path: "/r.txt", version: 1 })
-    ).rejects.toBeInstanceOf(UnsupportedOperation);
+      revert(ctx, { path: "/r.txt", version: 1 })).rejects.toBeInstanceOf(UnsupportedOperation);
 
     try {
       await revert(ctx, { path: "/r.txt", version: 1 });
@@ -33,7 +32,7 @@ describe("capability gating: revert", () => {
   });
 
   test("revert through dispatchOp also surfaces the typed code", async () => {
-    const { ctx } = createTestContext({ capabilities: { versioning: false } });
+    const { ctx } = await createTestContext({ capabilities: { versioning: false } });
     await dispatchOp(ctx, "write", { path: "/r2.txt", content: "hello" });
 
     try {
@@ -47,7 +46,7 @@ describe("capability gating: revert", () => {
 
 describe("capability gating: diff degrades, never throws", () => {
   test("historical diff on a no-versioning backend returns the diffSummary fallback", async () => {
-    const { ctx } = createTestContext({ capabilities: { versioning: false } });
+    const { ctx } = await createTestContext({ capabilities: { versioning: false } });
 
     await dispatchOp(ctx, "write", { path: "/d.txt", content: "old" });
     await dispatchOp(ctx, "edit", {

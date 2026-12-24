@@ -39,7 +39,7 @@ describe("MCP tool registration", () => {
     };
 
     const db = createTestDb();
-    const getContext = (): OpContext => {
+    const getContext = async (): Promise<OpContext> => {
       throw new Error("getContext should not be called during registration");
     };
 

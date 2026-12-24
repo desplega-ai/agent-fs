@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { CREATE_TABLES_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 
 test("adds nullable names to old databases and preserves them on restart", () => {
   const db = new Database(":memory:");

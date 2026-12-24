@@ -21,7 +21,7 @@ export async function ls(
   const paths = objects
     .filter((obj) => obj.key !== s3Prefix && !obj.key.endsWith("/"))
     .map((obj) => prefix + obj.key.slice(s3Prefix.length));
-  const dbFileMap = liveFileMetadata(ctx.db, ctx.driveId, paths);
+  const dbFileMap = await liveFileMetadata(ctx.db, ctx.driveId, paths);
 
   const entries: LsEntry[] = [];
 

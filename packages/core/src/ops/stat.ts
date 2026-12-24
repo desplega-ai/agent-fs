@@ -1,10 +1,9 @@
-import { eq, and } from "drizzle-orm";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, StatParams, StatResult } from "./types.js";
-import { getHeadVersionRow, getS3Key } from "./versioning.js";
+import { getS3Key } from "./versioning.js";
 import { NotFoundError } from "../errors.js";
 import { normalizePath } from "./paths.js";
-import { hasStorageIntent } from "./storage-intent.js";
 
 export async function stat(
   ctx: OpContext,
@@ -34,9 +33,18 @@ export async function stat(
     throw err;
   }
 
-  // Get SQLite metadata
-  const dbFile = ctx.db
-    .select()
+  // One statement: the hash belongs to the same moment as the file row, and a database server is asked once.
+  const dbFile = await ctx.db
+    .select({
+      ...getTableColumns(schema.files),
+      // An open storage intent means that an unfinished write may have replaced the stored bytes.
+      contentHash: sql<string | null>`(
+        SELECT v.content_hash FROM file_versions v
+        WHERE v.path = files.path AND v.drive_id = files.drive_id
+          AND NOT EXISTS (SELECT 1 FROM storage_intents i WHERE i.path = v.path AND i.drive_id = v.drive_id)
+        ORDER BY v.version DESC LIMIT 1
+      )`,
+    })
     .from(schema.files)
     .where(
       and(
@@ -45,8 +53,6 @@ export async function stat(
       )
     )
     .get();
-  // An open storage intent means that an unfinished write may have replaced the stored bytes.
-  const contentHash = hasStorageIntent(ctx, path) ? null : getHeadVersionRow(ctx, path)?.contentHash;
 
   return {
     path,
@@ -61,6 +67,6 @@ export async function stat(
     isDeleted: dbFile?.isDeleted ?? false,
     embeddingStatus: dbFile?.embeddingStatus ?? undefined,
     etag: s3Head.etag,
-    contentHash: contentHash ?? undefined,
+    contentHash: dbFile?.contentHash ?? undefined,
   };
 }

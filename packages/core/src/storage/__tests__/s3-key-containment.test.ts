@@ -90,7 +90,7 @@ describe("S3 adapter keeps user paths inside the caller's drive", () => {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     port = (server.address() as { port: number }).port;
 
-    const base = createTestContext();
+    const base = await createTestContext();
     const s3 = new AgentS3Client({
       provider: "minio",
       bucket: BUCKET,
@@ -102,10 +102,10 @@ describe("S3 adapter keeps user paths inside the caller's drive", () => {
     caller = { ...base.ctx, s3 };
 
     // A second, unrelated tenant (DB only; no object needs to exist on the mock).
-    const other = createUser(base.db, { email: "other@example.com" });
-    const org = listUserOrgs(base.db, other.user.id)[0];
+    const other = await createUser(base.db, { email: "other@example.com" });
+    const org = (await listUserOrgs(base.db, other.user.id))[0];
     otherOrgId = org.id;
-    otherDriveId = listDrives(base.db, org.id)[0].id;
+    otherDriveId = (await listDrives(base.db, org.id))[0].id;
   });
 
   afterAll(() => {

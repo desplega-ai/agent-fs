@@ -22,10 +22,10 @@ export function authCommands(client: ApiClient) {
         }
         // Daemon not running — register directly against DB
         try {
-          const { createDatabase, createUser, listUserOrgs } = await import("@/core");
-          const db = createDatabase();
-          const result = createUser(db, { email });
-          const orgs = listUserOrgs(db, result.user.id);
+          const { openDatabase, createUser, listUserOrgs } = await import("@/core");
+          const db = await openDatabase();
+          const result = await createUser(db, { email });
+          const orgs = await listUserOrgs(db, result.user.id);
           printRegistration(
             {
               apiKey: result.apiKey,
@@ -85,19 +85,19 @@ export function authCommands(client: ApiClient) {
         }
         // Daemon not running — look up directly from DB
         try {
-          const { getUserByApiKey, createDatabase, listUserOrgs } = await import("@/core");
+          const { getUserByApiKey, openDatabase, listUserOrgs } = await import("@/core");
           const config = getConfig();
           if (!config.auth.apiKey) {
             console.error("Not logged in. Run: agent-fs auth register <email>");
             process.exit(1);
           }
-          const db = createDatabase();
-          const user = getUserByApiKey(db, config.auth.apiKey);
+          const db = await openDatabase();
+          const user = await getUserByApiKey(db, config.auth.apiKey);
           if (!user) {
             console.error("Invalid API key in config.");
             process.exit(1);
           }
-          const orgs = listUserOrgs(db, user.id);
+          const orgs = await listUserOrgs(db, user.id);
           console.log(JSON.stringify({ ...user, orgs }, null, 2));
         } catch (err: any) {
           console.error(`Error: ${err.message}`);

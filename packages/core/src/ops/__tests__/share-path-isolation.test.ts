@@ -23,21 +23,21 @@ import type { OpContext } from "../types.js";
  */
 describe("share-create path isolation (local-filesystem backend)", () => {
   let root: string;
-  let db: ReturnType<typeof createTestContext>["db"];
+  let db: Awaited<ReturnType<typeof createTestContext>>["db"];
   let attacker: OpContext;
   let victim: OpContext;
   let victimKeyPath: string;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "afs-share-iso-"));
-    const base = createTestContext();
+    const base = await createTestContext();
     db = base.db;
     const s3 = new LocalStorageAdapter({ root });
     attacker = { ...base.ctx, s3, apiUrl: "https://api.example.test" };
 
-    const v = createUser(base.db, { email: "victim@example.com" });
-    const org = listUserOrgs(base.db, v.user.id)[0];
-    const drive = listDrives(base.db, org.id)[0];
+    const v = await createUser(base.db, { email: "victim@example.com" });
+    const org = (await listUserOrgs(base.db, v.user.id))[0];
+    const drive = (await listDrives(base.db, org.id))[0];
     victim = { ...base.ctx, s3, userId: v.user.id, orgId: org.id, driveId: drive.id };
 
     await dispatchOp(victim, "write", { path: "/secret.txt", content: "VICTIM-SECRET-BYTES" });
@@ -57,9 +57,8 @@ describe("share-create path isolation (local-filesystem backend)", () => {
 
   test("control: naming the victim's key without dot segments stays inside the attacker's drive (not found)", async () => {
     await expect(
-      dispatchOp(attacker, "share-create", { path: `/${victimKeyPath}` })
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(shareRows()).toHaveLength(0);
+      dispatchOp(attacker, "share-create", { path: `/${victimKeyPath}` })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await shareRows()).toHaveLength(0);
   });
 
   // Every form below is a way to climb out of `<org>/drives/<drive>/` into a
@@ -82,25 +81,22 @@ describe("share-create path isolation (local-filesystem backend)", () => {
   for (const [name, build] of forms) {
     test(`rejects ${name} and stores no share`, async () => {
       await expect(
-        dispatchOp(attacker, "share-create", { path: build() })
-      ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
-      expect(shareRows()).toHaveLength(0);
+        dispatchOp(attacker, "share-create", { path: build() })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(await shareRows()).toHaveLength(0);
     });
   }
 
   test("percent-encoded dots are a literal name on this backend and disclose nothing", async () => {
     // The adapter does not decode, so `%2e%2e` is just a file name that does not exist.
     await expect(
-      dispatchOp(attacker, "share-create", { path: `/%2e%2e/%2e%2e/%2e%2e/${victimKeyPath}` })
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(shareRows()).toHaveLength(0);
+      dispatchOp(attacker, "share-create", { path: `/%2e%2e/%2e%2e/%2e%2e/${victimKeyPath}` })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await shareRows()).toHaveLength(0);
   });
 
   test("rejects a NUL byte", async () => {
     await expect(
-      dispatchOp(attacker, "share-create", { path: "/secret.txt\u0000.png" })
-    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
-    expect(shareRows()).toHaveLength(0);
+      dispatchOp(attacker, "share-create", { path: "/secret.txt\u0000.png" })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await shareRows()).toHaveLength(0);
   });
 
   test("the validation runs before storage is touched", async () => {
@@ -112,8 +108,7 @@ describe("share-create path isolation (local-filesystem backend)", () => {
       },
     });
     await expect(
-      dispatchOp({ ...attacker, s3: spy }, "share-create", { path: `/${climb("/")}/${victimKeyPath}` })
-    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      dispatchOp({ ...attacker, s3: spy }, "share-create", { path: `/${climb("/")}/${victimKeyPath}` })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     expect(touched).toBe(0);
   });
 
@@ -128,7 +123,7 @@ describe("share-create path isolation (local-filesystem backend)", () => {
   test("the public read side re-checks a stored path and refuses to build a key for it", async () => {
     const r = (await dispatchOp(victim, "share-create", { path: "/secret.txt" })) as ShareCreateResult;
     const token = r.sharePath.replace("/share/", "");
-    const share = findShareByToken(db, token)!;
+    const share = (await findShareByToken(db, token))!;
     expect(shareStorageKey(share)).toBe(getS3Key(victim.orgId, victim.driveId, "/secret.txt"));
 
     // A row that got in some other way (older build, manual edit) is not served.

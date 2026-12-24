@@ -35,7 +35,7 @@ export function opsRoutes(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
     delete params.driveId;
     delete params.drive_id;
 
-    const resolved = resolveContext(db, { userId: user.id, orgId, driveId });
+    const resolved = await resolveContext(db, { userId: user.id, orgId, driveId });
 
     // RBAC is enforced inside dispatchOp — no need to check here
     const ctx = {

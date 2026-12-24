@@ -1,12 +1,11 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
+import { SqliteDatabase } from "@/storage-sqlite";
 import * as sqliteVec from "sqlite-vec";
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import * as schema from "../schema.js";
-import { CREATE_TABLES_SQL, VEC_TABLE_SQL } from "../raw.js";
+import { CREATE_TABLES_SQL, VEC_TABLE_SQL } from "@/storage-sqlite/raw.js";
 import { createDatabase } from "../index.js";
 import {
   isLegacyFtsTable,
@@ -14,8 +13,7 @@ import {
   prepareFtsMigration,
   runFtsMigration,
   LEGACY_FTS_TABLE,
-} from "../fts-migration.js";
-import { indexFile, removeFromIndex, ftsQuery } from "../../search/fts.js";
+} from "@/storage-sqlite/fts-migration.js";
 import { grep } from "../../ops/grep.js";
 import { createTestContext } from "../../test-utils.js";
 
@@ -75,7 +73,7 @@ describe("FTS external-content migration", () => {
   });
 
   test("fresh database: nothing to migrate", async () => {
-    const { db } = createTestContext();
+    const { db } = await createTestContext();
     const sqlite = (db as any).$client as Database;
 
     expect(isLegacyFtsTable(sqlite)).toBe(false);
@@ -108,7 +106,7 @@ describe("FTS external-content migration", () => {
     sqlite.close();
   });
 
-  test("prepare renames the legacy index and routes writes to the new layout", () => {
+  test("prepare renames the legacy index and routes writes to the new layout", async () => {
     const sqlite = createLegacyDb();
     addLegacyFile(sqlite, "/old.md", "legacy content alpha");
 
@@ -117,16 +115,16 @@ describe("FTS external-content migration", () => {
     expect(hasLegacyFts(sqlite)).toBe(true);
     expect(tableNames(sqlite)).toContain(LEGACY_FTS_TABLE);
 
-    const db = drizzle(sqlite, { schema });
-    indexFile(db, { path: "/new.md", driveId: DRIVE, content: "fresh content beta" });
+    const db = new SqliteDatabase(sqlite, ":memory:");
+    await db.search.putDocument({ path: "/new.md", driveId: DRIVE, content: "fresh content beta" });
 
     // New write landed in the docs table and is indexed through the trigger.
     const docs = sqlite.prepare("SELECT path FROM files_fts_docs").all() as Array<{ path: string }>;
     expect(docs.map((d) => d.path)).toEqual(["/new.md"]);
-    expect(ftsQuery(db, { pattern: "beta", driveId: DRIVE }).map((m) => m.path)).toEqual(["/new.md"]);
+    expect((await db.search.keywordSearch({ pattern: "beta", driveId: DRIVE })).map((m) => m.path)).toEqual(["/new.md"]);
 
     // Legacy rows stay searchable while the copy is pending.
-    expect(ftsQuery(db, { pattern: "alpha", driveId: DRIVE }).map((m) => m.path)).toEqual(["/old.md"]);
+    expect((await db.search.keywordSearch({ pattern: "alpha", driveId: DRIVE })).map((m) => m.path)).toEqual(["/old.md"]);
 
     // Idempotent.
     expect(prepareFtsMigration(sqlite)).toBe(true);
@@ -137,17 +135,17 @@ describe("FTS external-content migration", () => {
     addLegacyFile(sqlite, "/a.md", "shared token stale");
     addLegacyFile(sqlite, "/b.md", "shared token legacy only");
     prepareFtsMigration(sqlite);
-    const db = drizzle(sqlite, { schema });
+    const db = new SqliteDatabase(sqlite, ":memory:");
 
-    indexFile(db, { path: "/a.md", driveId: DRIVE, content: "shared token rewritten" });
-    indexFile(db, { path: "/c.md", driveId: DRIVE, content: "shared token new only" });
+    await db.search.putDocument({ path: "/a.md", driveId: DRIVE, content: "shared token rewritten" });
+    await db.search.putDocument({ path: "/c.md", driveId: DRIVE, content: "shared token new only" });
 
-    const hits = ftsQuery(db, { pattern: "shared", driveId: DRIVE });
+    const hits = await db.search.keywordSearch({ pattern: "shared", driveId: DRIVE });
     expect(hits.map((h) => h.path).sort()).toEqual(["/a.md", "/b.md", "/c.md"]);
     expect(hits.find((h) => h.path === "/a.md")!.snippet).toContain("rewritten");
-    expect(ftsQuery(db, { pattern: "stale", driveId: DRIVE })).toEqual([]);
+    expect(await db.search.keywordSearch({ pattern: "stale", driveId: DRIVE })).toEqual([]);
 
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const g = await grep({ ...ctx, db, driveId: DRIVE }, { pattern: "token", path: "/" });
     expect(g.matches.map((m) => m.path).sort()).toEqual(["/a.md", "/b.md", "/c.md"]);
     expect(g.matches.find((m) => m.path === "/a.md")!.content).toContain("rewritten");
@@ -160,12 +158,12 @@ describe("FTS external-content migration", () => {
       addLegacyFile(sqlite, "/qX1/b.md", "needle");
       expect(prepareFtsMigration(sqlite)).toBe(true);
 
-      const db = drizzle(sqlite, { schema });
-      const { ctx } = createTestContext();
+      const db = new SqliteDatabase(sqlite, ":memory:");
+      const { ctx } = await createTestContext();
       const grepHits = await grep({ ...ctx, db, driveId: DRIVE }, { pattern: "needle", path: "/q_1" });
       expect(grepHits.matches.map((m) => m.path)).toEqual(["/q_1/a.md"]);
 
-      const ftsHits = ftsQuery(db, { pattern: "needle", driveId: DRIVE, pathPrefix: "/q_1" });
+      const ftsHits = await db.search.keywordSearch({ pattern: "needle", driveId: DRIVE, pathPrefix: "/q_1" });
       expect(ftsHits.map((m) => m.path)).toEqual(["/q_1/a.md"]);
     } finally {
       sqlite.close();
@@ -182,11 +180,11 @@ describe("FTS external-content migration", () => {
     sqlite.prepare("DELETE FROM files WHERE path = '/orphan.md'").run();
 
     prepareFtsMigration(sqlite);
-    const db = drizzle(sqlite, { schema });
+    const db = new SqliteDatabase(sqlite, ":memory:");
     // Written after the rename: the new row must survive the copy.
-    indexFile(db, { path: "/doc-3.md", driveId: DRIVE, content: "document number 3 rewritten" });
+    await db.search.putDocument({ path: "/doc-3.md", driveId: DRIVE, content: "document number 3 rewritten" });
     // Deleted after the rename: must not come back.
-    removeFromIndex(db, { path: "/doc-5.md", driveId: DRIVE });
+    await db.search.deleteDocument({ path: "/doc-5.md", driveId: DRIVE });
     sqlite.prepare("UPDATE files SET is_deleted = 1 WHERE path = '/doc-5.md'").run();
 
     const logs: string[] = [];
@@ -198,11 +196,11 @@ describe("FTS external-content migration", () => {
     expect(sqlite.prepare("SELECT count(*) AS n FROM meta").get()).toEqual({ n: 0 });
     expect(logs.at(-1)).toContain("done");
 
-    const paths = ftsQuery(db, { pattern: "document", driveId: DRIVE }).map((m) => m.path).sort();
+    const paths = (await db.search.keywordSearch({ pattern: "document", driveId: DRIVE })).map((m) => m.path).sort();
     expect(paths).toEqual(["/doc-0.md", "/doc-1.md", "/doc-2.md", "/doc-3.md", "/doc-4.md", "/doc-6.md"]);
-    expect(ftsQuery(db, { pattern: "rewritten", driveId: DRIVE }).map((m) => m.path)).toEqual(["/doc-3.md"]);
-    expect(ftsQuery(db, { pattern: "deleted", driveId: DRIVE })).toEqual([]);
-    expect(ftsQuery(db, { pattern: "orphan", driveId: DRIVE })).toEqual([]);
+    expect((await db.search.keywordSearch({ pattern: "rewritten", driveId: DRIVE })).map((m) => m.path)).toEqual(["/doc-3.md"]);
+    expect(await db.search.keywordSearch({ pattern: "deleted", driveId: DRIVE })).toEqual([]);
+    expect(await db.search.keywordSearch({ pattern: "orphan", driveId: DRIVE })).toEqual([]);
 
     // Index and content table agree row for row.
     const check = sqlite.prepare("INSERT INTO files_fts(files_fts) VALUES('integrity-check')");
@@ -219,8 +217,8 @@ describe("FTS external-content migration", () => {
     expect(result).toEqual({ copied: 6, skipped: 0 });
     expect(hasLegacyFts(sqlite)).toBe(false);
 
-    const db = drizzle(sqlite, { schema });
-    expect(ftsQuery(db, { pattern: "small", driveId: DRIVE }).length).toBe(5);
+    const db = new SqliteDatabase(sqlite, ":memory:");
+    expect((await db.search.keywordSearch({ pattern: "small", driveId: DRIVE })).length).toBe(5);
     expect(
       (sqlite.prepare("SELECT length(content) AS n FROM files_fts_docs WHERE path = '/big.md'").get() as { n: number }).n
     ).toBe(5000);
@@ -263,10 +261,10 @@ describe("FTS external-content migration", () => {
     const result = await runFtsMigration(sqlite, { batchSize: 1 });
     expect(result).toEqual({ copied: 1, skipped: 0 });
 
-    const db = drizzle(sqlite, { schema });
-    expect(ftsQuery(db, { pattern: "second", driveId: DRIVE }).map((m) => m.path)).toEqual(["/second.md"]);
+    const db = new SqliteDatabase(sqlite, ":memory:");
+    expect((await db.search.keywordSearch({ pattern: "second", driveId: DRIVE })).map((m) => m.path)).toEqual(["/second.md"]);
     // The first row was (by assumption) copied by the earlier run, so it is not re-copied here.
-    expect(ftsQuery(db, { pattern: "first", driveId: DRIVE })).toEqual([]);
+    expect(await db.search.keywordSearch({ pattern: "first", driveId: DRIVE })).toEqual([]);
   });
 });
 
@@ -277,8 +275,8 @@ describe("search index write path uses indexes", () => {
       .join(" | ");
   }
 
-  test("docs delete and chunk lookup are index searches, not scans", () => {
-    const { db } = createTestContext();
+  test("docs delete and chunk lookup are index searches, not scans", async () => {
+    const { db } = await createTestContext();
     const sqlite = (db as any).$client as Database;
 
     const docsPlan = plan(sqlite, "DELETE FROM files_fts_docs WHERE drive_id = 'd' AND path = '/p'");

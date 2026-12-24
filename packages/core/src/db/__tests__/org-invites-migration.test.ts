@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { CREATE_TABLES_SQL, ORG_INVITES_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL, ORG_INVITES_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 
 test("an existing DB without org_invites gains the table and its indexes", () => {
   const raw = new Database(":memory:");

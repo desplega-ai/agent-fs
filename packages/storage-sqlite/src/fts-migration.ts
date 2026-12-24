@@ -111,7 +111,14 @@ export interface FtsMigrationOptions {
   /** Content bytes committed per transaction (one oversized row is its own batch). */
   batchBytes?: number;
   log?: (msg: string) => void;
+  /**
+   * Runs each step with sole use of the connection. Required while requests
+   * share it: a step would otherwise run inside whatever transaction is open.
+   */
+  exclusive?: <T>(step: () => T) => Promise<T>;
 }
+
+const runNow = async <T>(step: () => T): Promise<T> => step();
 
 /**
  * Step 2. Copy legacy rows into `files_fts_docs` in batches and drop the
@@ -129,6 +136,7 @@ export async function runFtsMigration(
   const result: FtsMigrationResult = { copied: 0, skipped: 0 };
   if (!ftsMigrationPending(sqlite)) return result;
   const log = opts.log ?? (() => {});
+  const exclusive = opts.exclusive ?? runNow;
 
   if (hasLegacyFts(sqlite)) {
     await copyLegacyRows(sqlite, result, opts);
@@ -136,10 +144,10 @@ export async function runFtsMigration(
 
   // Restore the merge setting. Also runs when this is all that is left over
   // from a process that died between the copy and the restore.
-  sqlite.transaction(() => {
+  await exclusive(sqlite.transaction(() => {
     setCrisismerge(sqlite, DEFAULT_CRISISMERGE);
     sqlite.prepare("DELETE FROM meta WHERE key = ?").run(TUNING_KEY);
-  })();
+  }));
 
   log(
     `search index migration: done, ${result.copied} copied, ${result.skipped} skipped`
@@ -163,13 +171,14 @@ async function copyLegacyRows(
   const batchSize = opts.batchSize ?? DEFAULT_BATCH_SIZE;
   const batchBytes = opts.batchBytes ?? DEFAULT_BATCH_BYTES;
   const log = opts.log ?? (() => {});
+  const exclusive = opts.exclusive ?? runNow;
 
-  sqlite.transaction(() => {
+  await exclusive(sqlite.transaction(() => {
     setCrisismerge(sqlite, COPY_CRISISMERGE);
     sqlite
       .prepare("INSERT OR IGNORE INTO meta(key, value) VALUES (?, '1')")
       .run(TUNING_KEY);
-  })();
+  }));
 
   const readCursor = sqlite.prepare("SELECT value FROM meta WHERE key = ?");
   const writeCursor = sqlite.prepare(
@@ -213,7 +222,7 @@ async function copyLegacyRows(
 
   let sinceLog = 0;
   for (;;) {
-    const rows = selectBatch.all(cursor, batchSize) as LegacyRow[];
+    const rows = await exclusive(() => selectBatch.all(cursor, batchSize) as LegacyRow[]);
     if (rows.length === 0) break;
 
     // Commit in slices that stay under the byte budget (a single oversized
@@ -226,7 +235,7 @@ async function copyLegacyRows(
         bytes += rows[end].content.length;
         end++;
       } while (end < rows.length && bytes + rows[end].content.length <= batchBytes);
-      copyBatch(rows.slice(start, end));
+      await exclusive(() => copyBatch(rows.slice(start, end)));
       start = end;
       await Bun.sleep(0);
     }
@@ -242,9 +251,9 @@ async function copyLegacyRows(
 
   // Dropping the legacy table frees its pages in one synchronous step. That
   // is a single scan of the old index, about what one write used to cost.
-  sqlite.transaction(() => {
+  await exclusive(sqlite.transaction(() => {
     sqlite.exec(`DROP TABLE ${LEGACY_FTS_TABLE}`);
     sqlite.prepare("DELETE FROM meta WHERE key = ?").run(CURSOR_KEY);
-  })();
+  }));
   legacyGone.add(sqlite);
 }
