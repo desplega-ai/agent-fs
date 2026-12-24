@@ -36,6 +36,7 @@ import {
   FAIL_LEFTOVERS_SQL,
   failPendingDeliveries,
   getScopedSubscription,
+  isDisabled,
   toPublic,
   type PublicWebhook,
   type WebhookScope,
@@ -248,7 +249,7 @@ export async function webhookUpdate(
     if (params.enabled === true) {
       // What an unfinished disable left pending must not be sent now. One
       // statement in this transaction: a disable cannot come in between.
-      ctx.db.$client.query(FAIL_LEFTOVERS_SQL).run({ $sub: row.id });
+      if (isDisabled(ctx.db, row.id)) ctx.db.$client.query(FAIL_LEFTOVERS_SQL).run({ $sub: row.id });
       Object.assign(set, {
         enabled: true,
         disabledReason: null,

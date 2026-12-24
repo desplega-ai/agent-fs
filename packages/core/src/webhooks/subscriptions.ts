@@ -150,24 +150,28 @@ export const DELIVERY_BATCH = 500;
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-const IS_DISABLED = "EXISTS (SELECT 1 FROM webhook_subscriptions WHERE id = $sub AND enabled = 0)";
+/**
+ * Ask this in the same turn, before the statements below. As a condition inside
+ * them, SQLite tests it per row, and an enabled hook costs a walk of its whole history.
+ */
+export const isDisabled = (db: DB, id: string): boolean =>
+  db.$client.query("SELECT 1 FROM webhook_subscriptions WHERE id = ? AND enabled = 0").get(id) !== null;
 
 // A batch is a range of created_at, so rows created in the same millisecond stay
 // together. Named index: the planner could walk another hook's rows instead.
 export const FAIL_BATCH_END_SQL = `SELECT created_at AS at
    FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
-  WHERE subscription_id = $sub AND created_at > $after AND ${IS_DISABLED}
+  WHERE subscription_id = $sub AND created_at > $after
   ORDER BY created_at LIMIT 1 OFFSET ${DELIVERY_BATCH - 1}`;
 
 const FAIL_ROW = "SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL";
 
 export const FAIL_BATCH_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_sub ${FAIL_ROW}
-  WHERE subscription_id = $sub AND created_at > $after AND created_at <= $end
-    AND status = 'pending' AND ${IS_DISABLED}`;
+  WHERE subscription_id = $sub AND created_at > $after AND created_at <= $end AND status = 'pending'`;
 
 // This index holds pending rows only, so the hook's old deliveries cost nothing.
 export const FAIL_LEFTOVERS_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_due ${FAIL_ROW}
-  WHERE subscription_id = $sub AND status = 'pending' AND ${IS_DISABLED}`;
+  WHERE subscription_id = $sub AND status = 'pending'`;
 
 export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
     SELECT rowid FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
@@ -181,7 +185,7 @@ export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
  */
 export async function failPendingDeliveries(db: DB, id: string, signal?: AbortSignal): Promise<void> {
   const raw = db.$client;
-  for (let after = -1; ; ) {
+  for (let after = -1; isDisabled(db, id); ) {
     const last = raw.query(FAIL_BATCH_END_SQL).get({ $sub: id, $after: after }) as { at: number } | null;
     raw.query(FAIL_BATCH_SQL).run({ $sub: id, $after: after, $end: last?.at ?? Number.MAX_SAFE_INTEGER });
     if (!last) return;

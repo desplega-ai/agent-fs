@@ -18,6 +18,7 @@ import { decryptSecret } from "../../webhooks/crypto/secrets-cipher.js";
 import {
   COMMENT_WEBHOOK_EVENT_TYPES,
   MAX_SUBSCRIPTIONS_PER_ORG,
+  RETRY_SCHEDULE_MS,
   WEBHOOK_EVENT_TYPES,
 } from "../../webhooks/events.js";
 import {
@@ -25,7 +26,6 @@ import {
   FAIL_BATCH_END_SQL,
   FAIL_BATCH_SQL,
   FAIL_LEFTOVERS_SQL,
-  failPendingDeliveries,
   type PublicWebhook,
 } from "../../webhooks/subscriptions.js";
 import type { PublicDelivery } from "../../webhooks/deliveries.js";
@@ -863,12 +863,39 @@ describe("disabling or deleting a hook with a large backlog", () => {
     expect(storedRow(f.db, f.hook.id)?.enabled).toBe(false);
   });
 
-  test("an enabled hook keeps its pending deliveries", async () => {
-    const f = await backlog();
-    // Every failed delivery makes this call, so it must not walk the hook's history.
-    expect(await turnsDuring(failPendingDeliveries(f.db, f.hook.id))).toBeLessThan(3);
-    await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
-    expect(f.pending()).toBe(BACKLOG);
+  describe("an enabled hook keeps its pending deliveries, and no statement walks them", () => {
+    const walks = (db: DB) => {
+      const query = spyOn(db.$client, "query");
+      return () => query.mock.calls.filter(([sql]) => [FAIL_BATCH_END_SQL, FAIL_BATCH_SQL, FAIL_LEFTOVERS_SQL].includes(sql)).length;
+    };
+
+    test("when a delivery has used up its retries", async () => {
+      const f = await backlog();
+      f.db.update(schema.webhookDeliveries).set({ attempts: RETRY_SCHEDULE_MS.length }).run();
+      const walked = walks(f.db);
+      const down = (async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
+      expect(await runWebhookTickForTests(f.db, { fetchImpl: down, batch: 10 })).toMatchObject({ claimed: 10, failed: 10 });
+      expect(storedRow(f.db, f.hook.id)?.enabled).toBe(true);
+      expect(f.pending()).toBe(BACKLOG - 10);
+      expect(walked()).toBe(0);
+    });
+
+    test("when it is enabled again", async () => {
+      const f = await backlog();
+      const walked = walks(f.db);
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+      expect(f.pending()).toBe(BACKLOG);
+      expect(walked()).toBe(0);
+    });
+
+    test("when it is enabled during a disable", async () => {
+      const f = await backlog();
+      const disable = op(f.ctx, "webhook-update", { id: f.hook.id, enabled: false });
+      await op(f.ctx, "webhook-update", { id: f.hook.id, enabled: true });
+      const walked = walks(f.db);
+      await disable;
+      expect(walked()).toBe(0);
+    });
   });
 
   describe("the delivery worker", () => {
