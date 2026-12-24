@@ -233,7 +233,7 @@ describe("fileContentQueryOptions", () => {
     const files: Record<string, FakeFile> = opts.files ?? { "/a.md": { text: "v1 body", etag: '"e1"', version: 1 } }
     const file = files["/a.md"]
     const calls = { stat: 0, signedUrl: 0, download: 0 }
-    const hooks = { afterStat: undefined as (() => void) | undefined, beforeDownload: undefined as (() => void) | undefined }
+    const hooks = { afterStat: undefined as (() => void) | undefined, beforeDownload: undefined as (() => void) | undefined, statGate: undefined as Promise<void> | undefined }
     const downloadInit: (RequestInit | undefined)[] = []
     const downloadUrls: string[] = []
     const client = {
@@ -251,6 +251,7 @@ describe("fileContentQueryOptions", () => {
           isDeleted: false,
           ...(statEtag ? { etag: f.etag } : {}),
         }
+        await hooks.statGate
         hooks.afterStat?.()
         return result
       },
@@ -306,6 +307,25 @@ describe("fileContentQueryOptions", () => {
     const { calls, open } = setup()
     expect((await open()).content).toBe("v1 body")
     expect(calls).toEqual({ stat: 1, signedUrl: 1, download: 1 })
+  })
+
+  test("first open: the URL is minted alongside the stat, and the bytes are read only after both", async () => {
+    const { calls, hooks, open } = setup()
+    let answerStat = () => {}
+    hooks.statGate = new Promise<void>((resolve) => { answerStat = resolve })
+    const opened = open()
+    await Bun.sleep(0)
+    expect(calls).toEqual({ stat: 1, signedUrl: 1, download: 0 })
+    answerStat()
+    expect((await opened).content).toBe("v1 body")
+    expect(calls).toEqual({ stat: 1, signedUrl: 1, download: 1 })
+  })
+
+  test("a failed stat rejects the open without a download", async () => {
+    const { calls, hooks, open } = setup()
+    hooks.afterStat = () => { throw new Error("File not found") }
+    await expect(open()).rejects.toThrow("File not found")
+    expect(calls.download).toBe(0)
   })
 
   test("reopening an unchanged file costs one stat and no download", async () => {
