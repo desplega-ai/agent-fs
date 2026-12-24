@@ -2184,6 +2184,38 @@ describe("a read while the Mac has the size of an older version", () => {
     expect(conflictCopy(drive)).toBeUndefined();
   });
 
+  test("a file that did not fit into a folder reply keeps the size that the Mac has", async () => {
+    const { drive, client } = setup({ "/a.md": "a", "/b.md": "0123456789" }, 60_000, { listTtlMs: 0 });
+    const root = await client.mnt();
+    const fh = (await client.lookup(root, "b.md")).fh!;
+    drive.agentWrite("/b.md", "the longer text of an agent");
+
+    // READDIRPLUS with room for some entries only: the reply ends before b.md.
+    const page = async (maxcount: number) => {
+      const r = await client.rpc(100003, 17, (w) => w.opaque(root).u64(0).fixed(new Uint8Array(8)).u32(maxcount).u32(maxcount));
+      expect(r.u32()).toBe(0);
+      if (r.bool()) r.fixed(84);
+      r.fixed(8);
+      const names: string[] = [];
+      while (r.bool()) {
+        r.u64();
+        names.push(r.string(255));
+        r.u64();
+        if (r.bool()) r.fixed(84);
+        if (r.bool()) r.opaque(64);
+      }
+      return names;
+    };
+    let maxcount = 200;
+    while (!(await page(maxcount)).includes("a.md")) maxcount += 40;
+    expect(await page(maxcount)).not.toContain("b.md");
+
+    await client.readAll(fh);
+    await save(client, fh, "0123456789 mac");
+    expect(drive.text("/b.md")).toBe("the longer text of an agent");
+    expect(conflictCopy(drive)).toBe("0123456789 mac");
+  });
+
   test("an append at the old end does not overwrite what an agent appended", async () => {
     const { drive, client } = setup({ "/log.md": "one\n" }, 60_000, { listTtlMs: 60_000 });
     const fh = (await client.lookup(await client.mnt(), "log.md")).fh!;

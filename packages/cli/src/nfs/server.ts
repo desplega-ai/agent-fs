@@ -204,9 +204,10 @@ export class NfsServer {
 
   // ---- NFS v3 ------------------------------------------------------------
 
-  private fattr(w: XdrWriter, a: Attr): void {
+  /** `sent: false` is for a reply part that may be dropped: the caller then calls `told` once it is in the reply. */
+  private fattr(w: XdrWriter, a: Attr, sent = true): void {
     const dir = a.type === "directory";
-    if (!dir) this.vfs.toldSize.set(a.id, a.size);
+    if (sent) this.told(a);
     const sec = Math.floor(a.mtimeMs / 1000);
     const nsec = Math.floor((a.mtimeMs % 1000) * 1e6);
     w.u32(dir ? NF3DIR : NF3REG)
@@ -223,10 +224,14 @@ export class NfsServer {
     for (let i = 0; i < 3; i++) w.u32(sec).u32(nsec); // atime, mtime, ctime
   }
 
-  private postOp(w: XdrWriter, a: Attr | null): void {
+  private told(a: Attr): void {
+    if (a.type !== "directory") this.vfs.toldSize.set(a.id, a.size);
+  }
+
+  private postOp(w: XdrWriter, a: Attr | null, sent = true): void {
     if (a) {
       w.bool(true);
-      this.fattr(w, a);
+      this.fattr(w, a, sent);
     } else {
       w.bool(false);
     }
@@ -411,12 +416,13 @@ export class NfsServer {
           const path = vfs.child(dir, e.name);
           const entry = new XdrWriter().bool(true).u64(e.attr.id).string(e.name).u64(i + 1);
           if (proc === 17) {
-            this.postOp(entry, e.attr);
+            this.postOp(entry, e.attr, false);
             entry.bool(true).opaque(vfs.handle(path));
           }
           if (entry.length > budget) break;
           budget -= entry.length;
           w.fixed(entry.bytes());
+          if (proc === 17) this.told(e.attr);
         }
         w.bool(false).bool(i >= entries.length);
         return true;

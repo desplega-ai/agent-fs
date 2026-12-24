@@ -5770,6 +5770,8 @@ async function nfsServeOnlySuite() {
 
       // The folder listing of the mount can be 2 s old: the read must see the new size.
       await waitFor(async () => (await rpc!.readAll(fh)) === "agent v3", "agent v3 through the mount");
+      // The Mac had the old size during that read, so it drops the bytes and reads again.
+      assert(await rpc!.readAll(fh), "agent v3");
       assert(await rpc!.rename(root, "agent.md", root, "moved.md"), 0, "RENAME after a read failed");
       assert(run(`--drive ${nfsDriveId} cat --raw /moved.md`), "agent v3");
     });
