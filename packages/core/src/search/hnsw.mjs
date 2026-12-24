@@ -144,6 +144,8 @@ function createHnsw(db, native, dimensions, minChunks, notify, cache, runIO) {
         for (const row of rows) extra.push(row.id);
       }
     }
+    // usearch refuses a search for 0 results, and an error turns the graph off.
+    if (!graph.size) return null;
     // Deleted and rewritten chunks stay in the graph until a rebuild and take
     // the place of live ones. The search visits `expansion` candidates for any
     // smaller k, so asking for all of them costs the graph nothing extra.

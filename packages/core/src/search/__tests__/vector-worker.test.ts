@@ -437,6 +437,24 @@ describe("HNSW on the vector worker", () => {
     }
   });
 
+  test("scans while the graph is empty and keeps the graph on", async () => {
+    const { db, driveId, query, path } = setup(10);
+    const sqlite = raw(db);
+    const vectors = sqlite.prepare("SELECT chunk_id, embedding FROM chunk_vectors").all() as { chunk_id: number; embedding: Uint8Array }[];
+    sqlite.run("DELETE FROM chunk_vectors");
+    try {
+      const logs = await startGraph(sqlite, path, 0);
+      const insert = sqlite.prepare("INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)");
+      for (const row of vectors) insert.run(row.chunk_id, row.embedding);
+      const hits = await runKnn(sqlite, { driveId, query, k: 3, excludedPaths: [] });
+      expect(hits.map(row => Math.floor(row.distance))).toEqual([0, 0, 0]);
+      expect(logs.filter(line => line.includes("disabled"))).toEqual([]);
+    } finally {
+      stopVectorSearchWorker(sqlite);
+      sqlite.close();
+    }
+  });
+
   // The graph keeps its own distances, so a rewrite must never reuse a chunk id.
   test("ranks a rewritten file by its new vector", async () => {
     const { db, driveId, query, path } = setup(10);
