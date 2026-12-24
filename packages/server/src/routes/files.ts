@@ -13,6 +13,13 @@ import { encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
 import { contentRange, rangeToServe, readRange, unsatisfiableHeaders } from "../http-range.js";
 import type { AppEnv } from "../types.js";
 
+/** The encoded `path` of `/orgs/…/files/<path>/raw`, or `null`. A regex for it costs quadratic time on a repeated "/files/". */
+function pathOfRawUrl(pathname: string): string | null {
+  const at = pathname.indexOf("/files/");
+  if (at === -1 || !pathname.endsWith("/raw")) return null;
+  return pathname.slice(at + "/files/".length, -"/raw".length) || null;
+}
+
 export function fileRoutes(
   db: DB,
   s3: StorageAdapter,
@@ -35,13 +42,13 @@ export function fileRoutes(
     // Extract the file path from the path parameter (everything between
     // /files/ and /raw, including nested directories).
     const url = new URL(c.req.url);
-    const match = url.pathname.match(/\/files\/(.+)\/raw$/);
-    if (!match) {
+    const rawPath = pathOfRawUrl(url.pathname);
+    if (!rawPath) {
       return c.json({ error: "VALIDATION_ERROR", message: "Invalid file path" }, 400);
     }
     // Normalize to the canonical "/path" form so DB lookups match what
     // the JSON op route stores (which always passes a leading-slash path).
-    const filePath = normalizePath(decodeURIComponent(match[1]));
+    const filePath = normalizePath(decodeURIComponent(rawPath));
 
     const key = getS3Key(resolved.orgId, resolved.driveId, filePath);
 
@@ -144,13 +151,13 @@ export function fileRoutes(
     });
 
     const url = new URL(c.req.url);
-    const match = url.pathname.match(/\/files\/(.+)\/raw$/);
-    if (!match) {
+    const rawPath = pathOfRawUrl(url.pathname);
+    if (!rawPath) {
       return c.json({ error: "VALIDATION_ERROR", message: "Invalid file path" }, 400);
     }
     // Normalize to the canonical "/path" form so the row created here
     // collates with rows created by the JSON ops route.
-    const filePath = normalizePath(decodeURIComponent(match[1]));
+    const filePath = normalizePath(decodeURIComponent(rawPath));
 
     // Resolve expectedVersion from conditional headers.
     //   If-None-Match: *  →  expectedVersion: 0 ("must not exist")
