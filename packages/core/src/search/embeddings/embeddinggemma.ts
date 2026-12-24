@@ -18,6 +18,8 @@ export async function loadTransformers(): Promise<TransformersResult> {
 export class EmbeddingGemmaProvider implements EmbeddingProvider {
   readonly name = "embeddinggemma";
   readonly dimensions = 768;
+  /** The model embeds one text at a time, so a small batch costs nothing. */
+  readonly batchSize = 1;
 
   constructor(private worker: EmbeddingGemmaWorker = embeddingGemmaWorker) {}
 

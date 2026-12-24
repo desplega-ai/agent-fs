@@ -425,7 +425,7 @@ async function runPendingEmbeddingsUnlocked(
           else result.superseded++;
           continue;
         }
-        const outcome = await withEmbeddingSlot(() =>
+        const outcome = await withEmbeddingSlot({ driveId: row.driveId, chars: extracted.text.length }, (yieldSlot) =>
           indexFileEmbeddings(db, provider, {
             path: row.path,
             driveId: row.driveId,
@@ -434,6 +434,7 @@ async function runPendingEmbeddingsUnlocked(
             // FTS holds extracted text for these two, so a backfill refreshes it with the vectors.
             refreshFts: extracted.pageStarts !== undefined || isHtmlMimeType(contentType),
             version: row.version,
+            yieldSlot,
           })
         );
         result[outcome]++;
