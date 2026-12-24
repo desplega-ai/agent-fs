@@ -35,12 +35,17 @@ export interface MarkdownDocument {
   features: { mermaid: boolean; math: boolean; highlight: boolean };
 }
 
-// Private-use code points never survive from the source (see `stripPlaceholders`).
+// PH_OPEN never survives from the source (see `stripPlaceholders` and `FORGED`).
 const PH_OPEN = "\uE000";
 const PH_CLOSE = "\uE001";
 const PLACEHOLDER = /\uE000(\d+)\uE001/g;
 /** Finished HTML that was held back, see `hold`. */
 const HELD = /\uE000h(\d+)\uE001/;
+/**
+ * The parser decodes `&#xE000;` after `stripPlaceholders` ran, and hands it over
+ * as a text of its own. Only a complete placeholder of `slot` may pass as text.
+ */
+const FORGED = /\uE000(?!\d+\uE001)/g;
 const HOLD_CHARS = 1024;
 
 type Slot =
@@ -331,7 +336,8 @@ function renderDocument(source: string): MarkdownDocument {
   const prose = (text: string) =>
     text
       .replace(DISPLAY_MATH, (raw, tex: string) => slot({ kind: "math", display: true, tex: tex.trim(), raw }))
-      .replace(INLINE_MATH, (raw, tex: string) => slot({ kind: "math", display: false, tex, raw }))
+      // Display math in here is a placeholder by now. Put it back, so that no slot holds another one.
+      .replace(INLINE_MATH, (raw, tex: string) => slot({ kind: "math", display: false, tex: restore(tex), raw: restore(raw) }))
       .replace(FOOTNOTE_REF, (raw, id: string) => (defs.has(id) ? slot({ kind: "fnref", id, raw }) : raw));
   const body = mapProse(withoutDefs, prose);
   const defBodies = new Map([...defs].map(([id, text]) => [id, mapProse(text, prose)]));
@@ -368,7 +374,7 @@ function renderDocument(source: string): MarkdownDocument {
   const level = (meta: any): number => Math.min(6, Math.max(1, Number(meta?.level) || 1));
 
   const callbacks: Record<string, (...args: any[]) => string> = {
-    text: (text: string) => escapeHtml(String(text)),
+    text: (text: string) => escapeHtml(text.includes(PH_OPEN) ? text.replace(FORGED, "\uFFFD") : text),
     html: (children: string) => children, // already-escaped text: raw HTML is displayed, not interpreted
     heading: (children: string, meta: any) => {
       const n = level(meta);

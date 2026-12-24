@@ -148,6 +148,13 @@ describe("share markdown: nothing from the file becomes markup", () => {
     expect(doc.html).not.toMatch(/href="[^"]*<span/);
   });
 
+  test("display math inside inline math is part of it", () => {
+    expect(render("$a$$q$$b$ [l](https://ok.example/$a$$q$$b$)").html).toBe(
+      '<p><span class="math math-inline">a$$q$$b</span> ' +
+        '<a href="https://ok.example/$a$$q$$b$" rel="noopener noreferrer nofollow" target="_blank">l</a></p>\n'
+    );
+  });
+
   test("math-like text stays escaped in every kind of code block", () => {
     for (const md of [
       "```\n$<b>x</b>$\n```\n",
@@ -196,6 +203,16 @@ describe("share markdown: long nested blocks", () => {
   test("placeholder characters in the source stay text", () => {
     expect(render(`\uE000h0\uE001 *${LONG}*`).html).toBe(`<p>\uFFFDh0\uFFFD <em>${LONG}</em></p>\n`);
   });
+
+  // The parser decodes these after the source was checked. The last case never ended.
+  for (const [open, close] of [["&#xE000;", "&#xE001;"], ["&#XE000;", "&#XE001;"], ["&#57344;", "&#57345;"]]) {
+    test(`placeholder characters written as ${open} stay text`, () => {
+      const html = (source: string) => render(source).html;
+      expect(html(`before ${open}h999${close} after\n\nnext`)).toBe("<p>before \uFFFDh999\uE001 after</p>\n<p>next</p>\n");
+      expect(html(`$x$ ${open}0${close}`)).toBe('<p><span class="math math-inline">x</span> \uFFFD0\uE001</p>\n');
+      expect(html(`**${LONG}${open}h0${close}**`)).toBe(`<p><strong>${LONG}\uFFFDh0\uE001</strong></p>\n`);
+    });
+  }
 });
 
 describe("share markdown: bounded work on hostile input", () => {
@@ -208,11 +225,13 @@ describe("share markdown: bounded work on hostile input", () => {
   });
 
   test("math in a reference link is written out at most 1 MB", () => {
-    const uses = (n: number) => render(`[a]: https://a.example/$$${"b".repeat(8_000)}$$\n\n${"[a] ".repeat(n)}`).html;
-    expect(uses(100).match(/<a /g)!.length).toBe(100);
-    expect(uses(4_000).length).toBeLessThan(1_200_000);
+    const display = `$$${"b".repeat(8_000)}$$`;
+    for (const math of [display, `$a${display}c$`]) {
+      const uses = (n: number) => render(`[a]: https://a.example/${math}\n\n${"[a] ".repeat(n)}`).html;
+      expect(uses(100).match(/<a /g)!.length).toBe(100);
+      expect(uses(4_000).length).toBeLessThan(1_200_000);
+    }
   });
-
 
   for (const [name, input] of [
     ["lone dollars", "$a ".repeat(80_000)],
