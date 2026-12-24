@@ -417,3 +417,23 @@ async fn mkdir_at_root_returns_erofs() {
     let err = fs.mkdir_path(ROOT_INODE, "new-drive").await.unwrap_err();
     assert_eq!(err, libc::EROFS);
 }
+
+/// The kernel never closes a file whose open failed, so its working copy must go at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_open_with_truncate_leaves_no_working_copy() {
+    let (daemon, _stored) = one_file(b"abcd");
+    let (fs, tmp, _ipc) = build_fs(move |req| match req {
+        Request::OpenWrite { .. } => Response::Error {
+            http_status: 403,
+            code: Some("PERMISSION_DENIED".into()),
+            message: "viewer".into(),
+        },
+        req => daemon(req),
+    });
+    fs.open_for_read("brain", "/x.md").await.unwrap();
+    let err = fs.open_and_truncate("brain", "/x.md").await.unwrap_err();
+    assert_eq!(err, libc::EACCES);
+    assert_eq!(fs.open_files.lock().await.len(), 1);
+    assert_eq!(std::fs::read_dir(&fs.mount_workdir).unwrap().count(), 1);
+    drop(tmp);
+}

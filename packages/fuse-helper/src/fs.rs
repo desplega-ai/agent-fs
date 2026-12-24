@@ -213,9 +213,20 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             copies.count() > 1
         };
         if shared {
-            self.truncate_path(drive, path, 0).await?;
+            if let Err(e) = self.truncate_path(drive, path, 0).await {
+                // The kernel sends no release for an open that failed.
+                self.discard(fh).await;
+                return Err(e);
+            }
         }
         Ok(fh)
+    }
+
+    /// Drop a working copy that nobody will close.
+    async fn discard(&self, fh: u64) {
+        if let Some(of) = self.open_files.lock().await.remove(&fh) {
+            let _ = std::fs::remove_file(of.tmp_path);
+        }
     }
 
     /// Truncate a path, not a handle: save the new length now, and give it to
@@ -244,7 +255,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                 self.open_for_read(drive, path).await?
             };
             if let Err(e) = self.truncate_local(fh, size).await {
-                self.open_files.lock().await.remove(&fh);
+                self.discard(fh).await;
                 return Err(e);
             }
             let old = self.open_files.lock().await[&fh].base_version;
