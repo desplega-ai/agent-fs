@@ -1,3 +1,4 @@
+import { bootStep } from "../boot-log.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes, getMaxUploadBytes } from "../config.js";
 import type { Database } from "bun:sqlite";
 import type { DB } from "../db/index.js";
@@ -90,7 +91,7 @@ export async function prepareEmbeddingMigrationWithWarmup(sqlite: Database, prov
       return false;
     }
   }
-  return prepareEmbeddingMigration(sqlite, provider);
+  return bootStep("embedding queue check", () => prepareEmbeddingMigration(sqlite, provider));
 }
 
 /** Returns `true` when `runPendingEmbeddings()` has files to embed. */

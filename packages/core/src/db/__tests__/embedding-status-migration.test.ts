@@ -18,10 +18,10 @@ test("old databases accept skipped while preserving data, schema objects and for
       db.prepare("INSERT INTO files(path, drive_id, size, author, created_at, modified_at, embedding_status, image_embedding_status) VALUES (?, 'drive', 1, 'author', 1, 1, ?, 'indexed')").run(`/${status}.md`, status);
     }
     const filesBefore = db.prepare("SELECT * FROM files ORDER BY path").all();
-    const objectsBefore = db.prepare("SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'files' AND type IN ('index', 'trigger') ORDER BY name").all();
     expect(() => db.exec("UPDATE files SET embedding_status = 'skipped'")).toThrow();
     runMigrations(db);
     runMigrations(db);
+    const objectsBefore = db.prepare("SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'files' AND type IN ('index', 'trigger') ORDER BY name").all();
     expect(db.prepare("SELECT * FROM files ORDER BY path").all()).toEqual(filesBefore);
     expect(() => db.exec("UPDATE files SET embedding_status = 'skipped'")).toThrow();
     runEmbeddingStatusMigration(db);

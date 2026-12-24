@@ -1,9 +1,8 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { fetchWithTrace, getStoredConfig, VERSION } from "@/core";
+import type { JSONRPCMessage, JSONRPCRequest, RequestId } from "@modelcontextprotocol/sdk/types.js";
+// Not from "@/core": loading all of it doubles the time an MCP host waits for this proxy.
+import { getStoredConfig } from "@/core/config.js";
+import { fetchWithTrace } from "@/core/otel.js";
 
 // Bun also loads a .env from the directory the MCP host spawns us in, so env
 // overrides may not come from the user. The stored key only goes to the server
@@ -28,39 +27,59 @@ if (!apiKey) {
   process.exit(1);
 }
 
-// HTTP client → daemon's /mcp endpoint
-const httpTransport = new StreamableHTTPClientTransport(
-  new URL(`${apiUrl}/mcp`),
-  { requestInit: { headers: { Authorization: `Bearer ${apiKey}` } }, fetch: fetchWithTrace }
-);
+/**
+ * One request to the server's /mcp endpoint. The server keeps no session and
+ * answers with plain JSON, so the host's own messages can go through as they
+ * are: a second MCP handshake here would only cost round trips.
+ */
+async function forward(request: JSONRPCRequest, signal?: AbortSignal): Promise<JSONRPCMessage> {
+  const res = await fetchWithTrace(`${apiUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify(request),
+    signal,
+  });
+  if (!res.ok) {
+    throw Object.assign(new Error(`agent-fs answered HTTP ${res.status}: ${await res.text()}`), { code: res.status });
+  }
+  const reply = await res.json();
+  // Another service, or a gateway in between: the host would wait forever for its own id.
+  if (reply?.jsonrpc !== "2.0" || reply.id !== request.id) throw new Error(`${apiUrl} did not answer as an MCP server`);
+  return reply;
+}
 
-const client = new Client({ name: "agent-fs-proxy", version: VERSION });
+const stdio = new StdioServerTransport();
+const waiting = new Set<RequestId>();
+stdio.onmessage = async (message) => {
+  if (!("method" in message)) return;
+  // A cancelled request must get no answer. Other notifications mean nothing to a server without sessions.
+  if (message.method === "notifications/cancelled") waiting.delete(message.params?.requestId as RequestId);
+  if (!("id" in message)) return;
+  waiting.add(message.id);
+  let reply: JSONRPCMessage;
+  try {
+    reply = await forward(message);
+  } catch (err: any) {
+    const code = Number.isSafeInteger(err?.code) ? err.code : -32603;
+    reply = { jsonrpc: "2.0", id: message.id, error: { code, message: String(err?.message ?? err) } };
+  }
+  if (waiting.delete(message.id)) await stdio.send(reply);
+};
+await stdio.start();
 
+// Tell the user at once when the server is down or refuses the key. The host is served meanwhile.
 try {
-  await client.connect(httpTransport);
-} catch (err) {
+  await forward({ jsonrpc: "2.0", id: 0, method: "ping" }, AbortSignal.timeout(60_000));
+} catch {
   console.error(
     `Cannot connect to agent-fs at ${apiUrl}.\n` +
     `Start a daemon with \`agent-fs daemon start\` or set AGENT_FS_API_URL and AGENT_FS_API_KEY to connect to a remote server.`
   );
   process.exit(1);
 }
-
-// stdio server → Claude Code
-const server = new Server(
-  { name: "agent-fs", version: VERSION },
-  { capabilities: { tools: {} } }
-);
-
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return await client.listTools();
-});
-
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  return await client.callTool(request.params);
-});
-
-const stdioTransport = new StdioServerTransport();
-await server.connect(stdioTransport);
 
 console.error("[agent-fs] MCP proxy connected to " + apiUrl);

@@ -38,15 +38,16 @@ export async function readSmallFile(
  * - a range: the inclusive bytes to send in a 206, `end` clamped to the last byte.
  */
 export function parseRange(header: string | undefined, size: number): ByteRange | "unsatisfiable" | null {
-  const m = header && /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header);
-  if (!m || (m[1] === "" && m[2] === "")) return null;
-  if (m[1] === "") {
+  // The spaces after a number belong to it: with `\s*(\d*)\s*` a run of spaces costs quadratic time.
+  const m = header && /^\s*bytes\s*=\s*(?:(\d+)\s*)?-\s*(?:(\d+)\s*)?$/i.exec(header);
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) {
     // `bytes=-n`: the last n bytes.
     const n = Number(m[2]);
     return n === 0 || size === 0 ? "unsatisfiable" : { start: Math.max(0, size - n), end: size - 1 };
   }
   const start = Number(m[1]);
-  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  const end = !m[2] ? size - 1 : Math.min(Number(m[2]), size - 1);
   return start >= size || start > end ? "unsatisfiable" : { start, end };
 }
 

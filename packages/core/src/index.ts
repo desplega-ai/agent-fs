@@ -21,6 +21,7 @@ export {
 } from "./config.js";
 export { isLocalStorageConfig } from "./config.js";
 export { startServerTelemetry } from "./telemetry.js";
+export { bootStep } from "./boot-log.js";
 export type {
   AgentFSConfig,
   AgentFSStorageConfig,

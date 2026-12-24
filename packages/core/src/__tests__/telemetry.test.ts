@@ -138,8 +138,9 @@ describe("op counters", () => {
 describe("startServerTelemetry", () => {
   const sqliteOf = () => (createTestDb() as any).$client as Database;
 
-  test("sends server.started with aggregate counts only", () => {
+  test("sends server.started with aggregate counts only", async () => {
     const stop = startServerTelemetry(sqliteOf());
+    await Bun.sleep(0);
     stop();
 
     expect(calls).toHaveLength(1);
@@ -157,6 +158,45 @@ describe("startServerTelemetry", () => {
     startServerTelemetry(sqliteOf())();
     expect(calls).toHaveLength(0);
     expect(getConfig().telemetry?.installId).toBeUndefined();
+  });
+
+  describe("with more files than one count step reads", () => {
+    const largeDb = () => {
+      const sqlite = sqliteOf();
+      sqlite.exec("PRAGMA foreign_keys=OFF");
+      sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+        INSERT INTO files (path, drive_id, size, author, created_at, modified_at, is_deleted)
+        SELECT '/' || i, 'd', 1, 'u', 1, 1, i % 10 = 0 FROM n`);
+      return sqlite;
+    };
+
+    test("counts the live files and lets other work run meanwhile", async () => {
+      const stop = startServerTelemetry(largeDb());
+      const returned = Date.now();
+      await Bun.sleep(0);
+      expect(calls).toHaveLength(0);
+      while (calls.length === 0) await Bun.sleep(5);
+      expect(calls[0].body.properties.files).toBe(4500);
+      expect(Date.parse(calls[0].body.occurred_at)).toBeLessThanOrEqual(returned);
+      stop();
+    });
+
+    test("a stop before the count ends still sends both events, without the count", async () => {
+      const stop = startServerTelemetry(largeDb());
+      recordOp("write");
+      await stop();
+      await Bun.sleep(100);
+      expect(calls.map((c) => c.body.event)).toEqual(["server.started", "server.heartbeat"]);
+      expect(calls.map((c) => c.body.properties.files)).toEqual([undefined, undefined]);
+      expect(calls[1].body.properties.ops_write).toBe(1);
+    });
+
+    test("a stop before the count ends waits until server.started is sent", async () => {
+      let sent = false;
+      globalThis.fetch = (async () => { await Bun.sleep(20); sent = true; }) as unknown as typeof fetch;
+      await startServerTelemetry(largeDb())();
+      expect(sent).toBe(true);
+    });
   });
 
   test("stop flushes pending ops as a final shutdown heartbeat", async () => {

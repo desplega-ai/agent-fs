@@ -29,11 +29,13 @@ function staticImports(entry: string): { packages: string[]; bytes: number } {
 }
 
 describe("CLI start-up graph", () => {
-  test("dist/cli.js statically imports commander and nothing else", () => {
+  test("dist/cli.js statically imports no package", () => {
     if (!existsSync(builtCli)) throw new Error("dist/cli.js not found. Run `bun run build` first.");
     const { packages, bytes } = staticImports(builtCli);
-    expect(packages).toEqual(["commander"]);
-    // 110 KB today. mount, onboard and docs load on demand: together 120 KB.
+    expect(packages).toEqual([]);
+    // 148 KB today, 41 KB of it commander, which the build bundles: resolving it
+    // from node_modules cost every command about 3 ms of CPU.
+    // mount, onboard and docs load on demand: together 120 KB.
     expect(bytes).toBeLessThan(180_000);
   });
 });

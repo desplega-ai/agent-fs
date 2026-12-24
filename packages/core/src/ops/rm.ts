@@ -67,12 +67,12 @@ export async function rm(
       // 1. Delete from S3 (creates delete marker if versioning enabled)
       await ctx.s3.deleteObject(s3Key);
 
-      // 2. Create version record
+      // 2. Create version record and clear search data
       await createVersion(ctx, {
         path,
         s3VersionId: "",
         operation: "delete",
-      });
+      }, () => clearSearchData(ctx, path, "all"));
 
       await finishRemove(ctx, path);
       return { path, deleted: true };
@@ -85,7 +85,7 @@ export async function rm(
  * comments and stars. Also run by crash recovery (storage-intent.ts).
  */
 export async function finishRemove(ctx: OpContext, path: string): Promise<void> {
-  // 3. Clear search data
+  // 3. Clear search data (already gone after rm's own commit; crash recovery needs it)
   clearSearchData(ctx, path, "all");
 
   // 4. Soft-delete comments on this file
