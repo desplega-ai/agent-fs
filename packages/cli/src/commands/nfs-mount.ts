@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { getConfig, getHome } from "@/core";
+import { getConfig, getHome } from "@/core/config.js";
 import { API_HEADERS_ENV, resolveApiHeaders } from "../lib/api-headers.js";
 import type { ApiClient } from "../api-client.js";
 import { agentFsDriveApi } from "../nfs/drive-api.js";

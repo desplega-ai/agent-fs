@@ -43,10 +43,10 @@ jobs:
         run: bun run test
       - name: Coverage
         run: bun run test:coverage
-      - name: OpenAPI spec freshness
+      - name: OpenAPI spec and CLI help freshness
         run: |
           bun run scripts/sync-openapi.ts
-          git diff --exit-code docs/openapi.json
+          git diff --exit-code docs/openapi.json packages/cli/src/op-descriptions.json
       # `ci` is a required check, so a red PR Body (pr-body.yml) blocks the
       # merge here. pr-body.yml re-runs this job after a description edit.
       # Skips on push and merge_group.
@@ -65,8 +65,10 @@ jobs:
         with:
           bun-version: "1.4.4"
       - run: bun install --frozen-lockfile
+      # The built bundle, as published: a chunk that fails to load shows up only there.
+      - run: bun run build
       - name: Run local-filesystem E2E suite
-        run: bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only
+        run: bun run scripts/e2e.ts "bun run packages/cli/dist/cli.js" --local-only
 
   # FUSE smoke (Linux-only): build the helper, run the in-container mount test.
   # macOS/Windows runners are excluded — FUSE is Linux-only by design.

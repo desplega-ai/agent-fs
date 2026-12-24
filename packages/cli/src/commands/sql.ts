@@ -1,9 +1,9 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
-import { getConfig, getOpDefinition } from "@/core";
+import { getConfig } from "@/core/config.js";
 import { outputResult } from "../formatters.js";
 import { collect } from "./collect.js";
-import { numericOption } from "./ops.js";
+import { numericOption, OP_DESCRIPTIONS } from "./ops.js";
 
 const FORMATS = new Set(["csv", "tsv", "parquet", "xlsx", "json", "ndjson", "sqlite", "duckdb"]);
 
@@ -38,7 +38,7 @@ export function sqlCommand(
 ): Command {
   const cmd = new Command("sql")
     .description(
-      getOpDefinition("sql")?.description ??
+      OP_DESCRIPTIONS.sql ??
         "Run a DuckDB SQL query over documents stored in the drive"
     )
     .argument("[query]", "SQL query (reads stdin if omitted)")

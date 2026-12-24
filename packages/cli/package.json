@@ -23,10 +23,11 @@
   },
   "files": [
     "dist/cli.js",
+    "dist/chunk-*.js",
     "README.md"
   ],
   "scripts": {
-    "build:npm": "bun build src/index.ts --outfile dist/cli.js --target bun --minify --external sqlite-vec --external node-llama-cpp --external @aws-sdk/client-s3 --external @google/genai --external openai --external commander --external diff --external drizzle-orm --external @chonkiejs/core --external zod --external @modelcontextprotocol/sdk --external hono --external msgpackr --external @duckdb/node-api --external @huggingface/transformers --external unpdf --external @napi-rs/canvas",
+    "build:npm": "rm -f dist/chunk-*.js && bun build src/index.ts --outdir dist --entry-naming cli.js --chunk-naming chunk-[hash].js --splitting --target bun --minify --external sqlite-vec --external node-llama-cpp --external @aws-sdk/client-s3 --external @google/genai --external openai --external commander --external diff --external drizzle-orm --external @chonkiejs/core --external zod --external @modelcontextprotocol/sdk --external hono --external msgpackr --external @duckdb/node-api --external @huggingface/transformers --external unpdf --external @napi-rs/canvas",
     "prepublishOnly": "bun run build:npm"
   },
   "optionalDependencies": {

@@ -17,7 +17,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { getConfig, getConfigPath, getHome } from "@/core";
+import { getConfig, getConfigPath, getHome } from "@/core/config.js";
 import { resolveFuseBinary, verifyFuseBinaryHash } from "../lib/fuse-binary.js";
 import { buildHelperSpawnArgs } from "../lib/fuse-args.js";
 import { resolveApiHeaders } from "../lib/api-headers.js";

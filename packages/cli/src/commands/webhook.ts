@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { WEBHOOK_EVENT_TYPES } from "@/core";
+import { WEBHOOK_EVENT_TYPES } from "@/core/webhooks/events.js";
 import type { ApiClient } from "../api-client.js";
 import { outputResult } from "../formatters.js";
 import { collect } from "./collect.js";

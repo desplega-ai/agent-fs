@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { setConfigValue, getConfig } from "@/core";
+import { setConfigValue, getConfig } from "@/core/config.js";
 import type { ApiClient } from "../api-client.js";
 import {
   inviteMember,

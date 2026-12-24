@@ -4,7 +4,7 @@
 import { Command } from "commander";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { VERSION } from "@/core";
+import { VERSION } from "@/core/version.js";
 
 const PKG = "@desplega.ai/agent-fs";
 const REGISTRY_URL = `https://registry.npmjs.org/${PKG}/latest`;

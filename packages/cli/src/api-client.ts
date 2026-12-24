@@ -1,4 +1,5 @@
-import { getConfig, parseSource, SOURCE_HEADER } from "@/core";
+import { getConfig } from "@/core/config.js";
+import { parseSource, SOURCE_HEADER } from "@/core/webhooks/source.js";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 

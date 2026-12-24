@@ -1,12 +1,7 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
 import { ApiHeadersError } from "../lib/api-headers.js";
-import {
-  setConfigValue,
-  createUser,
-  createDatabase,
-  listUserOrgs,
-} from "@/core";
+import { getConfig, setConfigValue } from "@/core/config.js";
 
 export function authCommands(client: ApiClient) {
   const cmd = new Command("auth").description("Authentication commands");
@@ -27,6 +22,7 @@ export function authCommands(client: ApiClient) {
         }
         // Daemon not running — register directly against DB
         try {
+          const { createDatabase, createUser, listUserOrgs } = await import("@/core");
           const db = createDatabase();
           const result = createUser(db, { email });
           const orgs = listUserOrgs(db, result.user.id);
@@ -89,7 +85,7 @@ export function authCommands(client: ApiClient) {
         }
         // Daemon not running — look up directly from DB
         try {
-          const { getConfig, getUserByApiKey, createDatabase, listUserOrgs } = await import("@/core");
+          const { getUserByApiKey, createDatabase, listUserOrgs } = await import("@/core");
           const config = getConfig();
           if (!config.auth.apiKey) {
             console.error("Not logged in. Run: agent-fs auth register <email>");
