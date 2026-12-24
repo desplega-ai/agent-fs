@@ -2,11 +2,11 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { BatchObservableResult, Histogram, Meter, ProxyTracerProvider, Span, Tracer } from "@opentelemetry/api";
 import type { NodeSDK } from "@opentelemetry/sdk-node";
 import { AgentFSError } from "./errors.js";
-import type { Attributes, DurationMetric, OtelSpan, SpanOptions } from "./otel.js";
+import { envFlag, type Attributes, type DurationMetric, type OtelSpan, type SpanOptions } from "./otel.js";
 import { loadSecrets, scrubSecrets } from "./secret-scrubber.js";
 import { VERSION } from "./version.js";
 
-// Loaded by ./otel only when OTEL_EXPORTER_OTLP_ENDPOINT is set. The packages load
+// Loaded by ./otel only when telemetry is on. The packages load
 // inside boot(): the CLI ships as one file, and Bun hoists a static import of an
 // external package to the top of that file, even from a lazily imported module.
 
@@ -64,6 +64,27 @@ export function resolveServiceName(role: "api" | "cli"): string {
   return role === "api" ? `${base}-api` : base;
 }
 
+type ExportResult = { code: number; error?: Error & { code?: unknown } };
+let warnedOfFailure = false;
+
+/** The SDK drops a failed export without a word, so a wrong endpoint or key looks like a working setup. */
+function warnOnFailure<T extends { export(items: any, done: (result: ExportResult) => void): void }>(exporter: T): T {
+  const send = exporter.export.bind(exporter);
+  exporter.export = (items, done) =>
+    send(items, (result) => {
+      if (result.code !== 0 && !warnedOfFailure) {
+        warnedOfFailure = true;
+        const reason = [result.error?.code, result.error?.message].filter(Boolean).join(" ");
+        console.warn(
+          `[OTel] export failed (${scrubSecrets(reason)}). Check OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS. ` +
+            "Later failures are not logged. OTEL_LOG_LEVEL=error logs each one.",
+        );
+      }
+      done(result);
+    });
+  return exporter;
+}
+
 export async function boot(role: "api" | "cli"): Promise<void> {
   const [
     otelApi,
@@ -100,14 +121,14 @@ export async function boot(role: "api" | "cli"): Promise<void> {
     // per-role name, and processDetector exports the command line, which can hold
     // file content (`write --content`) and keys.
     resourceDetectors: [hostDetector, osDetector],
-    traceExporter: new OTLPTraceExporter(),
+    traceExporter: warnOnFailure(new OTLPTraceExporter()),
     // A command is over before a metric says anything.
     metricReaders:
       role === "cli" || process.env.OTEL_METRICS_EXPORTER === "none"
         ? []
         : [
             new PeriodicExportingMetricReader({
-              exporter: new OTLPMetricExporter(),
+              exporter: warnOnFailure(new OTLPMetricExporter()),
               exportIntervalMillis: Number(process.env.OTEL_METRIC_EXPORT_INTERVAL) || 60_000,
             }),
           ],
@@ -115,9 +136,10 @@ export async function boot(role: "api" | "cli"): Promise<void> {
   sdk.start();
   tracer = api.trace.getTracer("agent-fs", VERSION);
   meter = api.metrics.getMeter("agent-fs", VERSION);
+  warnedOfFailure = false;
   histograms = new Map();
   parsedSql.clear();
-  traceStatements = /^(1|true|yes|on)$/i.test(process.env.OTEL_TRACE_DB_STATEMENTS?.trim() ?? "");
+  traceStatements = envFlag("OTEL_TRACE_DB_STATEMENTS");
   if (role === "api") startEventLoopDelayGauges();
 }
 

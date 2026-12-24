@@ -4,38 +4,43 @@ agent-fs can export traces and metrics to any OTLP/HTTP backend, such as SigNoz,
 
 ## Turn it on
 
-Set the endpoint in the environment of the server and restart it:
+Set the endpoint in the environment of the server and restart it. `agent-fs config set` does not take these variables. For the local daemon:
 
 ```bash
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # If your backend needs a key:
-OTEL_EXPORTER_OTLP_HEADERS="signoz-ingestion-key=<key>"
+export OTEL_EXPORTER_OTLP_HEADERS="signoz-ingestion-key=<key>"
+agent-fs daemon stop
+agent-fs daemon start
 ```
 
-The server prints `[OTel] enabled for agent-fs-api`. Without the endpoint, the server and the CLI never load the OpenTelemetry SDK.
+The server log says `[OTel] enabled for agent-fs-api`. Without the endpoint, the server never loads the OpenTelemetry SDK.
 
-That line does not prove that the data arrives: a failed export, for example with a wrong key, is silent. Set `OTEL_LOG_LEVEL=error` to log it.
+That line does not prove that the data arrives. The first export that fails, for example with a wrong port or key, logs one warning that starts with `[OTel] export failed`. It can take about 20 seconds, because the exporter tries again first.
 
-The CLI and `agent-fs mount` on macOS read the same variables. With the endpoint set, the CLI loads the SDK for each command that calls the API, and waits up to 1.5 s for the export before it exits. `agent-fs mcp` and the Linux mount helper export nothing themselves.
+### Spans from the CLI
+
+The endpoint alone changes nothing in the CLI. Set `AGENT_FS_OTEL_CLI=1` too, and the CLI and `agent-fs mount` on macOS export one span per API request. It is off by default because each command that calls the API then loads the SDK, about 250 ms of CPU time, and waits up to 1.5 s for the export before it exits. `agent-fs mcp` and the Linux mount helper export nothing themselves.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset: off)_ | Base URL of the OTLP/HTTP receiver. The exporter adds `/v1/traces` and `/v1/metrics`. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | _(unset)_ | Comma-separated `name=value` headers for the receiver. |
+| `AGENT_FS_OTEL_CLI` | _(unset: off)_ | `1` turns on the spans of the CLI. |
 | `OTEL_SERVICE_NAME` | `agent-fs` | Base service name. The server reports `<base>-api`, the CLI and the mount report `<base>`. |
-| `OTEL_RESOURCE_ATTRIBUTES` | _(unset)_ | Comma-separated `key=value` resource attributes. `service.namespace` is `agent-fs` unless you set it here. |
+| `OTEL_RESOURCE_ATTRIBUTES` | _(unset)_ | Comma-separated `key=value` resource attributes. `service.namespace` is `agent-fs` and `deployment.environment` is `production` in the released builds, unless you set them here. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between two metric exports. |
 | `OTEL_METRICS_EXPORTER` | `otlp` | `none` turns the metrics off, for a backend that takes only traces. |
 | `OTEL_TRACE_DB_STATEMENTS` | _(unset: off)_ | `true` adds one span per SQL statement. A request can run hundreds, so turn it on to look into one problem. |
 
-The other standard SDK variables, such as `OTEL_TRACES_SAMPLER` and `OTEL_SDK_DISABLED`, work too.
+These standard variables work too: `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED=true`, and `OTEL_LOG_LEVEL` (`error` logs every failed export). `OTEL_TRACES_EXPORTER` and `OTEL_EXPORTER_OTLP_PROTOCOL` have no effect: agent-fs always sends JSON over HTTP.
 
 ## Traces across services
 
 agent-fs uses [W3C Trace Context](https://www.w3.org/TR/trace-context/), so a request can be part of a trace that started in another service.
 
 - **HTTP and `/mcp`**: send a `traceparent` header (and `tracestate`, if you have one). The server continues that trace once the API key is accepted.
-- **CLI and `agent-fs mcp`**: set `TRACEPARENT` (and `TRACESTATE`) in the environment. Both send them as headers on every API request, even when telemetry is off on that machine.
+- **CLI and `agent-fs mcp`**: set `TRACEPARENT` (and `TRACESTATE`) in the environment. Both send them as headers on every API request, with or without `AGENT_FS_OTEL_CLI`.
 
 ```bash
 TRACEPARENT=00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 agent-fs cat /notes.md
@@ -48,7 +53,7 @@ your span (00f067aa0ba902b7)
       └─ storage getObject
 ```
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT` set for the CLI too, a `cli cat` span of the service `agent-fs` sits between your span and the server's.
+With `AGENT_FS_OTEL_CLI=1`, a `cli cat` span of the service `agent-fs` sits between your span and the server's.
 
 The caller decides whether the trace is sampled: with the default sampler, a `traceparent` that ends in `-00` exports nothing.
 
@@ -65,7 +70,7 @@ Public routes (`/share`, `/site`, `/invites`, `/orgs/{orgId}/public`, `/auth/reg
 | `embedding {call}` | One per call to the embedding provider, with the number of inputs. |
 | `embedding index`, `webhook deliver` | Background work. Each one starts its own trace. |
 | `ipc {call}` | One per call from the Linux mount over the local socket. |
-| `cli {command}` | One per API request that the CLI sends. |
+| `cli {command}` | One per API request that the CLI sends, only with `AGENT_FS_OTEL_CLI=1`. |
 | `{OPERATION} {table}` | One per SQL statement in a request or a job, only with `OTEL_TRACE_DB_STATEMENTS=true`. |
 
 `/health`, `/ready`, presence, the event stream, and CORS preflights have no spans.

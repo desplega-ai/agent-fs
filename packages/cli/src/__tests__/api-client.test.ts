@@ -179,7 +179,10 @@ describe("ApiClient", () => {
       },
     });
     const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
+    const { TRACEPARENT, TRACESTATE, OTEL_EXPORTER_OTLP_ENDPOINT } = process.env;
+    const saved = { TRACEPARENT, TRACESTATE, OTEL_EXPORTER_OTLP_ENDPOINT };
+    // The endpoint alone starts no span in the CLI, so the caller's own context goes out.
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:9";
     process.env.AGENT_FS_API_URL = `http://localhost:${proxy.port}`;
     process.env.AGENT_FS_API_HEADERS = JSON.stringify({ traceparent: "stale" });
     try {
@@ -226,6 +229,7 @@ describe("ApiClient", () => {
           AGENT_FS_API_URL: api.url.origin,
           AGENT_FS_HTTP_TIMEOUT_MS: "1000",
           OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin,
+          AGENT_FS_OTEL_CLI: "1",
         },
         stderr: "inherit",
       });

@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 // OpenTelemetry facade. It has no OpenTelemetry import, so any module can use it:
 // the SDK lives in ./otel-impl and loads only when OTEL_EXPORTER_OTLP_ENDPOINT is
-// set. Without it every function here is one variable check. docs/observability.md
+// set, in the CLI only with AGENT_FS_OTEL_CLI too. Without it every function here is
+// one variable check. docs/observability.md
 
 export type Attributes = Record<string, string | number | boolean | undefined>;
 
@@ -43,11 +44,18 @@ export function isOtelEnabled(): boolean {
   return impl !== undefined;
 }
 
+/** `1`, `true`, `yes` or `on`. */
+export function envFlag(name: string): boolean {
+  return /^(1|true|yes|on)$/i.test(process.env[name]?.trim() ?? "");
+}
+
 let starting: Promise<void> | undefined;
 
 /** Safe to call from parallel requests: the SDK starts once. */
 export function initOtel(role: "api" | "cli"): Promise<void> {
   if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_SDK_DISABLED === "true") return Promise.resolve();
+  // Loading the SDK takes longer than most commands, and the endpoint is often there for another program.
+  if (role === "cli" && !envFlag("AGENT_FS_OTEL_CLI")) return Promise.resolve();
   return (starting ??= start(role));
 }
 

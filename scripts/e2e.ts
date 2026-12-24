@@ -106,6 +106,7 @@ function findFreePort(): Promise<number> {
 /** A traced host shell must not export these runs or put them in its own trace. */
 const NO_TRACING = {
   OTEL_EXPORTER_OTLP_ENDPOINT: "",
+  AGENT_FS_OTEL_CLI: "",
   OTEL_SERVICE_NAME: "",
   OTEL_RESOURCE_ATTRIBUTES: "",
   TRACEPARENT: "",
@@ -5594,14 +5595,15 @@ async function tracingSuite() {
       ...b.env(),
       AGENT_FS_API_URL: `http://127.0.0.1:${b.daemonPort}`,
       AGENT_FS_API_KEY: b.apiKey,
+      AGENT_FS_OTEL_CLI: "1",
       TRACEPARENT: `00-${traceId}-${callerSpan}-01`,
     };
 
     await test("[tracing] TRACEPARENT on the CLI puts the server's request and op spans in the caller's trace", async () => {
       await runAsync(`${cmd} write /traced.md --content e2e-traced-content`, {
         ...cliEnv,
-        // Telemetry is off in the CLI: passing the context on must not need it.
-        OTEL_EXPORTER_OTLP_ENDPOINT: "",
+        // The endpoint alone does not turn telemetry on in the CLI, and passing the context on must not need it.
+        AGENT_FS_OTEL_CLI: "",
       });
       const op = await waitFor(() => spans.find((s) => s.name === "op write" && s.traceId === traceId), "the op span");
       const request = await waitFor(() => spans.find((s) => s.spanId === op.parentSpanId), "the request span");
