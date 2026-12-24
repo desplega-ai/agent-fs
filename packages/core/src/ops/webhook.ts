@@ -31,7 +31,9 @@ import { sendWebhook, type SendWebhookInput } from "../webhooks/sender.js";
 import { generateWebhookSecret } from "../webhooks/signature.js";
 import {
   authorizeWebhookScope,
+  deleteSubscription,
   disableSubscription,
+  failPendingDeliveries,
   getScopedSubscription,
   toPublic,
   type PublicWebhook,
@@ -234,6 +236,12 @@ export async function webhookUpdate(
     secretCiphertext = encryptSecret(secret, getWebhookSecretKey(ctx.db));
   }
 
+  if (params.enabled === true) {
+    // Deliveries that an interrupted disable left pending must not be sent now.
+    await failPendingDeliveries(ctx.db, row.id);
+    getScopedSubscription(ctx, row.id); // It may have been deleted meanwhile.
+  }
+
   const now = new Date();
   ctx.db.transaction((tx) => {
     const set: Partial<typeof subs.$inferInsert> = { updatedAt: now };
@@ -252,13 +260,12 @@ export async function webhookUpdate(
       });
     }
     tx.update(subs).set(set).where(eq(subs.id, row.id)).run();
-    // Disabling an already disabled hook keeps its original reason.
-    if (params.enabled === false && row.enabled) {
-      disableSubscription(tx as unknown as DB, row.id, "manual", now);
-    }
+    if (params.enabled === false) disableSubscription(tx as unknown as DB, row.id, "manual", now);
   });
 
   const updated = toPublic(getRow(ctx.db, row.id));
+  // Also when it was disabled already: this finishes an interrupted disable.
+  if (params.enabled === false) await failPendingDeliveries(ctx.db, row.id);
   return secret !== undefined ? { ...updated, secret } : updated;
 }
 
@@ -267,8 +274,7 @@ export async function webhookDelete(
   params: WebhookIdParams
 ): Promise<{ deleted: true }> {
   const row = getScopedSubscription(ctx, params.id);
-  // Deliveries go with it (ON DELETE CASCADE).
-  ctx.db.delete(subs).where(eq(subs.id, row.id)).run();
+  await deleteSubscription(ctx.db, row.id);
   return { deleted: true };
 }
 
