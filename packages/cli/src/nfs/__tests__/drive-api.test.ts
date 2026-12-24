@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ApiClient } from "../../api-client.js";
 import { ApiHeadersError } from "../../lib/api-headers.js";
 import { agentFsDriveApi, toFsError } from "../drive-api.js";
-import { ConflictError, FsError, NFS3ERR_ACCES, NFS3ERR_IO, NFS3ERR_NOENT } from "../vfs.js";
+import { ConflictError, FsError, NFS3ERR_ACCES, NFS3ERR_IO, NFS3ERR_JUKEBOX, NFS3ERR_NOENT } from "../vfs.js";
 
 function makeFakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
@@ -146,5 +146,19 @@ describe("agentFsDriveApi", () => {
     const api = agentFsDriveApi(client, "org-1", "drive-1");
     await expect(api.move("/a.md", "/b.md", 3)).rejects.toBeInstanceOf(ConflictError);
     expect(seen).toEqual([{ driveId: "drive-1", from: "/a.md", to: "/b.md", expectedVersion: 3 }]);
+  });
+
+  test("a call over the rate limit is 'try later' for the Mac at once, not an I/O error", async () => {
+    let calls = 0;
+    const limited = async () => {
+      calls++;
+      throw Object.assign(new Error("Too many requests"), { code: "RATE_LIMITED", status: 429 });
+    };
+    const api = agentFsDriveApi(makeFakeClient({ callOp: limited, getRaw: limited, putRaw: limited }), "org-1", "drive-1");
+    const all = [api.list("/"), api.read("/a.md"), api.write("/a.md", new Uint8Array(1), 4), api.move("/a.md", "/b.md"), api.version("/a.md"), api.remove("/a.md")];
+    for (const call of all) await expect(call).rejects.toMatchObject({ status: NFS3ERR_JUKEBOX });
+    expect(calls).toBe(all.length);
+    // The error of a client with extra API headers has no code.
+    expect(toFsError(new ApiHeadersError("Agent FS API request failed (HTTP 429)", 429)).status).toBe(NFS3ERR_JUKEBOX);
   });
 });
