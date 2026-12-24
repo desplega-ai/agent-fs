@@ -302,6 +302,7 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
 
   const headings: TocEntry[] = [];
   const usedIds = new Set<string>();
+  const nextSuffix = new Map<string, number>();
   const md = (Bun as any).markdown as
     | { render?: (input: string, callbacks: Record<string, (...args: any[]) => string>, options?: object) => string }
     | undefined;
@@ -324,8 +325,13 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
     heading: (children: string, meta: any) => {
       const n = level(meta);
       const text = stripTags(restore(children)).trim();
-      let id = slugify(text);
-      for (let i = 1; usedIds.has(id); i++) id = `${slugify(text)}-${i}`;
+      const base = slugify(text);
+      let id = base;
+      // Resume at the last suffix: from 1 each time, equal headings cost quadratic time and block the server.
+      for (let i = nextSuffix.get(base) ?? 1; usedIds.has(id); i++) {
+        id = `${base}-${i}`;
+        nextSuffix.set(base, i + 1);
+      }
       usedIds.add(id);
       headings.push({ level: n, id, text });
       return `<h${n} id="${escapeHtml(id)}">${children}<a class="anchor" href="#${escapeHtml(id)}" aria-label="Link to this section">#</a></h${n}>\n`;

@@ -45,6 +45,13 @@ export function fileRoutes(
 
     const key = getS3Key(resolved.orgId, resolved.driveId, filePath);
 
+    // The head version row puts the version and content hash in the response.
+    // Read it before the bytes: a write that lands in between then pairs new
+    // bytes with the old ETag, and a PUT with that ETag as `If-Match` gets 409.
+    // The other order pairs old bytes with the new ETag, and that PUT
+    // overwrites a version its author never saw.
+    const head = getHeadVersionRow({ db, driveId: resolved.driveId }, filePath);
+
     try {
       // A `Range` header costs one HEAD for the size; a plain read stays one call.
       const rangeHeader = rangeToServe(c.req);
@@ -56,13 +63,6 @@ export function fileRoutes(
       const result = ranged ? ranged.result : await s3.getObject(key);
       const contentType = withUtf8Charset(
         result.contentType || "application/octet-stream"
-      );
-
-      // Look up the head version row so the response carries the version
-      // and content hash without a second round-trip from the client.
-      const head = getHeadVersionRow(
-        { db, driveId: resolved.driveId },
-        filePath
       );
 
       const headers: Record<string, string> = {
