@@ -162,6 +162,31 @@ test("a reload by name reads the file while the names resolve, and shows it only
   await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible()
 })
 
+test("a reload by name of a deleted file says so after one request", async ({ page }) => {
+  const fx = await installFixture(page)
+  await page.goto("/file/acme/docs/notes.md")
+  await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible()
+
+  // The file is gone, and the server says so only once the viewer waits on the early read.
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => { answer = resolve })
+  let asked = 0
+  await page.route("http://fixture.test/orgs/o1/ops", async (route) => {
+    const { op } = route.request().postDataJSON()
+    if (op !== "signed-url" && op !== "stat") return route.fallback()
+    if (op === "signed-url") asked++
+    await held
+    await route.fulfill({ status: 404, json: { error: "NOT_FOUND", message: "File not found: notes.md" } })
+  })
+  fx.ops.length = 0
+  await page.reload()
+  // The comments of the file load with its viewer.
+  await expect.poll(() => fx.ops.map((o) => `${o.op} ${o.path}`)).toContain("comment-list notes.md")
+  answer()
+  await expect(page.getByText("Content preview not available")).toBeVisible()
+  expect(asked).toBe(1)
+})
+
 test("names that moved to another drive since the last visit never show the old drive's file", async ({ page }) => {
   await installFixture(page)
   await page.addInitScript(() => localStorage.setItem("agent-fs-last-drive", JSON.stringify(["qa", "solo", "team notes", "o1", "d1"])))
