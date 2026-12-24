@@ -17,7 +17,6 @@ export function useFileContent(path: string | null, _offset = 0, _limit = 200) {
   const query = useQuery({
     ...fileContentQueryOptions(queryClient, client, orgId ?? "", driveId, path ?? ""),
     enabled,
-    retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
