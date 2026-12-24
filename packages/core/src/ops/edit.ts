@@ -6,7 +6,7 @@ import {
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError, EditConflictError } from "../errors.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
@@ -69,6 +69,7 @@ export async function edit(
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
+    const page = await htmlPageText(newContent, contentType);
 
     assertDriveBudget(ctx, size, [path]);
     return withStorageIntent(ctx, [{ path, op: "edit", message: params.message }], async (settle) => {
@@ -90,7 +91,7 @@ export async function edit(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      }, newContent, settle);
+      }, newContent, settle, page);
 
       return { version, path, changes: 1 };
     });

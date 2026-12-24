@@ -8,7 +8,7 @@ import { LocalStorageAdapter } from "../storage/local-adapter.js";
 import type { OpContext } from "./types.js";
 import { createVersion, getS3Key } from "./versioning.js";
 import { clearSearchData, indexBytesForSearch } from "./search-index.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { finishRemove } from "./rm.js";
 import { favoritesAfterRemove } from "./favorite.js";
@@ -154,6 +154,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
       const contentHash = createHash("sha256").update(obj.body).digest("hex");
       const matches = live && (await headDescribes(ctx, row, head, obj, contentHash));
       const contentType = obj.contentType ?? detectMimeType(path);
+      const page = await htmlPageText(obj.body, contentType);
       if (!matches) {
         await createVersion(ctx, {
           path,
@@ -168,7 +169,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
         });
         outcome = "recorded write";
       }
-      await indexBytesForSearch(ctx, path, obj.body, contentType);
+      await indexBytesForSearch(ctx, path, obj.body, contentType, page);
     }
     ctx.db.delete(schema.storageIntents).where(eq(schema.storageIntents.id, row.id)).run();
     return outcome;

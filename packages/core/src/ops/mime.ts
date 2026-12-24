@@ -185,20 +185,37 @@ export function isHtmlMimeType(contentType: string): boolean {
  * or for an HTML page its text without markup. `null` when the page opts out
  * with `<meta name="robots" content="noindex">`.
  */
-export function indexableTextOf(content: string, contentType: string): string | null {
+export async function indexableTextOf(content: string, contentType: string): Promise<string | null> {
   if (!isHtmlMimeType(contentType)) return content;
-  const html = extractHtmlText(content);
+  const html = await extractHtmlText(content);
   return html.noindex ? null : html.text;
+}
+
+/**
+ * What search indexes for an HTML page, `undefined` for any other type. Other
+ * requests run while a long page is read. Read it before its version is recorded,
+ * so that they never see the new version with the old text in search.
+ */
+export async function htmlPageText(content: string | Uint8Array, contentType: string): Promise<IndexableText | null | undefined> {
+  if (!isHtmlMimeType(contentType)) return undefined;
+  if (typeof content !== "string") return extractIndexableText(content, contentType);
+  const text = await indexableTextOf(content, contentType);
+  return text === null ? null : { text };
+}
+
+export interface IndexableText {
+  text: string;
+  pageStarts?: number[];
 }
 
 export async function extractIndexableText(
   bytes: Uint8Array,
   contentType: string
-): Promise<{ text: string; pageStarts?: number[] } | null> {
+): Promise<IndexableText | null> {
   if (contentType.split(";")[0]?.trim().toLowerCase() === "application/pdf") {
     return extractPdfText(bytes);
   }
   const decoded = decodeIndexableText(bytes, contentType);
-  const text = decoded === null ? null : indexableTextOf(decoded, contentType);
+  const text = decoded === null ? null : await indexableTextOf(decoded, contentType);
   return text === null ? null : { text };
 }

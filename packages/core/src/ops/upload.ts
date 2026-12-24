@@ -4,7 +4,7 @@ import { schema } from "../db/index.js";
 import type { OpContext, WriteResult } from "./types.js";
 import { getS3Key, assertExpectedVersion, assertDriveBudget, createVersion } from "./versioning.js";
 import { normalizePath } from "./paths.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
 import { clearSearchData, indexBytesForSearch } from "./search-index.js";
@@ -176,6 +176,7 @@ export async function uploadFinish(
       const body = size <= getMaxUploadBytes() ? (await s3.getObject(key, result.versionId)).body : null;
       const contentHash = body ? await sha256InSteps(body) : await s3.hashObject(key, result.versionId);
       const contentType = detectMimeType(path);
+      const page = body ? await htmlPageText(body, contentType) : undefined;
       const version = await createVersion(ctx, {
         path,
         s3VersionId: result.versionId ?? "",
@@ -187,7 +188,7 @@ export async function uploadFinish(
         contentHash,
       });
       if (body) {
-        await indexBytesForSearch(ctx, path, body, contentType);
+        await indexBytesForSearch(ctx, path, body, contentType, page);
       } else {
         clearSearchData(ctx, path, "all");
       }
