@@ -322,15 +322,16 @@ export class Vfs {
   /**
    * This mount saved or removed one file: only that name changed, so the listing stays for the other
    * names, until it gets old. A loop that writes or removes n files then does not list the folder n times.
+   * Without `change`, the file was not on the drive, or it stays there: the listing is still right.
    */
-  private patchListing(path: string, change: "saved" | "removed"): void {
+  private patchListing(path: string, change?: "saved" | "removed"): void {
     const dir = parentOf(path);
     const listing = this.listings.get(dir);
     this.dropListing(dir);
     if (!listing) return;
     const name = baseName(path);
     if (change === "saved") listing.saved.add(name);
-    else {
+    else if (change === "removed") {
       listing.saved.delete(name);
       listing.entries.delete(name);
     }
@@ -751,8 +752,9 @@ export class Vfs {
       // A memory-only buffer is never on the drive: its remove must work with the server away.
       // Finder metadata that some other client stored stays there. A safe-save file on the
       // drive is a leftover of a mount before these names were memory-only: it can go.
+      let onServer = false;
       try {
-        const onServer = !d?.localOnly && (!isLocalOnly(path) || SAFE_SAVE.test(name)) && (await this.listing(dir, name)).entries.has(name);
+        onServer = !d?.localOnly && (!isLocalOnly(path) || SAFE_SAVE.test(name)) && (await this.listing(dir, name)).entries.has(name);
         if (onServer) await this.api.remove(path);
       } catch (err) {
         // NOENT: an agent deleted the file, or an earlier remove landed and its reply was lost.
@@ -765,7 +767,7 @@ export class Vfs {
       this.dirty.delete(path);
       this.base.delete(path);
       this.forget(path);
-      this.patchListing(path, "removed");
+      this.patchListing(path, onServer ? "removed" : undefined);
       this.dropId(path);
       this.standInMoved(path);
     });
@@ -793,6 +795,8 @@ export class Vfs {
     if (attr.type !== "directory") throw new FsError(NFS3ERR_NOTDIR);
     let names: Array<{ name: string }>;
     try {
+      // Ask the drive: after an rm of each file the kept listing is empty, also when an agent just made one.
+      this.dropListing(path);
       names = await this.readdir(path);
     } catch (err) {
       // The folder went away since the check above. STALE would be about the handle of `dir`.

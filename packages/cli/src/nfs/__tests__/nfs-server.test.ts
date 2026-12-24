@@ -2370,4 +2370,24 @@ describe("the folder listing after a save or a remove by the Mac", () => {
     (vfs as any).listings.get("/").at = 0; // the listing is old now
     expect((await client.lookup(root, "agent.md")).status).toBe(0);
   });
+
+  test("an rm -r does not report a folder as gone while it holds a file that an agent made meanwhile", async () => {
+    const { drive, client } = setup({ "/dir/a.md": "x" }, 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    const dir = (await client.lookup(root, "dir")).fh!;
+    expect(await client.readdirNames(dir)).toEqual(["a.md"]);
+    drive.agentWrite("/dir/agent.md", "from an agent");
+    expect(await client.remove(dir, "a.md")).toBe(0);
+    expect(await client.rmdir(root, "dir")).toBe(66); // NFS3ERR_NOTEMPTY
+    expect(await client.readdirNames(dir)).toEqual(["agent.md"]);
+  });
+
+  test("Finder metadata that another client stored stays on the drive, so it still shows after a remove", async () => {
+    const { drive, client } = setup({ "/dir/.DS_Store": "theirs" }, 60_000, { listTtlMs: 60_000 });
+    const root = await client.mnt();
+    const dir = (await client.lookup(root, "dir")).fh!;
+    expect(await client.remove(dir, ".DS_Store")).toBe(0);
+    expect(drive.files.has("/dir/.DS_Store")).toBe(true);
+    expect(await client.readdirNames(dir)).toEqual([".DS_Store"]);
+  });
 });
