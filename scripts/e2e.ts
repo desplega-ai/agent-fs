@@ -5799,6 +5799,46 @@ async function nfsServeOnlySuite() {
       assert(run(`--drive ${nfsDriveId} cat --raw "/${copy}"`), "mac save");
       assert(names.filter((n) => n.includes(".sb-")).length, 0, "no safe-save name on the drive");
     });
+
+    await test("[nfs] SIGTERM while the API refuses uploads: the file is uploaded before the exit", async () => {
+      let refuse = true;
+      const proxy = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (req) => {
+          const url = new URL(req.url);
+          if (refuse && req.method === "PUT") return new Response("slow down", { status: 429 });
+          return fetch(`http://127.0.0.1:${daemonPort}${url.pathname}${url.search}`, {
+            method: req.method, headers: req.headers, body: req.body, decompress: false,
+          });
+        },
+      });
+      const home = join(testDir, "nfs-stop-home");
+      mkdirSync(home, { recursive: true });
+      const server = Bun.spawn(
+        ["sh", "-c", `exec ${cmd} --org ${personalOrgId} --drive ${nfsDriveId} mount --serve-only --port ${await findFreePort()}`],
+        { env: { ...nfsEnv, AGENT_FS_HOME: home, AGENT_FS_API_URL: proxy.url.origin }, stdin: "ignore", stdout: "ignore", stderr: "ignore" }
+      );
+      try {
+        const port = await waitFor(
+          () => (JSON.parse(readFileSync(join(home, "nfs-mount.json"), "utf-8")) as { port: number }).port,
+          "nfs-mount.json of the second server",
+          15_000
+        );
+        const client = await NfsRpcClient.connect(port);
+        const fh = (await client.create(await client.mnt("/"), "late.md")).fh!;
+        await client.write(fh, 0, "saved at the stop");
+        client.close();
+        server.kill("SIGTERM");
+        await Bun.sleep(1_500);
+        refuse = false;
+        assert(await server.exited, 0);
+        assert(run(`--drive ${nfsDriveId} cat --raw /late.md`), "saved at the stop");
+      } finally {
+        server.kill("SIGKILL");
+        proxy.stop(true);
+      }
+    });
   } finally {
     rpc?.close();
     if (!exited) {

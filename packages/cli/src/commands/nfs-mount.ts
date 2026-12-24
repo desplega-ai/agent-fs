@@ -217,6 +217,9 @@ async function serve(
   const stop = async (code: number) => {
     if (stopping) return;
     stopping = true;
+    // Before the wait: a logout can kill this process during it.
+    const left = vfs.pending();
+    if (left.length) console.error(`agent-fs nfs: uploading before the stop: ${left.join(", ")}`);
     await Promise.race([vfs.flushAll(), Bun.sleep(30_000)]);
     const lost = vfs.pending();
     if (lost.length) console.error(`agent-fs nfs: not uploaded: ${lost.join(", ")}`);
