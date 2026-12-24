@@ -33,7 +33,10 @@ const repo = resolve(import.meta.dir, "../..");
 const work = mkdtempSync(join(tmpdir(), "agent-fs-bench-"));
 const worktrees: string[] = [];
 process.on("exit", () => {
-  for (const tree of worktrees) Bun.spawnSync(["git", "worktree", "remove", "--force", tree], { cwd: repo });
+  for (const tree of worktrees) {
+    Bun.spawnSync(["git", "worktree", "remove", "--force", tree], { cwd: repo });
+    rmSync(join(tree, ".."), { recursive: true, force: true });
+  }
   rmSync(work, { recursive: true, force: true });
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(130));
@@ -58,7 +61,8 @@ const uncommitted = (tree: string) => sh(tree, "git", "status", "--porcelain", "
 function checkout(target: string): Side {
   let tree = resolve(target);
   if (!existsSync(tree)) {
-    tree = join(work, `tree-${worktrees.length}`);
+    // In .git, not in the temp folder: on the disk of the repo, Bun can hardlink the 1.8 GB of node_modules instead of copying it.
+    tree = join(mkdtempSync(join(resolve(repo, sh(repo, "git", "rev-parse", "--git-common-dir")), "bench-")), "agent-fs");
     sh(repo, "git", "worktree", "add", "--detach", tree, target);
     worktrees.push(tree);
     sh(tree, process.execPath, "install", "--frozen-lockfile");

@@ -42,7 +42,7 @@ test("the report lists confirmed changes, and names what was too noisy to judge"
     compareReport(result({ slow: op(), noisy: op() }), result({ slow: op({ serverMs: rounds(10) }), noisy: op(noisy) }), confirmed);
   expect(report()).toContain("1 of 2 ops differ");
   expect(report()).toContain("**+100%**");
-  expect(report()).toMatch(/Too noisy to judge.*noisy \(\+\d+%\)/);
+  expect(report()).toMatch(/Too noisy to judge.*noisy \(over \+900%\)/);
   expect(report([])).toContain("No difference beyond the noise in 2 ops.");
 });
 

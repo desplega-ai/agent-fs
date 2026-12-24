@@ -85,7 +85,7 @@ export function compareReport(base: BenchResult, change: BenchResult, confirmed 
     }
     // The steadier of the two decides: either one would have shown the change.
     const blind = Math.min(daemon.high / daemon.ratio, cpu.high / cpu.ratio);
-    if (blind > UNCLEAR) unclear.push(`${name} (${percent(blind)})`);
+    if (blind > UNCLEAR) unclear.push(`${name} (${blind > 10 ? "over +900%" : percent(blind)})`);
     return [];
   });
   return [
