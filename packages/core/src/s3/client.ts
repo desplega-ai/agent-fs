@@ -4,7 +4,6 @@ import {
   GetObjectCommand,
   DeleteObjectCommand,
   CopyObjectCommand,
-  ListObjectsV2Command,
   HeadObjectCommand,
   ListObjectVersionsCommand,
   GetBucketVersioningCommand,
@@ -31,6 +30,7 @@ import type {
   ByteRange,
 } from "../storage/adapter.js";
 import { assertKeyInsideDrive } from "../storage/key-guard.js";
+import { sendListPage } from "./list-page.js";
 import { StorageUnavailableError } from "../errors.js";
 
 // These value/result types now live in storage/adapter.ts (canonical home).
@@ -352,36 +352,26 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     let continuationToken: string | undefined;
 
     while (true) {
-      const result = await this.call(this.deadlineMs, (abortSignal) => this.client.send(
-        new ListObjectsV2Command({
-          Bucket: this.bucket,
-          Prefix: prefix,
-          ...(options?.delimiter !== undefined && { Delimiter: options.delimiter }),
-          ...(options?.maxKeys !== undefined && { MaxKeys: options.maxKeys }),
-          ...(continuationToken !== undefined && { ContinuationToken: continuationToken }),
-        }),
-        { abortSignal }
-      ));
+      const page = await this.call(this.deadlineMs, (abortSignal) => sendListPage(this.client, {
+        Bucket: this.bucket,
+        Prefix: prefix,
+        ...(options?.delimiter !== undefined && { Delimiter: options.delimiter }),
+        ...(options?.maxKeys !== undefined && { MaxKeys: options.maxKeys }),
+        ...(continuationToken !== undefined && { ContinuationToken: continuationToken }),
+      }, abortSignal));
 
-      objects.push(
-        ...(result.Contents ?? []).map((obj) => ({
-          key: obj.Key!,
-          size: obj.Size ?? 0,
-          lastModified: obj.LastModified ?? new Date(),
-          etag: obj.ETag,
-        }))
-      );
-      for (const { Prefix: commonPrefix } of result.CommonPrefixes ?? []) {
-        if (commonPrefix && !seenPrefixes.has(commonPrefix)) {
+      objects.push(...page.objects);
+      for (const commonPrefix of page.prefixes) {
+        if (!seenPrefixes.has(commonPrefix)) {
           seenPrefixes.add(commonPrefix);
           prefixes.push(commonPrefix);
         }
       }
 
       // A capped listing is one page: S3 never returns more than MaxKeys.
-      if (!result.IsTruncated || options?.maxKeys !== undefined) return { objects, prefixes };
+      if (!page.isTruncated || options?.maxKeys !== undefined) return { objects, prefixes };
 
-      const nextToken = result.NextContinuationToken;
+      const nextToken = page.nextToken;
       if (!nextToken) {
         throw new Error("S3 returned a truncated listing without a continuation token");
       }
