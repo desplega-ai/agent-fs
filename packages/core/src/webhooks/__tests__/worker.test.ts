@@ -19,6 +19,7 @@ import {
 import { notifyWebhooksEnqueued } from "../outbox.js";
 import { generateWebhookSecret } from "../signature.js";
 import {
+  CLAIM_DELIVERIES_SQL,
   claimDueDeliveries,
   countEnabledWebhookSubscriptions,
   PRUNE_DELIVERIES_SQL,
@@ -591,6 +592,34 @@ describe("startWebhookWorker / stopWebhookWorker", () => {
     notifyWebhooksEnqueued();
     await Bun.sleep(200);
     expect(f.sent).toHaveLength(0);
+  });
+});
+
+describe("claimDueDeliveries", () => {
+  test("takes the oldest due rows first and skips leased, later and disabled ones", () => {
+    const { db, ctx, secret, subId } = setup();
+    const off = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId, secret, enabled: false });
+    const now = Date.now();
+    addDelivery(db, off, { at: now - 9000 });
+    const third = addDelivery(db, subId, { at: now - 1000 });
+    const first = addDelivery(db, subId, { at: now - 3000 });
+    const second = addDelivery(db, subId, { at: now - 2000 });
+    addDelivery(db, subId, { at: now + 60_000 });
+    const claim = (batch: number) => claimDueDeliveries(db, { now, batch }).map((c) => c.id).sort();
+
+    expect(claim(2)).toEqual([first.id, second.id].sort());
+    expect(claim(2)).toEqual([third.id]);
+    expect(claim(2)).toEqual([]);
+  });
+
+  test("reads the backlog in due order instead of sorting all of it", () => {
+    const { db } = setup();
+    const plan = db.$client
+      .query(`EXPLAIN QUERY PLAN ${CLAIM_DELIVERIES_SQL}`)
+      .all({ $lease: 2, $now: 1, $batch: 10 }) as Array<{ detail: string }>;
+    const text = plan.map((r) => r.detail).join("\n");
+    expect(text).toContain("SEARCH d USING INDEX idx_webhook_deliveries_due (next_attempt_at<?)");
+    expect(text).not.toContain("TEMP B-TREE");
   });
 });
 
