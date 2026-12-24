@@ -119,7 +119,7 @@ describe("cat and tail of a streamed file", () => {
 describe("reads for the version row and the search index", () => {
   test("keep the bytes of text only, and hash every byte", async () => {
     const { s3, put, key } = setup();
-    const files: [string, string | Uint8Array, string, boolean][] = [
+    const files: [string, string | Uint8Array<ArrayBuffer>, string, boolean][] = [
       ["/a.md", TEXT, "text/markdown", true],
       ["/a.pdf", BINARY, "application/pdf", true],
       ["/v.mp4", "text in a video", "video/mp4", false],
