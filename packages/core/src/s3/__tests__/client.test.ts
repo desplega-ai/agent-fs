@@ -308,6 +308,29 @@ describe("S3 Client", () => {
     await expect(client.client.config.maxAttempts()).resolves.toBe(3);
   });
 
+  test("large puts reuse the open connection", async () => {
+    const clientPorts: number[] = [];
+    const s3 = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req, server) {
+        clientPorts.push(server.requestIP(req)!.port);
+        await req.arrayBuffer();
+        return new Response(null, { headers: { ETag: '"x"' } });
+      },
+    });
+    try {
+      const client = createClient({ endpoint: `http://127.0.0.1:${s3.port}` });
+      // The SDK's default threshold for `Expect: 100-continue`.
+      const body = new Uint8Array(2 * 1024 * 1024);
+      for (let i = 0; i < 3; i++) await client.putObject("o/drives/d/big.bin", body);
+      expect(clientPorts).toHaveLength(3);
+      expect(new Set(clientPorts).size).toBe(1);
+    } finally {
+      s3.stop(true);
+    }
+  });
+
   test("initializes with versioningEnabled from config", () => {
     const client = new AgentS3Client({
       provider: "minio",
