@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import { eq, and } from "drizzle-orm";
 import { Database } from "bun:sqlite";
 import { schema } from "../db/index.js";
@@ -7,9 +6,8 @@ import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { indexFile } from "./fts.js";
 import { chunkContent, type Chunk } from "./chunker.js";
 import { stripBase64 } from "./strip-base64.js";
-import { toUnitVector } from "./vectors.js";
+import { embedChunks } from "./vector-cache.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes } from "../config.js";
-import { EmbeddingProviderError } from "../errors.js";
 
 function getRawDb(db: DB): Database {
   return (db as any).$client as Database;
@@ -276,25 +274,12 @@ export async function indexFileEmbeddings(
     const status = skipped ? "skipped" : chunks.length === 0 && params.pageStarts === undefined ? null : "indexed";
 
     // 2. Generate and validate embeddings FIRST (before any DB writes)
-    const texts = chunks.map((c) => c.content);
-    const embeddings: number[][] = [];
-    const batchSize = provider.batchSize ?? texts.length;
-    for (let i = 0; i < texts.length; i += batchSize) {
-      if (i > 0) {
-        await params.yieldSlot?.(content.length - chunks[i].charOffset);
-        // A newer write landed: do not embed the rest of the old text.
-        if (!isCurrent()) return "superseded";
-      }
-      const batch = texts.slice(i, i + batchSize);
-      const embedded = await provider.embedDocuments(batch, { title: basename(params.path) });
-      if (embedded.length !== batch.length) {
-        throw new EmbeddingProviderError(
-          `Embedding provider returned ${embedded.length} vectors for ${batch.length} chunks`
-        );
-      }
-      embeddings.push(...embedded);
-    }
-    const vectors = embeddings.map((values) => toUnitVector(values, provider.dimensions));
+    const vectors = await embedChunks(provider, params, chunks.map((c) => c.content), async (i) => {
+      await params.yieldSlot?.(content.length - chunks[i].charOffset);
+      // A newer write landed: do not embed the rest of the old text.
+      return isCurrent();
+    });
+    if (vectors === null) return "superseded";
     const pages = params.pageStarts === undefined ? undefined : chunkPages(chunks, params.pageStarts);
 
     const insertVec = raw.prepare(

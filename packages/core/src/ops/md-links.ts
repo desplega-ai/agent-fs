@@ -148,6 +148,9 @@ function stripCode(markdown: string): string {
 function stripHtmlComments(text: string): string {
   const kept: string[] = [];
   let cursor = 0;
+  // The next line break at or after `start`, kept between comments: searching
+  // again for each comment is quadratic when many comments share one line.
+  let newline = text.indexOf("\n");
   for (let start = text.indexOf("<!--"); start !== -1; start = text.indexOf("<!--", cursor)) {
     kept.push(text.slice(cursor, start));
     // `<!-->` and `<!--->` are complete (empty) comments in HTML.
@@ -160,7 +163,8 @@ function stripHtmlComments(text: string): string {
       const close = text.indexOf("-->", start + 4);
       end = close === -1 ? text.length : close + 3;
     }
-    for (let i = text.indexOf("\n", start); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) {
+    if (newline !== -1 && newline < start) newline = text.indexOf("\n", start);
+    for (; newline !== -1 && newline < end; newline = text.indexOf("\n", newline + 1)) {
       kept.push("\n");
     }
     cursor = end;

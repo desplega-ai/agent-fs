@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
-import { indexFile, removeFromIndex, ftsQuery, plainSnippet, escapeSnippetText } from "../fts.js";
+import type { Database } from "bun:sqlite";
+import { indexFile, removeFromIndex, ftsQuery, plainSnippet, escapeSnippetText, FTS_SNIPPET_MAX_BYTES } from "../fts.js";
 import { createTestContext } from "../../test-utils.js";
 
 describe("FTS indexing", () => {
@@ -175,5 +176,54 @@ describe("plainSnippet", () => {
 describe("escapeSnippetText", () => {
   test("escapes markup and drops highlight control characters", () => {
     expect(escapeSnippetText(`<b>x</b> & 'y'\u0002`)).toBe("&lt;b&gt;x&lt;/b&gt; &amp; &#39;y&#39;");
+  });
+});
+
+describe("snippets of the ranked statement", () => {
+  test("match a snippet() lookup per row", () => {
+    const { db, driveId } = createTestContext();
+    const words = ["alpha", "beta", "alphabet", "gamma-ray", "it's"];
+    for (let i = 0; i < 60; i++) {
+      const content = Array.from({ length: 5 + i * 9 }, (_, j) => words[(i * j + j) % 5] + (j % 3 ? " " : ". pad ")).join("");
+      indexFile(db, { path: `/${i}.md`, driveId, content });
+    }
+    const perRow = (db as unknown as { $client: Database }).$client.prepare(
+      `SELECT snippet(files_fts, 1, '<b>', '</b>', '...', 32) AS s FROM files_fts
+       WHERE content MATCH ? AND rowid = (SELECT id FROM files_fts_docs WHERE path = ?)`
+    );
+    for (const pattern of ["alp*", "alpha beta", '"alpha" OR "it\'s"', '"beta gamma-ray"', "alpha NOT beta", "{content}: beta"]) {
+      const rows = ftsQuery(db, { pattern, driveId });
+      expect(rows.length, pattern).toBeGreaterThan(0);
+      for (const row of rows) {
+        const { s } = perRow.get(pattern, row.path) as { s: string };
+        expect(row.snippet, `${pattern} ${row.path}`).toBe(s.replaceAll("'", "&#39;"));
+      }
+    }
+  });
+
+  // In the ranked statement FTS5 fails on the first ("malformed") and leaves out a highlight of the second.
+  const nested: [string, [string, string][], Record<string, string>][] = [
+    ["NEAR(beta beta, 2) OR alpha",
+      [["/beta/1.md", "x"], ["/2.md", "beta x x beta gamma"], ["/beta/3.md", "x alpha"]],
+      { "/2.md": "<b>beta</b> x x <b>beta</b> gamma", "/beta/3.md": "x <b>alpha</b>" }],
+    ["((alpha OR ^beta) AND gamma) OR beta",
+      [["/alpha.md", "gamma alpha"], ["/gamma.md", "beta"], ["/x.md", "alpha beta gamma"]],
+      { "/alpha.md": "<b>gamma</b> <b>alpha</b>", "/gamma.md": "<b>beta</b>", "/x.md": "<b>alpha</b> <b>beta</b> <b>gamma</b>" }],
+  ];
+  test.each(nested)("stay out of it for %s", (pattern, files, snippets) => {
+    const { db, driveId } = createTestContext();
+    for (const [path, content] of files) indexFile(db, { path, driveId, content });
+    expect(Object.fromEntries(ftsQuery(db, { pattern, driveId }).map((r) => [r.path, r.snippet]))).toEqual(snippets);
+  });
+
+  test("stop at the size limit", () => {
+    const { db, driveId } = createTestContext();
+    const at = (bytes: number) => "straw ".repeat(5000).padEnd(bytes - 6, "x") + " delta";
+    indexFile(db, { path: "/limit.md", driveId, content: at(FTS_SNIPPET_MAX_BYTES) });
+    indexFile(db, { path: "/over.md", driveId, content: at(FTS_SNIPPET_MAX_BYTES + 1) });
+
+    const rows = new Map(ftsQuery(db, { pattern: "delta", driveId }).map((r) => [r.path, r.snippet]));
+    expect(rows.get("/over.md")).toBe(plainSnippet(at(FTS_SNIPPET_MAX_BYTES + 1), "delta"));
+    expect(rows.get("/limit.md")).toMatch(/^\.\.\.straw.*<b>delta<\/b>$/);
   });
 });

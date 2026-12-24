@@ -1,5 +1,4 @@
 import { eq, and } from "drizzle-orm";
-import { createHash } from "node:crypto";
 import type { OpContext, MvParams, MvResult } from "./types.js";
 import {
   getS3Key,
@@ -20,6 +19,7 @@ import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.j
 import { canRenderPdfPages } from "../search/pdf.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
+import { copiedContent } from "./copied-content.js";
 
 export async function mv(
   ctx: OpContext,
@@ -68,11 +68,10 @@ export async function mv(
       );
       invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
 
-      // Fetch the moved content once so we can compute its hash and decide whether
-      // existing search metadata should move with it.
-      const obj = await ctx.s3.getObject(toKey);
-      const contentHash = createHash("sha256").update(obj.body).digest("hex");
       const preserveImages = imageEligible(ctx.embeddingProvider, contentType, pdfPageImages, ctx.driveId);
+      const preserveText = contentType === "application/pdf" || preserveImages;
+      // 2. Hash and searchable bytes of the copy
+      const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: !preserveText });
       const pdfText = contentType === "application/pdf"
         ? indexedContent(ctx.db, { path: from, driveId: ctx.driveId })
         : null;
@@ -109,8 +108,9 @@ export async function mv(
       // Without a provider "pending" is the lasting status of a file, not a job to start.
       const textPending = !!ctx.embeddingProvider && sourceFile?.textStatus === "pending";
       removeFromIndex(ctx.db, { path: from, driveId: ctx.driveId });
-      const preserveText = contentType === "application/pdf" || preserveImages;
-      const extracted = preserveText && !textPending ? null : await extractIndexableText(obj.body, contentType);
+      // A PDF moves with its search text, so only one that still waits for its embedding is read.
+      const textBytes = body ?? (preserveText && textPending ? (await ctx.s3.getObject(toKey)).body : null);
+      const extracted = textBytes && (!preserveText || textPending) ? await extractIndexableText(textBytes, contentType) : null;
       // Not dead under the path lock: it still guards a writer in another process (the lock is per-process).
       if (readCurrentVersion(ctx.db, { path: to, driveId: ctx.driveId }) === targetVersion) {
         clearSearchData(ctx, to, "all");
