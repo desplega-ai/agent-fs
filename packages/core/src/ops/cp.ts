@@ -5,7 +5,7 @@ import {
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
-import { copiedMimeType } from "./mime.js";
+import { copiedMimeType, htmlPageText } from "./mime.js";
 import { indexBytesForSearch } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
@@ -59,6 +59,7 @@ export async function cp(
 
       // 2. Hash and searchable bytes of the copy
       const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: true });
+      const page = body ? await htmlPageText(body, contentType) : undefined;
 
       // 3. Create version on new path
       const version = await createVersion(ctx, {
@@ -72,7 +73,7 @@ export async function cp(
         contentHash,
       });
 
-      await indexBytesForSearch(ctx, to, body, contentType);
+      await indexBytesForSearch(ctx, to, body, contentType, page);
 
       return { from, to, version };
     });

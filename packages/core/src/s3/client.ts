@@ -31,6 +31,7 @@ import type {
   ByteRange,
 } from "../storage/adapter.js";
 import { STREAM_ABOVE_BYTES } from "../storage/adapter.js";
+import { startDeadline } from "../storage/deadline.js";
 import { assertKeyInsideDrive } from "../storage/key-guard.js";
 import { sendListPage } from "./list-page.js";
 import { StorageUnavailableError } from "../errors.js";
@@ -51,7 +52,8 @@ const S3_MAX_ATTEMPTS = 3;
 /**
  * Total time one storage call may take, retries included. Without it a
  * partition holds a request for 3 attempts x the 30 s socket timeout, longer
- * than the CLI's 60 s timeout. Bodies get 1 s more per MiB on top.
+ * than the CLI's 60 s timeout. Bodies get 1 s more per MiB on top. Time in
+ * which this server was busy does not count (storage/deadline.ts).
  */
 const S3_DEADLINE_MS = 15_000;
 /**
@@ -242,28 +244,23 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     // An abort that already happened never fires its event, so check it before any work.
     callerSignal?.throwIfAborted();
     const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let expire!: (err: Error) => void;
     // Raced as well as aborted: a body stream the SDK no longer watches still fails on time.
-    const deadline = new Promise<never>((_, reject) => { expire = reject; });
-    const arm = (ms: number) => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        expire(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s`));
-        ac.abort();
-      }, ms);
-    };
+    const expired = new Promise<never>((_, reject) => { expire = reject; });
+    const deadline = deadlineMs === null ? undefined : startDeadline(deadlineMs, (ms) => {
+      expire(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s`));
+      ac.abort();
+    });
     // Writes never pass a caller signal, so a caller abort cannot cancel a PUT.
     const forward = () => {
       expire(callerSignal!.reason);
       ac.abort(callerSignal!.reason);
     };
     callerSignal?.addEventListener("abort", forward, { once: true });
-    if (deadlineMs !== null) arm(deadlineMs);
-    const work = this.loadCredentials().then((credentials) => fn(ac.signal, arm, credentials));
+    const work = this.loadCredentials().then((credentials) => fn(ac.signal, (ms) => deadline?.rearm(ms), credentials));
     work.catch(() => {}); // the loser of the race below must not surface as unhandled
     try {
-      return await Promise.race([work, deadline]);
+      return await Promise.race([work, expired]);
     } catch (err) {
       if (err instanceof StorageUnavailableError || callerSignal?.aborted) throw err;
       if (isStorageUnavailable(err)) {
@@ -271,7 +268,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       }
       throw err;
     } finally {
-      clearTimeout(timer);
+      deadline?.cancel();
       callerSignal?.removeEventListener("abort", forward);
     }
   }

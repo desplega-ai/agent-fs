@@ -410,11 +410,12 @@ function resolveInviteGrants(
       .get();
     return defaultDrive ? [{ driveId: defaultDrive.id, role }] : [];
   }
-  for (const grant of drives) {
+  // Last grant wins when a drive is listed twice.
+  const grants = [...new Map(drives.map((g) => [g.driveId, g] as const)).values()];
+  for (const grant of grants) {
     assertDriveInOrg(db, { driveId: grant.driveId, orgId });
   }
-  // Last grant wins when a drive is listed twice.
-  return [...new Map(drives.map((g) => [g.driveId, g] as const)).values()];
+  return grants;
 }
 
 /**

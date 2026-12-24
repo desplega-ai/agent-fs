@@ -9,6 +9,7 @@ import type { OpContext } from "./types.js";
 import { createVersion, getS3Key } from "./versioning.js";
 import { clearSearchData, indexBytesForSearch } from "./search-index.js";
 import { readForSearch } from "./read-for-search.js";
+import { htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { finishRemove } from "./rm.js";
 import { favoritesAfterRemove } from "./favorite.js";
@@ -153,6 +154,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
     } else {
       const { contentHash, contentType } = obj;
       const matches = live && (await headDescribes(ctx, row, head, obj.size, contentHash));
+      const page = obj.body ? await htmlPageText(obj.body, contentType) : undefined;
       if (!matches) {
         await createVersion(ctx, {
           path,
@@ -167,7 +169,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
         });
         outcome = "recorded write";
       }
-      await indexBytesForSearch(ctx, path, obj.body, contentType);
+      await indexBytesForSearch(ctx, path, obj.body, contentType, page);
     }
     ctx.db.delete(schema.storageIntents).where(eq(schema.storageIntents.id, row.id)).run();
     return outcome;

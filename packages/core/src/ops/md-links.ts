@@ -40,6 +40,10 @@ export function extractMarkdownLinkTargets(markdown: string): string[] {
   return targets;
 }
 
+function isOutsideDrive(target: string): boolean {
+  return target.startsWith("#") || target.startsWith("//") || SCHEME.test(target);
+}
+
 /**
  * The drive path a link target points at, resolved the way the live viewer
  * does: against the markdown file's own folder, with a leading `/` meaning the
@@ -48,9 +52,7 @@ export function extractMarkdownLinkTargets(markdown: string): string[] {
  * `#anchor` links.
  */
 export function resolveLinkTarget(docPath: string, target: string): string | null {
-  if (target.startsWith("#") || target.startsWith("//") || SCHEME.test(target)) {
-    return null;
-  }
+  if (isOutsideDrive(target)) return null;
   const bare = safeDecode(target.split("#")[0].split("?")[0]);
   if (bare === "") return null;
   const base = bare.startsWith("/") ? [] : docPath.split("/").slice(0, -1);
@@ -77,7 +79,14 @@ export function findMissingLinkTargets(
   markdown: string
 ): WriteLinkWarning[] {
   const byPath = new Map<string, string>();
+  const seen = new Set<string>();
   for (const link of extractMarkdownLinkTargets(markdown)) {
+    // The anchor and the query never change the file, so resolve the rest once:
+    // a decode that fails throws, and a document can repeat it 500,000 times.
+    if (isOutsideDrive(link)) continue;
+    const target = link.split("#", 1)[0].split("?", 1)[0];
+    if (seen.has(target)) continue;
+    seen.add(target);
     const resolvedPath = resolveLinkTarget(docPath, link);
     if (resolvedPath === null || resolvedPath === "/" || byPath.has(resolvedPath)) continue;
     if (byPath.size >= MAX_LINK_TARGETS) break;
