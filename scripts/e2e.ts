@@ -750,14 +750,9 @@ async function setup() {
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 }
 
-function cleanup() {
-  // Stop daemon via CLI
-  try {
-    runRaw("daemon stop");
-  } catch {}
-  // step-5: stop every local-FS daemon spun up for the cross-backend matrix and
-  // remove its isolated AGENT_FS_HOME.
-  for (const b of localBackends) {
+/** Stops every local-FS daemon that a suite started and removes its AGENT_FS_HOME. */
+function stopLocalBackends() {
+  for (const b of localBackends.splice(0)) {
     try {
       execSync(`${cmd} daemon stop`, { env: b.env(), stdio: "ignore", timeout: 15_000 });
     } catch {}
@@ -765,6 +760,14 @@ function cleanup() {
       rmSync(b.home, { recursive: true, force: true });
     } catch {}
   }
+}
+
+function cleanup() {
+  // Stop daemon via CLI
+  try {
+    runRaw("daemon stop");
+  } catch {}
+  stopLocalBackends();
   // Remove MinIO container + the per-run docker network we created for it.
   if (!localOnly) {
     try {
@@ -1090,6 +1093,8 @@ async function runTests() {
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
 
+    // On Postgres each daemon holds 21 connections, and a server allows 100 by default.
+    stopLocalBackends();
     await databaseCopySuite();
     // What a Linux mount asks the daemon. No kernel mount: the FUSE cases below need Docker.
     await mountSocketSuite();
