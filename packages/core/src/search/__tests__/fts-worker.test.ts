@@ -301,25 +301,54 @@ describe("fts search worker", () => {
 });
 
 describe("ranking without common terms", () => {
-  const filler = (i: number) => `the ${"straw ".repeat(i % 7)}`;
+  // Every document has another length, so no two ranks are close.
+  const straw = (i: number) => "straw ".repeat(i);
   const pattern = '"the" OR "needle"';
 
-  test("skips a term found in most documents and keeps the order and the highlights", async () => {
+  /** The rows of the full pattern, and those of the worker. */
+  async function both(docs: [path: string, content: string][], patterns: string[]): Promise<[FtsMatch[], FtsMatch[]][]> {
     const { db, path, driveId } = setup();
-    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [
-      `/d${i}.md`, filler(i) + (i % 3 ? "" : "needle ".repeat(1 + (i % 11))),
-    ]));
-    const inline = await runFts(db, { pattern, driveId });
+    indexDocs(db, driveId, docs);
+    const inline: FtsMatch[][] = [];
+    for (const pattern of patterns) inline.push(await runFts(db, { pattern, driveId }));
     startFtsSearchWorker(raw(db), path, { log: () => {} });
-    const viaWorker = await runFts(db, { pattern, driveId });
+    const viaWorker: FtsMatch[][] = [];
+    for (const pattern of patterns) viaWorker.push(await runFts(db, { pattern, driveId }));
     stopFtsSearchWorker(raw(db));
+    return inline.map((rows, i) => [rows, viaWorker[i]]);
+  }
+  const shown = (rows: FtsMatch[]) => rows.map((r) => [r.path, r.snippet]);
 
+  test("skips a term found in most documents and keeps the order and the highlights", async () => {
+    const [[inline, viaWorker]] = await both(
+      Array.from({ length: 200 }, (_, i) => [`/d${i}.md`, `the ${i % 3 ? "" : "needle "}${straw(i)}`]), [pattern]);
     expect(viaWorker).toHaveLength(50);
-    expect(viaWorker.map((r) => [r.path, r.snippet])).toEqual(inline.map((r) => [r.path, r.snippet]));
+    expect(shown(viaWorker)).toEqual(shown(inline));
     expect(viaWorker[0].snippet).toContain("<b>the</b>");
     // The dropped term carried only the bm25 floor, so the rank moves by less than 1e-5 and not by zero.
     expect(viaWorker[0].rank).not.toBe(inline[0].rank);
     expect(Math.abs(viaWorker[0].rank - inline[0].rank)).toBeLessThan(1e-5);
+  });
+
+  test("lets a common term decide between documents that rank the same without it", async () => {
+    // Records with the same fields: "invoice" is in 60% of them, "open" in 30%.
+    const docs = Array.from({ length: 400 }, (_, i): [string, string] => [
+      `/r${i}.md`, `type: ${i % 5 < 3 ? "invoice" : "ticket"}\nstatus: ${i % 10 < 2 || i % 10 === 4 ? "open" : "closed"}\namount: ${1000 + i}\n`,
+    ]);
+    const open = docs.filter(([, text]) => /invoice[^]*open/.test(text)).map(([path]) => path);
+    for (const [inline, viaWorker] of await both(docs, ['"open" OR "invoice"', '"invoice" OR "status" OR "open"'])) {
+      expect(viaWorker).toEqual(inline);
+      expect(open).toContain(viaWorker[9].path);
+    }
+  });
+
+  test("lets a common term decide which of two near ranks is inside the limit", async () => {
+    // 49 clear ranks, then two long documents. One word more ranks /tie2.md 1e-6 lower, and "the" 2e-6 higher.
+    const docs = Array.from({ length: 120 }, (_, i): [string, string] => [`/d${i}.md`, (i < 49 ? "needle " : "the ") + straw(i)]);
+    docs.push(["/tie1.md", `needle ${straw(20000)}`], ["/tie2.md", `needle ${"the ".repeat(1000)}${straw(19001)}`]);
+    const [[inline, viaWorker]] = await both(docs, [pattern]);
+    expect(inline[49].path).toBe("/tie2.md");
+    expect(viaWorker).toEqual(inline);
   });
 
   test("ranks by a term again as soon as an import makes it rare", async () => {
@@ -329,7 +358,7 @@ describe("ranking without common terms", () => {
     const pattern = '"needle" OR "report"';
     await runFts(db, { pattern, driveId });
     // "report" alone fills the 50 results, so a stale count of either kind would lose every "needle".
-    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/new${i}.md`, i < 55 ? "weekly report with more words" : "weekly"]));
+    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/new${i}.md`, i < 55 ? `weekly report with more words ${straw(i)}` : "weekly"]));
     const viaWorker = await runFts(db, { pattern, driveId });
     stopFtsSearchWorker(raw(db));
     expect(viaWorker.filter((r) => r.path.startsWith("/old"))).toHaveLength(50);
@@ -338,28 +367,17 @@ describe("ranking without common terms", () => {
 
   test("drops a term from half of the documents up, where bm25 floors its weight", async () => {
     for (const [holders, dropped] of [[100, true], [99, false]] as const) {
-      const { db, path, driveId } = setup();
-      indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/d${i}.md`, (i < holders ? "the " : "") + (i % 3 ? "straw" : "needle")]));
-      const inline = await runFts(db, { pattern, driveId });
-      startFtsSearchWorker(raw(db), path, { log: () => {} });
-      const viaWorker = await runFts(db, { pattern, driveId });
-      stopFtsSearchWorker(raw(db));
-      expect(Bun.deepEquals(viaWorker, inline)).toBe(!dropped);
+      const [[inline, viaWorker]] = await both(
+        Array.from({ length: 200 }, (_, i) => [`/d${i}.md`, `${i < holders ? "the " : ""}${i % 3 ? "" : "needle "}${straw(i)}`]), [pattern]);
+      expect(shown(viaWorker)).toEqual(shown(inline));
+      expect(viaWorker[0].rank === inline[0].rank).toBe(!dropped);
     }
   });
 
   test("answers like inline when it cannot rank without them", async () => {
-    const { db, path, driveId } = setup();
     // Only 2 documents hold "needle": the other 48 rows hold "the" alone.
-    indexDocs(db, driveId, Array.from({ length: 80 }, (_, i) => [`/d${i}.md`, filler(i) + (i < 2 ? "needle" : "")]));
+    const docs = Array.from({ length: 80 }, (_, i): [string, string] => [`/d${i}.md`, `the ${straw(i % 7)}${i < 2 ? "needle" : ""}`]);
     const patterns = [pattern, '"the" OR "the"', '"the straw" OR "nothing"', '"the" AND "needle"', '"the OR needle" OR "the"', '"?" OR "the"'];
-    const inline: unknown[] = [];
-    for (const pattern of patterns) inline.push(await runFts(db, { pattern, driveId }));
-    expect(inline[0]).toHaveLength(50);
-    startFtsSearchWorker(raw(db), path, { log: () => {} });
-    for (const [i, pattern] of patterns.entries()) {
-      expect(await runFts(db, { pattern, driveId }), pattern).toEqual(inline[i] as FtsMatch[]);
-    }
-    stopFtsSearchWorker(raw(db));
+    for (const [i, [inline, viaWorker]] of (await both(docs, patterns)).entries()) expect(viaWorker, patterns[i]).toEqual(inline);
   });
 });

@@ -9,6 +9,7 @@ import {
   FTS_SNIPPET_MAX_BYTES,
   ftsCandidateQuery,
   ftsQuery,
+  ftsRankSql,
   HTML_ESCAPES,
   MARK_CLOSE,
   MARK_OPEN,
@@ -141,8 +142,8 @@ function prepare(sql) {
 // Hybrid search and the web preview send quoted terms joined with OR. bm25
 // floors the weight of a term found in half of all documents or more at 1e-6,
 // so such a term decides only near ties, but it makes MATCH rank most of the
-// index. Rank without it. The lookup stops at half of the index entry and reads
-// the same snapshot as the ranking, so it sees the same counts as bm25.
+// index. Rank without it first. The lookup stops at half of the index entry and
+// reads the same snapshot as the ranking, so it sees the same counts as bm25.
 const TERM = '"(?:[^"]|"")*"';
 const ANY_TERM = new RegExp("^" + TERM + "(?: OR " + TERM + ")+$");
 
@@ -154,17 +155,18 @@ function withoutCommonTerms(pattern) {
   return rare.join(" OR ") || pattern;
 }
 
-function rankCandidates(msg) {
-  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
-  // statement is cached per SQL string rather than prepared once at open.
-  const rank = prepare(msg.sql);
+// The same rows in the same order as the full pattern, or null when the dropped
+// terms decide: ranks too close to each other, or too few documents without them.
+function rankWithoutCommonTerms(msg) {
   const rare = withoutCommonTerms(msg.pattern);
-  if (rare !== msg.pattern) {
-    const top = rank.all(rare, ...msg.binds.slice(1)).map((row) => ({ ...row, snippet: null }));
-    // A shorter list would lose the documents that hold only common terms.
-    if (top.length === maxResults || (msg.cancelled && Atomics.load(msg.cancelled, 0))) return top;
-  }
-  return rank.iterate(...msg.binds);
+  if (rare === msg.pattern) return null;
+  if (!prepare("SELECT 1 FROM files_fts_docs WHERE drive_id = ? LIMIT 1 OFFSET ?").get(msg.driveId, maxResults)) return null;
+  // One row more than the limit, to see a tie across it.
+  const top = prepare(msg.rankSql).all(rare, ...msg.binds.slice(1));
+  // bm25 gives a term at most 2.2 (k1 + 1) times its weight.
+  const near = 2.2e-6 * msg.pattern.match(new RegExp(TERM, "g")).length;
+  if (top.length <= maxResults || top.some((row, i) => i > 0 && row.rank - top[i - 1].rank <= near)) return null;
+  return top.slice(0, maxResults);
 }
 
 // Ranking and snippets read one snapshot. Outside a transaction each statement
@@ -178,9 +180,13 @@ function runQuery(msg) {
 }
 
 function rankAndSnippet(msg) {
+  const rows = rankWithoutCommonTerms(msg);
+  if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return [];
+  // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
+  // statement is cached per SQL string rather than prepared once at open.
   // Each step builds one snippet, so a cancelled search stops between rows.
   const out = [];
-  for (const row of rankCandidates(msg)) {
+  for (const row of rows ?? prepare(msg.sql).iterate(...msg.binds)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
     if (row.snippet !== null) {
@@ -333,8 +339,8 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
 
 /**
  * The keyword half of search: on the worker when one runs for `sqlite`, else
- * inline on the caller's connection. Resolves to the same rows either way,
- * except that near ties can swap (see `withoutCommonTerms`).
+ * inline on the caller's connection. Resolves to the same rows either way; only
+ * `rank` can differ, by up to 2.2e-6 per dropped term (see `rankWithoutCommonTerms`).
  */
 export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
   signal?.throwIfAborted();
@@ -347,6 +353,6 @@ export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSign
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
     state.pending.set(id, { resolve, reject, db, params, signal });
-    state.worker.postMessage({ id, sql, binds, cancelled, ...params });
+    state.worker.postMessage({ id, sql, rankSql: ftsRankSql(params.pathPrefix), binds, cancelled, ...params });
   }), () => state.pending.delete(id));
 }

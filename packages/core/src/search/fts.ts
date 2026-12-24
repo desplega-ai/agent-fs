@@ -92,16 +92,25 @@ const NESTED_PATTERN = /[(^]/;
  * `snippet` is NULL when step 2 must build it.
  */
 function ftsTopRowsSql(pattern: string, pathPrefix?: string): string {
-  const pathFilter = pathPrefix ? " AND instr(d.path, ?) = 1" : "";
   const snippet = NESTED_PATTERN.test(pattern)
     ? "NULL"
     : `CASE WHEN octet_length(d.content) <= ${FTS_SNIPPET_MAX_BYTES} THEN ${FTS5_SNIPPET_SQL("files_fts")} END`;
+  return rankedRowsSql(snippet, FTS_MAX_RESULTS, pathPrefix);
+}
+
+/** Step 1 without snippets, and with the first row after the limit. */
+export function ftsRankSql(pathPrefix?: string): string {
+  return rankedRowsSql("NULL", FTS_MAX_RESULTS + 1, pathPrefix);
+}
+
+function rankedRowsSql(snippet: string, limit: number, pathPrefix?: string): string {
+  const pathFilter = pathPrefix ? " AND instr(d.path, ?) = 1" : "";
   return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes, ${snippet} AS snippet
        FROM files_fts AS f
        JOIN files_fts_docs AS d ON d.id = f.rowid
        WHERE f.content MATCH ? AND d.drive_id = ?${pathFilter}
        ORDER BY f.rank
-       LIMIT ${FTS_MAX_RESULTS}`;
+       LIMIT ${limit}`;
 }
 
 export const FTS_SNIPPET_FOR_ROW_SQL =
