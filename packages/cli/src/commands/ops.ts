@@ -1,3 +1,4 @@
+import { isatty } from "node:tty";
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
 import { getConfig } from "@/core/config.js";
@@ -206,9 +207,11 @@ export function registerOpCommands(
   program: Command,
   client: ApiClient,
   getOrgId: () => string | Promise<string>,
-  getDriveId?: (orgId?: string) => string | Promise<string>
+  getDriveId?: (orgId?: string) => string | Promise<string>,
+  only?: string
 ) {
   for (const def of OP_COMMANDS) {
+    if (only && only !== def.name) continue;
     const cmd = new Command(def.name).description(OP_DESCRIPTIONS[def.name] ?? def.name);
 
     for (const arg of def.args) {
@@ -376,7 +379,9 @@ export function registerOpCommands(
       // redirect is almost always "give me the whole file" — piping or
       // redirecting truncated content is what caused real data loss (issue
       // #25), so only apply the silent default when stdout is a TTY.
-      const catStdoutIsTty = process.stdout.isTTY === true;
+      // isatty, not process.stdout.isTTY: that loads the stream code, about 9 ms
+      // of CPU for every op.
+      const catStdoutIsTty = isatty(1);
       if (def.name === "cat" && params.limit === undefined && !catStdoutIsTty) {
         params.limit = Number.MAX_SAFE_INTEGER;
       }

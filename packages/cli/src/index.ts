@@ -11,15 +11,11 @@ import { daemonCommands } from "./commands/daemon.js";
 import { configCommands } from "./commands/config-cmd.js";
 import { driveCommands } from "./commands/drive.js";
 import { orgCommands } from "./commands/org.js";
-import { initCommand } from "./commands/init.js";
-import { onboardCommand } from "./commands/onboard.js";
 import { commentCommands } from "./commands/comment.js";
 import { webhookCommands } from "./commands/webhook.js";
 import { memberCommands } from "./commands/member.js";
 import { inviteCommands } from "./commands/invite.js";
 import { membersCommand } from "./commands/members.js";
-import { docsCommand } from "./commands/docs.js";
-import { mountCommand, openCommand, umountCommand } from "./commands/mount.js";
 import { downloadCommand } from "./commands/download.js";
 import { sqlCommand } from "./commands/sql.js";
 import { watchCommand } from "./commands/watch.js";
@@ -166,45 +162,59 @@ program.hook("preAction", async (_program, actionCommand) => {
   }
 });
 
-// Register commands — docs first so it appears at top of --help
-program.addCommand(docsCommand());
-registerOpCommands(program, client, getOrgId, getDriveId);
-program.addCommand(downloadCommand(client, getOrgId, getDriveId));
-program.addCommand(sqlCommand(program, client, getOrgId));
-program.addCommand(authCommands(client));
-program.addCommand(profileCommands(client));
-program.addCommand(daemonCommands());
-program.addCommand(configCommands());
-program.addCommand(driveCommands(client, getOrgId, getDriveId));
-program.addCommand(orgCommands(client));
-program.addCommand(initCommand());
-program.addCommand(onboardCommand());
-program.addCommand(commentCommands(client, getOrgId, getDriveId));
-program.addCommand(webhookCommands(program, client, getOrgId, getDriveId));
-program.addCommand(membersCommand(program, client, getOrgId, getDriveId));
-program.addCommand(watchCommand(program, client, getOrgId, getDriveId));
-program.addCommand(memberCommands(client, getOrgId));
-program.addCommand(inviteCommands(client));
-program.addCommand(mountCommand(client, getOrgId, getDriveId));
-program.addCommand(umountCommand());
-program.addCommand(openCommand());
-program.addCommand(updateCommand());
+const args = process.argv.slice(2);
 
-// MCP command
-program
-  .command("mcp")
-  .description("Start MCP server (stdio)")
-  .action(async () => {
-    await import("@/mcp/index.js");
-  });
+/** The command argv names: its first word that is not a global option or its value. */
+function requestedCommand(): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--org" || args[i] === "--drive") i++;
+    else if (args[i] !== "--json" && !/^--(org|drive)=/.test(args[i])) return args[i];
+  }
+}
 
-// Server command (foreground dev mode)
-program
-  .command("server")
-  .description("Run server in foreground (dev mode)")
-  .action(async () => {
-    await import("@/server/index.js");
-  });
+// Building every command costs more than running one, so only the named one
+// is built. Registration order is the order in --help: docs first.
+async function registerCommands(only?: string): Promise<void> {
+  const add = async (name: string, create: () => Command | Promise<Command>) => {
+    if (!only || only === name) program.addCommand(await create());
+  };
+  await add("docs", async () => (await import("./commands/docs.js")).docsCommand());
+  registerOpCommands(program, client, getOrgId, getDriveId, only);
+  await add("download", () => downloadCommand(client, getOrgId, getDriveId));
+  await add("sql", () => sqlCommand(program, client, getOrgId));
+  await add("auth", () => authCommands(client));
+  await add("profile", () => profileCommands(client));
+  await add("daemon", daemonCommands);
+  await add("config", configCommands);
+  await add("drive", () => driveCommands(client, getOrgId, getDriveId));
+  await add("org", () => orgCommands(client));
+  await add("init", async () => (await import("./commands/init.js")).initCommand());
+  await add("onboard", async () => (await import("./commands/onboard.js")).onboardCommand());
+  await add("comment", () => commentCommands(client, getOrgId, getDriveId));
+  await add("webhook", () => webhookCommands(program, client, getOrgId, getDriveId));
+  await add("members", () => membersCommand(program, client, getOrgId, getDriveId));
+  await add("watch", () => watchCommand(program, client, getOrgId, getDriveId));
+  await add("member", () => memberCommands(client, getOrgId));
+  await add("invite", () => inviteCommands(client));
+  await add("mount", async () => (await import("./commands/mount.js")).mountCommand(client, getOrgId, getDriveId));
+  await add("umount", async () => (await import("./commands/mount.js")).umountCommand());
+  await add("open", async () => (await import("./commands/mount.js")).openCommand());
+  await add("update", updateCommand);
+  await add("mcp", () =>
+    new Command("mcp").description("Start MCP server (stdio)").action(async () => {
+      await import("@/mcp/index.js");
+    })
+  );
+  await add("server", () =>
+    new Command("server").description("Run server in foreground (dev mode)").action(async () => {
+      await import("@/server/index.js");
+    })
+  );
+}
+
+await registerCommands(requestedCommand());
+// Help, a flag, an unknown name or no name: every command.
+if (program.commands.length === 0) await registerCommands();
 
 // Show global options in subcommand help
 const globalHelp = `
@@ -219,4 +229,4 @@ for (const cmd of program.commands) {
 
 // A token starting with "-" (invite accept, share-revoke --token) must reach
 // its command as a value, not be parsed as an option.
-program.parse([...process.argv.slice(0, 2), ...shieldDashTokens(program, process.argv.slice(2))]);
+program.parse([...process.argv.slice(0, 2), ...shieldDashTokens(program, args)]);
