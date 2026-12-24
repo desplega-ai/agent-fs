@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { EmbeddingGemmaRuntime, int8Graph, int8ModelName } from "../embeddings/embeddinggemma-runtime.mjs";
+import { EmbeddingGemmaRuntime, hasVnni, int8Graph, int8ModelName } from "../embeddings/embeddinggemma-runtime.mjs";
 import { TRANSFORMERS_VERSION, INSTALL_HINT } from "../embeddings/embeddinggemma.js";
 
 // A small ONNX model: MatMul_q8(A, B, scales) then Relu, built as protobuf by hand.
@@ -106,6 +106,26 @@ describe("int8 model graph", () => {
     expect(int8ModelName(modelDir(model.subarray(0, 40)))).toBe("model");
   });
 
+  test("only a CPU with AVX-512 VNNI uses the copy", async () => {
+    const dir = modelDir(null);
+    writeFileSync(join(dir, "with"), "flags : fpu avx2 avx512f avx512_vnni\n");
+    writeFileSync(join(dir, "without"), "flags : fpu avx2 avx512f avx_vnni\n");
+    expect(["with", "without", "absent"].map((file) => hasVnni(join(dir, file)))).toEqual([true, false, false]);
+
+    const loads: [string, string | undefined][] = [];
+    const AutoModel = {
+      async from_pretrained(source: string, options: { model_file_name?: string }) {
+        loads.push([source, options.model_file_name]);
+        return {};
+      },
+    };
+    const runtime = new EmbeddingGemmaRuntime({ paths: {}, cacheDir: dir, version: TRANSFORMERS_VERSION, hint: INSTALL_HINT });
+    runtime.int8 = false;
+    await runtime.loadModel(AutoModel, "model-id", {});
+    expect(loads).toEqual([["model-id", undefined]]);
+    expect(readdirSync(dir).sort()).toEqual(["onnx", "with", "without"]);
+  });
+
   test("a first run downloads with the published graph, then loads the copy", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "agent-fs-int8-"));
     dirs.push(cacheDir);
@@ -121,6 +141,7 @@ describe("int8 model graph", () => {
       },
     };
     const runtime = new EmbeddingGemmaRuntime({ paths: {}, cacheDir, version: TRANSFORMERS_VERSION, hint: INSTALL_HINT });
+    runtime.int8 = true;
     await runtime.loadModel(AutoModel, "onnx-community/embeddinggemma-2-ONNX", {});
     expect(loads).toEqual([["onnx-community/embeddinggemma-2-ONNX", undefined], [cached, "model_int8"]]);
     expect(dispose).toHaveBeenCalledTimes(1);

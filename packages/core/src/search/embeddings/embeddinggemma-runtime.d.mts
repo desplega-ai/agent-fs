@@ -15,12 +15,15 @@ export interface WorkerScope {
 }
 
 export function imageSize(data: Uint8Array): { width: number; height: number } | null;
+export function hasVnni(cpuinfo?: string): boolean;
 export function int8Graph(model: Buffer): Buffer<ArrayBuffer>;
 export function int8ModelName(modelDir: string): "model_int8" | "model";
 export function embeddingGemmaSource(cacheDir: string, vision: boolean): string;
 export class EmbeddingGemmaRuntime {
   readonly name: string;
   readonly dimensions: number;
+  /** Load the int8 copy of the text graph. */
+  int8: boolean;
   constructor(options: RuntimeOptions, loadModule?: (path: string) => Promise<unknown>);
   scheduleIdle(run: () => Promise<void>): Promise<void>;
   probe(): Promise<TransformersResult>;

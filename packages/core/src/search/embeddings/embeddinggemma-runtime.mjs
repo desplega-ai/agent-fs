@@ -95,9 +95,22 @@ const ACCURACY_LEVEL = Buffer.from("accuracy_level");
 const INT8_ATTRIBUTE = message(5, Buffer.concat([message(1, ACCURACY_LEVEL), Buffer.from([0x18, 4, 0xa0, 0x01, 2])]));
 
 /**
+ * Whether `/proc/cpuinfo` lists AVX-512 VNNI. Without it the int8 kernel makes a 2,000-character
+ * chunk about 40% slower (AVX2), so those CPUs keep the published graph.
+ * shortcut: x86-64 Linux only, add ARM64 and AVX-VNNI after measuring them.
+ */
+export function hasVnni(cpuinfo = "/proc/cpuinfo") {
+  try {
+    return /\bavx512_vnni\b/.test(readFileSync(cpuinfo, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Sets `accuracy_level=4` on every MatMulNBits node of an ONNX model. ONNX Runtime has no CPU
  * kernel for 8-bit weights with float32 inputs, so without it each call unpacks all the weights.
- * With it the inputs are quantized to int8, and vectors differ by less than 0.0005 in cosine.
+ * With it the inputs are quantized to int8, and vectors differ by less than 0.001 in cosine.
  */
 export function int8Graph(model) {
   const node = (bytes) => {
@@ -175,6 +188,7 @@ export class EmbeddingGemmaRuntime {
   visionModel = null;
   visionProcessor = null;
   rawImage = null;
+  int8 = hasVnni();
   visionImages = 0;
   visionIdleTimer = null;
   transformers;
@@ -232,6 +246,7 @@ export class EmbeddingGemmaRuntime {
   }
 
   async loadModel(AutoModel, source, options) {
+    if (!this.int8) return AutoModel.from_pretrained(source, options);
     const cached = join(this.options.cacheDir, MODEL);
     // The first run has nothing to copy from: load the published graph once to download it.
     if (source === MODEL) await (await AutoModel.from_pretrained(source, options)).dispose();
