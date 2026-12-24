@@ -54,13 +54,18 @@ describe("share markdown: structure", () => {
     expect(doc.frontmatter).toContain("&lt;b&gt;x&lt;/b&gt;");
   });
 
-  test("a YAML alias bomb is cut off by the node budget", () => {
-    const lines = ["a: &a [x, x, x, x, x, x, x, x, x, x]"];
-    for (let i = 0; i < 8; i++) lines.push(`${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [*${String.fromCharCode(97 + i)}, *${String.fromCharCode(97 + i)}, *${String.fromCharCode(97 + i)}, *${String.fromCharCode(97 + i)}]`);
-    const started = performance.now();
-    const doc = render(`---\n${lines.join("\n")}\n---\nok\n`);
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(doc.frontmatter!.length).toBeLessThan(50_000);
+  test("a long YAML list behind aliases is cut off by the node budget", () => {
+    const doc = render(`---\na: &a [${"x, ".repeat(300)}x]\nb: *a\nc: *a\nd: *a\n---\nok\n`);
+    expect(doc.frontmatter).toContain('<span class="chip">…</span>');
+    expect(doc.frontmatter!.match(/class="chip"/g)!.length).toBeLessThan(410);
+  });
+
+  test("frontmatter with more than 10 YAML aliases is shown as source", () => {
+    const aliases = (n: number) => `---\na: &a [x]\nb: [${Array(n).fill("*a").join(", ")}]\n---\nok\n`;
+    expect(render(aliases(10)).frontmatter).toContain('<dl class="fm">');
+    expect(render(aliases(11)).frontmatter).toContain('<pre class="fm-raw">a: &amp;a [x]');
+    // Asterisks in text are not aliases.
+    expect(render(`---\nabout: Q&A ${"**bold** 2*3 ".repeat(9)}\n---\nok\n`).frontmatter).toContain('<dl class="fm">');
   });
 
   test("GitHub callouts, task lists and footnotes", () => {
@@ -168,11 +173,52 @@ describe("share markdown: nothing from the file becomes markup", () => {
   });
 });
 
+describe("share markdown: long nested blocks", () => {
+  const LONG = "x".repeat(3_000);
+
+  test("render like short ones", () => {
+    const doc = (t: string) =>
+      `*${t} **${t} ~~${t}~~ $a<b$** [^n]* ![*${t}*](u) [**${t}**](https://a.example/)\n\n` +
+      `- ${t}\n  - [ ] ${t}\n    1. *${t}*\n\n       > [!NOTE]\n       > **${t}**[^m]\n  - ${t}\n\n` +
+      `|a|\n|-|\n|**${t}**|\n\n[^m]: M *${t}*\n[^n]: N\n`;
+    const long = render(doc(LONG));
+    const short = render(doc("x"));
+    expect(long.html.replaceAll(LONG, "x")).toBe(short.html);
+    expect(long.words).toBe(short.words);
+    expect(short.html).toContain('<div class="callout callout-note">');
+  });
+
+  test("a heading keeps its text in the table of contents", () => {
+    const doc = render(`# *${LONG} **b***\n\n## c\n\n# d`);
+    expect(doc.toc[0]).toEqual({ level: 1, id: LONG.slice(0, 80), text: `${LONG} b` });
+  });
+
+  test("placeholder characters in the source stay text", () => {
+    expect(render(`\uE000h0\uE001 *${LONG}*`).html).toBe(`<p>\uFFFDh0\uFFFD <em>${LONG}</em></p>\n`);
+  });
+});
+
 describe("share markdown: bounded work on hostile input", () => {
+  test("a table whose missing cells outnumber the limit is shown as source", () => {
+    const table = (rows: number) => `${"|a".repeat(128)}|\n${"|-".repeat(128)}|\n${"|b\n".repeat(rows)}`;
+    expect(render(table(1_900)).html).toStartWith('<div class="table-wrap">');
+    const doc = render(`---\nt: 1\n---\n<b>\n\n$x$\n\n${table(2_000)}`);
+    expect(doc.html).toStartWith("<pre>---\nt: 1\n---\n&lt;b&gt;");
+    expect(doc).toMatchObject({ frontmatter: null, toc: [], features: { math: false } });
+  });
+
+  test("math in a reference link is written out at most 1 MB", () => {
+    const uses = (n: number) => render(`[a]: https://a.example/$$${"b".repeat(8_000)}$$\n\n${"[a] ".repeat(n)}`).html;
+    expect(uses(100).match(/<a /g)!.length).toBe(100);
+    expect(uses(4_000).length).toBeLessThan(1_200_000);
+  });
+
+
   for (const [name, input] of [
     ["lone dollars", "$a ".repeat(80_000)],
     ["unmatched backtick runs", Array.from({ length: 600 }, (_, i) => "`".repeat(i + 1)).join(" x ")],
     ["one long backtick run", "`".repeat(200_000)],
+    ["nested emphasis", "*a ".repeat(40_000) + "b* ".repeat(40_000)],
     ["unclosed frontmatter", "---\n" + "k: v\n".repeat(50_000)],
     ["heading with display math full of '<'", "# $$" + "<".repeat(120_000) + "$$\n"],
     ["many footnotes", Array.from({ length: 5_000 }, (_, i) => `r[^f${i}]`).join(" ") + "\n\n" + Array.from({ length: 5_000 }, (_, i) => `[^f${i}]: d`).join("\n")],

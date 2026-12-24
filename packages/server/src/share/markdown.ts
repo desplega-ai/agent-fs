@@ -39,6 +39,9 @@ export interface MarkdownDocument {
 const PH_OPEN = "\uE000";
 const PH_CLOSE = "\uE001";
 const PLACEHOLDER = /\uE000(\d+)\uE001/g;
+/** Finished HTML that was held back, see `hold`. */
+const HELD = /\uE000h(\d+)\uE001/;
+const HOLD_CHARS = 1024;
 
 type Slot =
   | { kind: "math"; display: boolean; tex: string; raw: string }
@@ -51,6 +54,12 @@ const MAX_FRONTMATTER_CHARS = 32 * 1024;
 /** Values rendered from the frontmatter at most. YAML aliases can make a tiny file a huge tree. */
 const FRONTMATTER_NODE_BUDGET = 400;
 const FRONTMATTER_MAX_DEPTH = 3;
+/**
+ * Many aliases can make the parse itself slow, and the budget above counts only
+ * after it. A block with more aliases than this is shown as source.
+ */
+const FRONTMATTER_MAX_ALIASES = 10;
+const YAML_ALIAS = /(?<![^\s,[\]{}:])\*[^\s,[\]{}]/g;
 
 function splitFrontmatter(source: string): { yaml: string | null; body: string } {
   // Only the head of the file can be frontmatter: never scan a whole large file for it.
@@ -62,7 +71,8 @@ function splitFrontmatter(source: string): { yaml: string | null; body: string }
 function renderFrontmatter(yaml: string): string {
   let data: unknown;
   try {
-    data = (Bun as any).YAML?.parse(yaml);
+    const aliases = yaml.includes("&") ? (yaml.match(YAML_ALIAS)?.length ?? 0) : 0;
+    data = aliases > FRONTMATTER_MAX_ALIASES ? undefined : (Bun as any).YAML?.parse(yaml);
   } catch {
     data = undefined;
   }
@@ -241,6 +251,10 @@ const CALLOUT_HEAD = /^<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|(
 const ALIGN_CLASS: Record<string, string> = { left: "al-l", right: "al-r", center: "al-c" };
 /** Bare URLs and emails become links; the link callback still vets every href. */
 const RENDER_OPTIONS = { autolinks: true };
+/** A row may name fewer cells than the header, and the parser adds the rest: a small file can ask for millions. */
+const MAX_TABLE_CELLS = 250_000;
+/** Math that may be put back into link targets. The parser has the same limit for reference links, but it sees placeholders. */
+const MAX_RESTORED_HREF_CHARS = 1024 * 1024;
 const FRAGMENT_HREF = /^#[^\s"'<>`]{0,200}$/;
 
 function stripTags(html: string): string {
@@ -276,7 +290,29 @@ function stripPlaceholders(text: string): string {
   return text.replace(/[\uE000\uE001]/g, "\uFFFD");
 }
 
+class TooManyCells extends Error {}
+
 export function renderMarkdownDocument(source: string): MarkdownDocument {
+  try {
+    return renderDocument(source);
+  } catch (err) {
+    if (err instanceof TooManyCells) return sourceDocument(source);
+    throw err;
+  }
+}
+
+/** The source, escaped. */
+function sourceDocument(source: string): MarkdownDocument {
+  return {
+    html: `<pre>${escapeHtml(source)}</pre>`,
+    frontmatter: null,
+    toc: [],
+    words: countWords(source),
+    features: { mermaid: false, math: false, highlight: false },
+  };
+}
+
+function renderDocument(source: string): MarkdownDocument {
   const { yaml, body: rawBody } = splitFrontmatter(stripPlaceholders(source));
   const features = { mermaid: false, math: false, highlight: false };
 
@@ -306,16 +342,28 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
   const md = (Bun as any).markdown as
     | { render?: (input: string, callbacks: Record<string, (...args: any[]) => string>, options?: object) => string }
     | undefined;
-  if (typeof md?.render !== "function") {
-    // Runtime without the markdown renderer: show the source, escaped.
-    return {
-      html: `<pre>${escapeHtml(source)}</pre>`,
-      frontmatter: null,
-      toc: [],
-      words: countWords(source),
-      features,
-    };
-  }
+  // Runtime without the markdown renderer.
+  if (typeof md?.render !== "function") return sourceDocument(source);
+
+  /**
+   * Every level of nesting copies the HTML of its children, so a deep document
+   * costs quadratic time. Long HTML waits here instead, and the parent gets a
+   * placeholder that `expand` replaces once.
+   */
+  const held: string[] = [];
+  const hold = (html: string) => (html.length > HOLD_CHARS ? `${PH_OPEN}h${held.push(html) - 1}${PH_CLOSE}` : html);
+  const expand = (html: string): string => {
+    const out: string[] = [];
+    const todo = [html];
+    for (let part = todo.pop(); part !== undefined; part = todo.pop()) {
+      const pieces = part.split(HELD); // text, index, text, index, …, text
+      out.push(pieces[0]);
+      for (let i = pieces.length - 1; i > 0; i -= 2) todo.push(pieces[i], held[Number(pieces[i - 1])]);
+    }
+    return out.join("");
+  };
+  let cells = 0;
+  let restoredHrefChars = 0;
 
   const level = (meta: any): number => Math.min(6, Math.max(1, Number(meta?.level) || 1));
 
@@ -324,7 +372,7 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
     html: (children: string) => children, // already-escaped text: raw HTML is displayed, not interpreted
     heading: (children: string, meta: any) => {
       const n = level(meta);
-      const text = stripTags(restore(children)).trim();
+      const text = stripTags(restore(expand(children))).trim();
       const base = slugify(text);
       let id = base;
       // Resume at the last suffix: from 1 each time, equal headings cost quadratic time and block the server.
@@ -387,11 +435,15 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
       return `<th${cls ? ` class="${cls}"` : ""}>${children}</th>`;
     },
     td: (children: string, meta: any) => {
+      if (++cells > MAX_TABLE_CELLS) throw new TooManyCells();
       const cls = ALIGN_CLASS[meta?.align as string];
       return `<td${cls ? ` class="${cls}"` : ""}>${children}</td>`;
     },
     link: (children: string, meta: any) => {
-      const raw = typeof meta?.href === "string" ? restore(meta.href) : "";
+      const target = typeof meta?.href === "string" ? meta.href : "";
+      if (restoredHrefChars > MAX_RESTORED_HREF_CHARS && target.includes(PH_OPEN)) return children;
+      const raw = restore(target);
+      restoredHrefChars += raw.length - target.length;
       if (FRAGMENT_HREF.test(raw)) return `<a href="${escapeHtml(raw)}">${children}</a>`;
       const href = raw ? safeHref(raw) : null;
       if (!href) return children;
@@ -399,6 +451,12 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
     },
     image: (children: string) => `<span class="img-alt">[image${children ? `: ${children}` : ""}]</span>`,
   };
+
+  // Not blockquote: `isMarkdownSafeToRender` limits its depth.
+  for (const kind of ["strong", "emphasis", "strikethrough", "list", "listItem", "image"]) {
+    const render = callbacks[kind];
+    callbacks[kind] = (children: string, meta: any) => hold(render(children, meta));
+  }
 
   // Footnotes are numbered in the order they are first referenced.
   const fnOrder: string[] = [];
@@ -423,14 +481,15 @@ export function renderMarkdownDocument(source: string): MarkdownDocument {
       return `<sup class="fnref"><a href="#fn:${s.id}" id="${refId}">${n}</a></sup>`;
     });
 
-  let html = fill(md.render(body, callbacks, RENDER_OPTIONS));
+  const toHtml = (text: string) => fill(expand(md.render!(text, callbacks, RENDER_OPTIONS)));
+  let html = toHtml(body);
 
   if (fnOrder.length) {
     const items: string[] = [];
     // A footnote may reference another one: the list grows while it is built.
     for (let i = 0; i < fnOrder.length; i++) {
       const id = fnOrder[i];
-      const inner = fill(md.render(defBodies.get(id) ?? "", callbacks, RENDER_OPTIONS)).trim();
+      const inner = toHtml(defBodies.get(id) ?? "").trim();
       const back = `<a class="fn-back" href="#fnref:${id}" aria-label="Back to reference">↩</a>`;
       const withBack = inner.endsWith("</p>") ? `${inner.slice(0, -4)} ${back}</p>` : `${inner}${back}`;
       items.push(`<li id="fn:${id}">${withBack}</li>`);
