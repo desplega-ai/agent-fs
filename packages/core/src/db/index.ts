@@ -14,8 +14,30 @@ import { isLegacyFtsTable } from "./fts-migration.js";
 
 export type DB = ReturnType<typeof createDatabase>;
 
+// Compiled statements kept per connection, least recently used out first. Bun's
+// default of 20 is below the ~100 SQL texts the ops use.
+Database.MAX_QUERY_CACHE_SIZE = 200;
+
 function loadSqliteVec(sqlite: Database): void {
   sqliteVec.load(sqlite);
+}
+
+/**
+ * drizzle compiles its SQL again on every call through `client.prepare()`.
+ * `query()` returns the statement compiled the last time instead. Safe to
+ * share: drizzle runs a statement to the end before it returns.
+ */
+export function openDrizzle(sqlite: Database): ReturnType<typeof drizzle> {
+  const db = drizzle(
+    {
+      prepare: (sql: string) => sqlite.query(sql),
+      transaction: sqlite.transaction.bind(sqlite),
+      exec: sqlite.exec.bind(sqlite),
+    } as unknown as Database,
+    { schema }
+  );
+  db.$client = sqlite;
+  return db;
 }
 
 export function createDatabase(dbPath?: string): ReturnType<typeof drizzle> {
@@ -61,8 +83,7 @@ export function createDatabase(dbPath?: string): ReturnType<typeof drizzle> {
   // Run additive migrations for older DBs (idempotent)
   runMigrations(sqlite);
 
-  const db = drizzle(sqlite, { schema });
-  return db;
+  return openDrizzle(sqlite);
 }
 
 export { schema };
