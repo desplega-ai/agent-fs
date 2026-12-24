@@ -232,7 +232,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   tree: {
-    description: "Recursively list all files and directories. Use depth to limit recursion. Returns a nested tree structure with name, type, size, and children.",
+    description: "Recursively list all files and directories. Use depth to limit recursion: folders at the limit are returned with empty children. Returns a nested tree structure with name, type, size, and children.",
     handler: tree,
     schema: z.object({
       path: z.string().optional(),

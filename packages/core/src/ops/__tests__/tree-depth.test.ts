@@ -23,16 +23,18 @@ function setup() {
 }
 
 describe("tree depth and metadata", () => {
-  test("filters adapters that ignore depth hints and preserves explicit boundary markers", async () => {
+  test("shows files, folders and explicit markers at the depth limit", async () => {
     const { ctx, requests } = setup();
     expect((await tree(ctx, { depth: 1 })).tree).toEqual([
       { name: "a", type: "file", size: 7, modifiedAt: new Date(0) },
       { name: "a", type: "directory", children: [] },
+      { name: "b", type: "directory", children: [] },
       { name: "deleted.txt", type: "file", size: 7, modifiedAt: new Date(0) },
       { name: "untracked.txt", type: "file", size: 7, modifiedAt: new Date(0) },
       { name: "z", type: "directory", children: [] },
     ]);
-    expect(requests).toEqual([{ maxDepth: 1 }]);
+    // A small path costs one request: its flat listing.
+    expect(requests).toEqual([undefined]);
   });
 
   test("reads only returned file metadata and keeps deleted or untracked storage objects", async () => {
@@ -47,12 +49,15 @@ describe("tree depth and metadata", () => {
     })();
     const result = await tree(ctx, { depth: 2 });
     expect(result.tree.find(({ name, type }) => name === "a" && type === "directory")?.children).toEqual([
+      { name: "deep", type: "directory", children: [] },
       { name: "direct.txt", type: "file", size: 42, author: "metadata-author", modifiedAt: new Date(1000) },
     ]);
-    expect(result.tree.some(({ name }) => name === "b")).toBe(false);
+    expect(result.tree.find(({ name }) => name === "b")).toEqual({
+      name: "b", type: "directory", children: [{ name: "deep", type: "directory", children: [] }],
+    });
     expect(result.tree.find(({ name }) => name === "deleted.txt")).toEqual({ name: "deleted.txt", type: "file", size: 7, modifiedAt: new Date(0) });
-    expect(queries).toHaveLength(1);
-    expect(queries[0].params).toEqual([ctx.driveId, "/a", "/a/direct.txt", "/deleted.txt", "/untracked.txt", 0]);
-    expect(queries[0].sql).toContain('"path" in');
+    const metadata = queries.filter(({ sql }) => sql.includes('"path" in'));
+    expect(metadata).toHaveLength(1);
+    expect(metadata[0].params).toEqual([ctx.driveId, "/a", "/a/direct.txt", "/deleted.txt", "/untracked.txt", 0]);
   });
 });

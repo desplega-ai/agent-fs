@@ -1581,6 +1581,29 @@ async function runStandardTests(daemonUrl: string) {
     assert(names.includes("docs"), true, `Expected docs dir in tree, got ${JSON.stringify(names)}`);
   });
 
+  await test("tree --depth shows the folders at the limit without their contents", () => {
+    const top = runJson("tree / --depth 1").tree;
+    assert(JSON.stringify(top.find((e: any) => e.name === "docs")), '{"name":"docs","type":"directory","children":[]}');
+    assert(top.some((e: any) => e.name === "hello.txt" && e.type === "file"), true, "Files above the limit stay listed");
+    const docs = runJson("tree /docs --depth 1").tree;
+    assert(JSON.stringify(docs.find((e: any) => e.name === "gtm")), '{"name":"gtm","type":"directory","children":[]}');
+    assert(docs.some((e: any) => e.name === "readme.md" && e.type === "file"), true, "The path's own files stay listed");
+  });
+
+  await test("tree --depth lists one level at a time when the limit skips enough files", async () => {
+    // 20 files below the limit pay for one listing on local storage. A bucket needs 250, so only --local-only gets here.
+    await Promise.all(Array.from({ length: 25 }, async (_, i) => {
+      const response = await fetch(`${daemonUrl}/orgs/${personalOrgId}/ops`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "write", path: `/walk/sub/${i}.md`, content: "walk" }),
+      });
+      assert(response.ok, true, `write failed: ${response.status}`);
+    }));
+    assert(JSON.stringify(runJson("tree /walk --depth 1").tree), '[{"name":"sub","type":"directory","children":[]}]');
+    assert(runJson("tree /walk --depth 2").tree[0].children.length, 25);
+  });
+
   // -- glob --
 
   await test("glob", () => {
