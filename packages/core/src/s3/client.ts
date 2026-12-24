@@ -15,6 +15,7 @@ import {
   AbortMultipartUploadCommand,
 } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
+import type { Readable } from "node:stream";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { S3StorageConfig } from "../config.js";
 import type {
@@ -124,9 +125,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   private client: S3Client;
   private presignClient: S3Client;
   /**
-   * For `getObjectStream`, whose socket sits idle while a slow client catches
-   * up: no socket timeout (`paced` limits the waits on storage instead), and
-   * its own connection pool, so long downloads never starve the other calls.
+   * For the large bodies of `getObjectStream`, whose socket sits idle while a
+   * slow client catches up: no socket timeout (`paced` limits the waits on
+   * storage instead), and its own connection pool, so long downloads never
+   * starve the other calls.
    */
   private streamClient: S3Client;
   private bucket: string;
@@ -318,9 +320,20 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     const stop = new AbortController();
     return this.call(this.deadlineMs, async (deadline, rearm) => {
       const signal = AbortSignal.any([deadline, stop.signal]);
-      const { body, ...info } = await this.openObject(this.streamClient, signal, key, undefined, range);
+      const open = (client: S3Client) => this.openObject(client, signal, key, undefined, range);
+      const isLarge = (size?: number) => size === undefined || size > STREAM_ABOVE_BYTES;
+      // Paused downloads can take every connection of `streamClient`, so a small
+      // body must not come from it. A range tells its size up front. A whole
+      // object does not: a large one is asked for a second time.
+      const longRange = !!range && isLarge(range.end - range.start + 1);
+      let got = await open(longRange ? this.streamClient : this.client);
+      if (!longRange && isLarge(got.size)) {
+        (got.body as Readable).destroy();
+        got = await open(this.streamClient);
+      }
+      const { body, ...info } = got;
       const deadlineMs = this.bodyDeadlineMs(info.size ?? 0);
-      if (info.size === undefined || info.size > STREAM_ABOVE_BYTES) {
+      if (isLarge(info.size)) {
         return { ...info, body: this.paced(body.transformToWebStream(), info.size, deadlineMs, () => stop.abort()) };
       }
       rearm(deadlineMs);
