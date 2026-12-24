@@ -80,7 +80,9 @@ function markedToHtml(marked) {
 function queryTerms(pattern) {
   const terms = [];
   const seen = new Set();
-  const stripped = pattern.replace(/\\{[^}]*\\}\\s*:|\\b\\w+\\s*:/g, " ");
+  const stripped = pattern.replace(/\\{[^}]*(\\}\\s*:)?|\\b\\w+\\s*:/g, (match, close) =>
+    match[0] === "{" && !close ? match.replace(/\\b\\w+\\s*:/g, " ") : " "
+  );
   for (const m of stripped.matchAll(/[\\p{L}\\p{N}]+(\\*)?/gu)) {
     const text = m[0].replace(/\\*$/, "");
     if (["AND", "OR", "NOT", "NEAR"].includes(text)) continue;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { copiedMimeType, detectMimeType, isIndexableMimeType, withUtf8Charset } from "../mime.js";
+import { copiedMimeType, decodeIndexableText, detectMimeType, isIndexableMimeType, withUtf8Charset } from "../mime.js";
 
 describe("media types", () => {
   const cases: [string, string][] = [
@@ -133,5 +133,25 @@ describe("copiedMimeType", () => {
 
   it("falls back to the destination type", () => {
     expect(copiedMimeType(undefined, "/a.pdf")).toBe("application/pdf");
+  });
+});
+
+describe("decodeIndexableText with an unknown type", () => {
+  const decode = (bytes: number[]) => decodeIndexableText(new Uint8Array(bytes), "application/octet-stream");
+  const letters = (n: number) => new Array<number>(n).fill(97);
+
+  it("reads plain text, with tabs, line breaks and form feeds", () => {
+    expect(decode([])).toBe("");
+    expect(decode([97, 9, 10, 12, 13])).toBe("a\t\n\f\r");
+  });
+
+  it("refuses a NUL byte anywhere", () => {
+    expect(decode([...letters(500), 0])).toBeNull();
+    expect(decode([0, ...letters(500)])).toBeNull();
+  });
+
+  it("refuses text with 1% or more control characters", () => {
+    expect(decode([...letters(100), 1])).not.toBeNull();
+    expect(decode([...letters(99), 1])).toBeNull();
   });
 });

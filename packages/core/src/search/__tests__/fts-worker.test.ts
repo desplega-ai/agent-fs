@@ -163,6 +163,8 @@ describe("fts search worker", () => {
       "東京",
       '"alpha beta"',
       "alpha NOT missing",
+      '"{beta {near}:" OR alpha',
+      '"{content: beta} {near}:" OR alpha',
       many.join(" OR "),
     ];
     const inline: unknown[] = [];
