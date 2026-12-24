@@ -22,6 +22,7 @@ import {
   CLAIM_DELIVERIES_SQL,
   claimDueDeliveries,
   countEnabledWebhookSubscriptions,
+  PRUNE_BATCH,
   PRUNE_DELIVERIES_SQL,
   pruneWebhookDeliveries,
   runWebhookTickForTests,
@@ -628,7 +629,7 @@ describe("pruneWebhookDeliveries", () => {
     db.update(schema.webhookDeliveries).set({ status }).where(eq(schema.webhookDeliveries.id, id)).run();
   }
 
-  test("deletes delivered and failed rows older than 30 days and keeps pending ones", () => {
+  test("deletes delivered and failed rows older than 30 days and keeps pending ones", async () => {
     const { db, subId } = setup();
     const now = Date.now();
     const old = now - DELIVERY_RETENTION_MS - 60_000;
@@ -640,16 +641,49 @@ describe("pruneWebhookDeliveries", () => {
     const recentDelivered = addDelivery(db, subId, { at: now - DELIVERY_RETENTION_MS + 60_000 });
     setStatus(db, recentDelivered.id, "delivered");
 
-    expect(pruneWebhookDeliveries(db, { now })).toBe(2);
+    expect(await pruneWebhookDeliveries(db, { now })).toBe(2);
     const left = db.select({ id: schema.webhookDeliveries.id }).from(schema.webhookDeliveries).all().map((r) => r.id);
     expect(left.sort()).toEqual([oldPending.id, recentDelivered.id].sort());
     // A second pass has nothing left to do.
-    expect(pruneWebhookDeliveries(db, { now })).toBe(0);
+    expect(await pruneWebhookDeliveries(db, { now })).toBe(0);
+  });
+
+  test("a large prune gives other work a turn between batches, and an abort stops it", async () => {
+    const { db, subId } = setup();
+    const now = Date.now();
+    const at = new Date(now - DELIVERY_RETENTION_MS - 60_000);
+    const count = () => db.$count(schema.webhookDeliveries);
+    const fill = (rows: number) =>
+      db.transaction((tx) => {
+        for (let i = 0; i < rows; i++) {
+          tx.insert(schema.webhookDeliveries)
+            .values({ id: crypto.randomUUID(), subscriptionId: subId, eventId: crypto.randomUUID(), eventType: "comment.created", payload: "{}", status: i % 2 ? "failed" : "delivered", nextAttemptAt: at, createdAt: at })
+            .run();
+        }
+      });
+
+    fill(3 * PRUNE_BATCH);
+    const left: number[] = [];
+    let done = false;
+    const pruned = pruneWebhookDeliveries(db, { now }).finally(() => (done = true));
+    while (!done) {
+      left.push(await count());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(await pruned).toBe(3 * PRUNE_BATCH);
+    expect([...new Set(left)]).toEqual([2 * PRUNE_BATCH, PRUNE_BATCH, 0]);
+
+    fill(3 * PRUNE_BATCH);
+    const stop = new AbortController();
+    const aborted = pruneWebhookDeliveries(db, { now, signal: stop.signal });
+    stop.abort();
+    expect(await aborted).toBe(PRUNE_BATCH);
+    expect(await count()).toBe(2 * PRUNE_BATCH);
   });
 
   test("the prune query uses the (status, created_at) index", () => {
     const { db } = setup();
-    const plan = db.$client.query(`EXPLAIN QUERY PLAN ${PRUNE_DELIVERIES_SQL}`).all({ $cutoff: 1 }) as Array<{
+    const plan = db.$client.query(`EXPLAIN QUERY PLAN ${PRUNE_DELIVERIES_SQL}`).all({ $cutoff: 1, $batch: 1 }) as Array<{
       detail: string;
     }>;
     expect(plan.map((r) => r.detail).join("\n")).toMatch(/SEARCH .*INDEX idx_webhook_deliveries_prune/);
