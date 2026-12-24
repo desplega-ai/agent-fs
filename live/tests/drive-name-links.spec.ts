@@ -46,6 +46,7 @@ async function installFixture(
     if (p === "/auth/me") json = { userId: "qa", email: "qa@example.test", defaultOrgId: opts.scopedOrgId ?? "o1", defaultDriveId: opts.scopedOrgId ? "d4" : "d1", scopedOrgId: opts.scopedOrgId }
     else if (p === "/orgs") {
       if (opts.failOrgs) return route.fulfill({ status: 500, json: { error: "boom" } })
+      if (opts.scopedOrgId) return route.fulfill({ status: 403, json: { error: "PERMISSION_DENIED" } })
       json = { orgs }
     } else if (/^\/orgs\/[^/]+$/.test(p)) json = orgs.find((o) => o.id === p.split("/")[2])
     else if (p.endsWith("/drives")) {
