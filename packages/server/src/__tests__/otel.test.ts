@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, createStorageAdapter, initOtel, isOtelEnabled, shutdownOtel } from "@/core";
 import { createApp } from "../app.js";
+import { redactShareToken } from "../middleware/request-log.js";
 import { ERROR, SERVER, startOtlpCollector } from "./otlp-collector.js";
 
 // Every request runs once in beforeAll against a real SDK that exports to the
@@ -29,6 +30,7 @@ const { spans } = collector;
 let home: string;
 let apiKey: string;
 let shareToken: string;
+let siteToken: string;
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "agent-fs-otel-"));
@@ -76,6 +78,14 @@ beforeAll(async () => {
   shareToken = share.sharePath.replace("/share/", "");
   expect((await call(`/share/${shareToken}/download?password=hunter2hunter2`, caller(6))).status).toBe(200);
   for (const path of [`/share//${shareToken}`, `/share%2F${shareToken}`, `/SHARE/${shareToken}`]) {
+    expect((await call(path, {})).status).toBe(404);
+  }
+  await post(ops, {}, { op: "write", path: "/pages/index.html", content: "<p>page</p>" });
+  const site = (await (await post(ops, {}, { op: "share-create", path: "/pages" })).json()) as any;
+  siteToken = site.sharePath.replace(/^\/site\/|\/$/g, "");
+  expect((await call(`/site/${siteToken}/index.html`, {})).status).toBe(200);
+  // `/site/*` matches these, so each one is a request with a route and a live token in its path.
+  for (const path of [`/site//${siteToken}/`, `/site///${siteToken}/index.html`, `/site/%2F${siteToken}/`, `/site/%2f/${siteToken}/`]) {
     expect((await call(path, {})).status).toBe(404);
   }
   await call(`/orgs/${user.orgId}/public`, caller(8));
@@ -211,9 +221,17 @@ describe("errors", () => {
 
 test("nothing exported holds content, keys, tokens or a query string", () => {
   expect(collector.payload()).toContain("/share/<token>/download");
-  for (const secret of ["quick brown", apiKey, apiKey.slice(0, 12), "af_wrong", shareToken, "iiiiiiii", "hunter2", "collector-secret", "otel@example.com"]) {
+  expect(collector.payload()).toContain("/site/<token>/index.html");
+  for (const secret of ["quick brown", apiKey, apiKey.slice(0, 12), "af_wrong", shareToken, siteToken, "iiiiiiii", "hunter2", "collector-secret", "otel@example.com"]) {
     expect(collector.payload()).not.toContain(secret);
   }
+});
+
+test("a share token is redacted in the log and in spans, however the URL is mangled", () => {
+  for (const path of ["/share/T", "/share//T", "/SITE/T", "//site/T", "/invites%2FT", "/site/%2f/T"]) {
+    expect(redactShareToken(`${path}/x`)).toMatch(/^\/(share|site|invites)\/<token>\/x$/i);
+  }
+  expect(redactShareToken("/orgs/o/drives/d/files/share/T/raw")).toBe("/orgs/o/drives/d/files/share/T/raw");
 });
 
 test("the resource names the server process and keeps the configured attributes", () => {

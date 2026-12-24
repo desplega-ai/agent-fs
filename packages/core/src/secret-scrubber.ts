@@ -16,7 +16,7 @@ const SECRET_SHAPES: Array<[name: string, shape: RegExp, replacement?: string]> 
   ["google_key", /\bAIza[\w-]{30,}/g],
   ["presigned", /\b(X-Amz-(?:Signature|Credential|Security-Token))=[^&\s"']+/gi, "$1="],
   ["url_password", /(:\/\/[^/\s:@]*):[^/\s@]+@/g, "$1:"],
-  ["share_token", /\/(share|site|invites)\/[\w-]{20,}/g, "/$1/"],
+  ["share_token", /\/(share|site|invites)(?:\/|%2f)+[\w-]{20,}/gi, "/$1/"],
 ];
 
 let known: Array<[name: string, value: string]> = [];
