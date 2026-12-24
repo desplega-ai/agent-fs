@@ -1,6 +1,6 @@
 {
   "name": "@desplega.ai/agent-fs-core",
-  "version": "0.18.57",
+  "version": "0.18.58",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
