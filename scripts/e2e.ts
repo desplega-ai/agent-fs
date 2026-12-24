@@ -12,8 +12,9 @@ import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { Database } from "bun:sqlite";
+import { pack, unpack } from "msgpackr";
 import { Webhook } from "standardwebhooks";
 import { MINIO_IMAGE } from "../packages/cli/src/commands/onboard.js";
 import { NfsRpcClient } from "../packages/cli/src/nfs/rpc-test-client.js";
@@ -1023,6 +1024,9 @@ async function runTests() {
 
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
+
+    // What a Linux mount asks the daemon. No kernel mount: the FUSE cases below need Docker.
+    await mountSocketSuite();
   }
   await runFuseTests();
 }
@@ -1530,6 +1534,8 @@ async function runStandardTests(daemonUrl: string) {
     assert(typeof result.size, "number");
     assert(result.currentVersion >= 3, true, `Expected version >= 3, got ${result.currentVersion}`);
     assert(typeof result.etag, "string", "stat should expose the storage etag");
+    // The mount skips the upload of unchanged bytes on this hash.
+    assert(result.contentHash, new Bun.CryptoHasher("sha256").update("Hello, agent-fs! Edited!").digest("hex"));
   });
 
   // -- tail --
@@ -5843,6 +5849,46 @@ async function nfsServeOnlySuite() {
       assert(run(`--drive ${nfsDriveId} cat --raw "/${copy}"`), "mac save");
       assert(names.filter((n) => n.includes(".sb-")).length, 0, "no safe-save name on the drive");
     });
+
+    await test("[nfs] SIGTERM while the API refuses uploads: the file is uploaded before the exit", async () => {
+      let refuse = true;
+      const proxy = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (req) => {
+          const url = new URL(req.url);
+          if (refuse && req.method === "PUT") return new Response("slow down", { status: 429 });
+          return fetch(`http://127.0.0.1:${daemonPort}${url.pathname}${url.search}`, {
+            method: req.method, headers: req.headers, body: req.body, decompress: false,
+          });
+        },
+      });
+      const home = join(testDir, "nfs-stop-home");
+      mkdirSync(home, { recursive: true });
+      const server = Bun.spawn(
+        ["sh", "-c", `exec ${cmd} --org ${personalOrgId} --drive ${nfsDriveId} mount --serve-only --port ${await findFreePort()}`],
+        { env: { ...nfsEnv, AGENT_FS_HOME: home, AGENT_FS_API_URL: proxy.url.origin }, stdin: "ignore", stdout: "ignore", stderr: "ignore" }
+      );
+      try {
+        const port = await waitFor(
+          () => (JSON.parse(readFileSync(join(home, "nfs-mount.json"), "utf-8")) as { port: number }).port,
+          "nfs-mount.json of the second server",
+          15_000
+        );
+        const client = await NfsRpcClient.connect(port);
+        const fh = (await client.create(await client.mnt("/"), "late.md")).fh!;
+        await client.write(fh, 0, "saved at the stop");
+        client.close();
+        server.kill("SIGTERM");
+        await Bun.sleep(1_500);
+        refuse = false;
+        assert(await server.exited, 0);
+        assert(run(`--drive ${nfsDriveId} cat --raw /late.md`), "saved at the stop");
+      } finally {
+        server.kill("SIGKILL");
+        proxy.stop(true);
+      }
+    });
   } finally {
     rpc?.close();
     if (!exited) {
@@ -5855,6 +5901,59 @@ async function nfsServeOnlySuite() {
     }
     await Promise.all([stdoutDone.catch(() => {}), stderrDone.catch(() => {})]);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The daemon's Unix socket, as the FUSE helper uses it. With dist/cli.js as the command, the daemon is the
+// minified bundle that npm gets: names of classes are different there.
+// ---------------------------------------------------------------------------
+
+/** One request to the daemon's socket. A frame is a 4-byte length and a msgpack map, both ways. */
+function mountRequest(body: Record<string, unknown>): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(join(testDir, "agent-fs.sock"));
+    socket.setTimeout(10_000, () => socket.destroy(new Error(`no answer to ${body.op}`)));
+    socket.on("error", reject);
+    let received = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      if (received.length < 4 || received.length < 4 + received.readUInt32BE(0)) return;
+      socket.destroy();
+      resolve(unpack(received.subarray(4)).body);
+    });
+    const frame = pack({ id: 1, body });
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(frame.length);
+    socket.write(Buffer.concat([length, frame]));
+  });
+}
+
+async function mountSocketSuite() {
+  console.log(`\n-- Daemon socket of a Linux mount --`);
+  // The daemon answers a mount as the user of its config. The auth tests put another one there.
+  run(`config set auth.apiKey ${apiKey}`);
+  const drive = runJson("drive create mount-socket").id as string;
+  const ask = (op: string, fields: Record<string, unknown>) => mountRequest({ op, drive, ...fields });
+  const refusal = async (op: string, fields: Record<string, unknown>) => {
+    const { error } = await ask(op, fields);
+    return `${error?.http_status} ${error?.code}`;
+  };
+  runJson(`--drive ${drive} write /docs/a.md --content "one"`);
+
+  await test("[mount] a folder is a folder, and a missing name is not found", async () => {
+    assert((await ask("get_attr", { path: "/docs/a.md" })).attr?.kind, "File");
+    assert((await ask("get_attr", { path: "/docs" })).attr?.kind, "Dir");
+    assert(await refusal("get_attr", { path: "/docs/new.md" }), "404 NOT_FOUND");
+    assert(await refusal("get_attr", { drive: "no-such-drive", path: "/docs" }), "404 NOT_FOUND");
+  });
+
+  await test("[mount] a save over a newer version is a conflict, and a bad path is invalid", async () => {
+    runJson(`--drive ${drive} write /docs/a.md --content "two"`);
+    const stale = { path: "/docs/a.md", base_version: 1, bytes: Buffer.from("old") };
+    assert(await refusal("open_write", stale), "409 EDIT_CONFLICT");
+    assert(await refusal("get_attr", { path: "/docs/../a.md" }), "415 VALIDATION");
+    assert(run(`--drive ${drive} cat --raw /docs/a.md`), "two");
+  });
 }
 
 // ---------------------------------------------------------------------------
