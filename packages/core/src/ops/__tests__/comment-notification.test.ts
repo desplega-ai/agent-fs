@@ -239,6 +239,75 @@ describe("comment notifications", () => {
     expect((await commentNotificationList(ctxB1, {})).unreadCount).toBe(0);
   });
 
+  test("pages through unread, then read, newest first, for every page size and kind", async () => {
+    const { db, ctxA1, ctxB1 } = createFixture();
+    const start = Date.now() - 1_000_000;
+    for (let i = 0; i < 9; i++) {
+      const comment = await commentAdd(ctxA1, {
+        path: `/docs/${i}.md`,
+        body: `Comment ${i}`,
+        mentions: i % 3 === 0 ? [USER_B] : undefined,
+      });
+      for (const type of ["comment_notification", "comment_mention"]) {
+        db.update(schema.events)
+          .set({
+            createdAt: new Date(start + i * 10_000 + (type === "comment_mention" ? 5_000 : 0)),
+            status: i % 2 === 0 ? "ack" : "created",
+          })
+          .where(and(eq(schema.events.resourceId, comment.id), eq(schema.events.type, type)))
+          .run();
+      }
+    }
+
+    for (const kinds of [["comment"], ["mention"], ["comment", "mention"], ["mention", "mention"]] as const) {
+      const expected = db.select({ id: schema.events.id, status: schema.events.status, createdAt: schema.events.createdAt })
+        .from(schema.events)
+        .where(eq(schema.events.target, USER_B))
+        .all()
+        .filter(({ id }) => {
+          const type = db.select({ type: schema.events.type }).from(schema.events).where(eq(schema.events.id, id)).get()!.type;
+          return kinds.some((kind) => type === (kind === "mention" ? "comment_mention" : "comment_notification"));
+        })
+        .sort((a, b) =>
+          Number(a.status === "ack") - Number(b.status === "ack") || b.createdAt.getTime() - a.createdAt.getTime());
+      const unread = expected.filter(({ status }) => status === "created");
+
+      for (const unreadOnly of [false, true]) {
+        const ids = (unreadOnly ? unread : expected).map(({ id }) => id);
+        for (const limit of [1, 3, 50]) {
+          // 4 unread comments and 1 unread mention: both sides of each boundary.
+          for (const offset of [0, 1, 3, 4, 5, 6, 13]) {
+            const page = await commentNotificationList(ctxB1, { kinds: [...kinds], unreadOnly, limit, offset });
+            expect(page.notifications.map(({ id }) => id)).toEqual(ids.slice(offset, offset + limit));
+            expect(page.unreadCount).toBe(unread.length);
+          }
+        }
+      }
+    }
+  });
+
+  test("reads a page from the inbox index without sorting the inbox", async () => {
+    const { db, ctxB1 } = createFixture();
+    const client = (db as any).$client;
+    const prepare = client.prepare;
+    const statements: string[] = [];
+    client.prepare = (text: string, ...rest: unknown[]) => {
+      if (/ from "events"/.test(text)) statements.push(text);
+      return prepare.call(client, text, ...rest);
+    };
+    try {
+      await commentNotificationList(ctxB1, {});
+    } finally {
+      client.prepare = prepare;
+    }
+    expect(statements).toHaveLength(3);
+    for (const text of statements) {
+      const plan = client.query(`EXPLAIN QUERY PLAN ${text}`).all().map((row: any) => row.detail).join("; ");
+      expect(plan).toContain("idx_events_notification_inbox (org_id=? AND type=? AND target=? AND status=?)");
+      expect(plan).not.toContain("TEMP B-TREE");
+    }
+  });
+
   test("read operations cannot cross user, drive, or org boundaries", async () => {
     const { db, ctxA1, ctxB1, ctxB2, ctxB3, ctxC2, ctxD3 } = createFixture();
     await commentAdd(ctxA1, { path: "/drive-1.md", body: "Drive 1" });

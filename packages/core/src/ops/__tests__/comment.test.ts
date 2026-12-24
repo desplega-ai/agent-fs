@@ -335,6 +335,46 @@ describe("commentList", () => {
   });
 });
 
+describe("comment query plans", () => {
+  /** The query plan of every comments and file_versions read that `run` sends to SQLite. */
+  async function plansOf(run: () => Promise<unknown>): Promise<string[]> {
+    const client = (ctx.db as any).$client;
+    const prepare = client.prepare;
+    const statements = new Set<string>();
+    client.prepare = (text: string, ...rest: unknown[]) => {
+      if (/ from "(comments|file_versions)"/.test(text)) statements.add(text);
+      return prepare.call(client, text, ...rest);
+    };
+    try {
+      await run();
+    } finally {
+      client.prepare = prepare;
+    }
+    return [...statements].map((text) =>
+      client.query(`EXPLAIN QUERY PLAN ${text}`).all().map((row: any) => row.detail).join("; "));
+  }
+
+  test("reads replies by parent and roots by path, never every comment in the org", async () => {
+    ctx.db.insert(schema.fileVersions).values({
+      path: "/plans.md", driveId: DRIVE_ID, version: 1, s3VersionId: "v1", author: USER_A, operation: "write", createdAt: new Date(),
+    }).run();
+    const root = await commentAdd(ctx, { path: "/plans.md", body: "root" });
+    await commentAdd(ctx, { parentId: root.id, body: "reply" });
+
+    const list = await plansOf(() => commentList(ctx, { path: "/plans.md" }));
+    expect(list).toHaveLength(3);
+    expect(list[0]).toContain("idx_comments_path (drive_id=? AND path=?)");
+    expect(list[1]).toContain("idx_comments_parent (parent_id=?)");
+    expect(list[2]).toContain("file_versions USING INTEGER PRIMARY KEY (rowid=?)");
+
+    const byParent = await plansOf(() => commentList(ctx, { parentId: root.id, orgId: ORG_ID }));
+    const get = await plansOf(() => commentGet(ctx, { id: root.id }));
+    for (const plan of [...byParent, ...get]) {
+      expect(plan).toMatch(/idx_comments_parent \(parent_id=\?\)|sqlite_autoindex_comments_1 \(id=\?\)|file_versions USING INTEGER PRIMARY KEY/);
+    }
+  });
+});
+
 describe("commentGet", () => {
   test("returns comment with replies", async () => {
     const root = await commentAdd(ctx, {
