@@ -173,12 +173,13 @@ export function runMigrations(sqlite: Database): void {
   //
   // Idempotent: only matches drives that still have zero member rows, and
   // INSERT OR IGNORE tolerates the (drive_id, user_id) primary key.
+  // Runs at every start: EXCEPT merges two indexes instead of probing per drive.
   sqlite.exec(
     "INSERT OR IGNORE INTO drive_members (drive_id, user_id, role) " +
       "SELECT d.id, om.user_id, 'admin' " +
       "FROM drives d " +
       "JOIN org_members om ON om.org_id = d.org_id AND om.role = 'admin' " +
-      "WHERE NOT EXISTS (SELECT 1 FROM drive_members dm WHERE dm.drive_id = d.id)"
+      "WHERE d.id IN (SELECT id FROM drives EXCEPT SELECT drive_id FROM drive_members)"
   );
 
   // Migration 5: bound live-file summaries and recent activity reads.

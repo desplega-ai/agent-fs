@@ -10,6 +10,7 @@ import {
   ftsCandidateQuery,
   ftsQuery,
   ftsRankSql,
+  hasStalePositions,
   HTML_ESCAPES,
   MARK_CLOSE,
   MARK_OPEN,
@@ -191,7 +192,7 @@ function rankAndSnippet(msg) {
     let snippet = "";
     if (row.snippet !== null) {
       snippet = markedToHtml(row.snippet);
-    } else if (row.bytes <= snippetMaxBytes) {
+    } else if (row.bytes <= snippetMaxBytes && !msg.stalePositions) {
       const hit = prepare(snippetSql).get(msg.pattern, row.id);
       snippet = markedToHtml(hit ? hit.snippet : "");
     } else {
@@ -353,6 +354,9 @@ export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSign
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
     state.pending.set(id, { resolve, reject, db, params, signal });
-    state.worker.postMessage({ id, sql, rankSql: ftsRankSql(params.pathPrefix), binds, cancelled, ...params });
+    state.worker.postMessage({
+      id, sql, rankSql: ftsRankSql(params.pathPrefix), binds, cancelled,
+      stalePositions: hasStalePositions(params.pattern), ...params,
+    });
   }), () => state.pending.delete(id));
 }
