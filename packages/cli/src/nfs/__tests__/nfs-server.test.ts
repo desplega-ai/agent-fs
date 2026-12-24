@@ -1359,6 +1359,9 @@ describe("conflict-safe writes", () => {
     expect(logs.some((l) => l.includes("rename of /from.md refused"))).toBe(true);
 
     expect(await client.readAll(fh)).toBe("agent v2");
+    // The Mac still had the size of v1 for that READ, so the app can hold a cut text. The next READ fits.
+    expect(await client.rename(root, "from.md", root, "to.md")).toBe(5);
+    expect(await client.readAll(fh)).toBe("agent v2");
     expect(await client.rename(root, "from.md", root, "to.md")).toBe(0);
     expect(drive.text("/to.md")).toBe("agent v2");
   });
@@ -1405,7 +1408,9 @@ describe("conflict-safe writes", () => {
     // The Mac sees the bytes of the version that the mount records: v2.
     expect(await client.readAll(fh)).toBe("v2 bytes");
     expect(reads()).toBe(2);
-    // So base 2 is right: a save with no agent action is a plain save.
+    // The Mac had the size of v1 for that READ. After one that fits, base 2 is right: a save with no
+    // agent action is a plain save.
+    expect(await client.readAll(fh)).toBe("v2 bytes");
     expect(await client.setattrSize(fh, 0)).toBe(0);
     await client.write(fh, 0, "mac");
     expect(await client.commit(fh)).toBe(0);
@@ -2125,6 +2130,68 @@ describe("the base after an agent delete", () => {
     expect(drive.text("/a.md")).toBe("brand new agent file");
     expect(drive.text("/a (conflict 2026-12-10 143022).md")).toBe("mac edit");
     expect(drive.text("/a (conflict 2026-12-10 143022) 2.md")).toBe("draft");
+  });
+});
+
+describe("a read while the Mac has the size of an older version", () => {
+  const save = async (client: NfsRpcClient, fh: Uint8Array, text: string) => {
+    expect(await client.setattrSize(fh, 0)).toBe(0);
+    await client.write(fh, 0, text);
+    expect(await client.commit(fh)).toBe(0);
+  };
+  const conflictCopy = (drive: MemDrive) => {
+    const copy = [...drive.files.keys()].find((p) => p.includes("(conflict "));
+    return copy && drive.text(copy);
+  };
+
+  test("the reply has the size of its bytes, and the next question the new time as well", async () => {
+    const { drive, vfs, client } = setup({ "/a.md": "old" }, 60_000, { listTtlMs: 60_000 });
+    expect((await client.lookup(await client.mnt(), "a.md")).status).toBe(0);
+    drive.agentWrite("/a.md", "longer than before");
+
+    const res = await vfs.read("/a.md", 0, 1024);
+    expect(new TextDecoder().decode(res.data)).toBe("longer than before");
+    expect(res.attr.size).toBe(res.data.length);
+    expect(await vfs.attr("/a.md")).toMatchObject({ size: res.data.length, mtimeMs: drive.mtimes.get("/a.md")! });
+  });
+
+  // The Mac cuts or pads the bytes to the size it had before the READ. "loaded": our listing is as old as that size.
+  // "expired": the listing is new, and only the Mac still has the old size.
+  for (const [listing, listTtlMs] of [["loaded", 60_000], ["expired", 0]] as const) {
+    for (const change of ["the longer text of an agent", "x"]) {
+      test(`a save after it does not replace "${change}" (listing ${listing})`, async () => {
+        const { drive, client } = setup({ "/a.md": "0123456789" }, 60_000, { listTtlMs });
+        const fh = (await client.lookup(await client.mnt(), "a.md")).fh!;
+        drive.agentWrite("/a.md", change);
+        await client.readAll(fh);
+
+        await save(client, fh, "a cut or padded text");
+        expect(drive.text("/a.md")).toBe(change);
+        expect(conflictCopy(drive)).toBe("a cut or padded text");
+      });
+    }
+  }
+
+  test("a save after a second read, which fits, is a plain save", async () => {
+    const { drive, client } = setup({ "/a.md": "old" }, 60_000, { listTtlMs: 60_000 });
+    const fh = (await client.lookup(await client.mnt(), "a.md")).fh!;
+    drive.agentWrite("/a.md", "longer than before");
+    await client.readAll(fh);
+    await client.readAll(fh);
+
+    await save(client, fh, "the text of the Mac");
+    expect(drive.text("/a.md")).toBe("the text of the Mac");
+    expect(conflictCopy(drive)).toBeUndefined();
+  });
+
+  test("an append at the old end does not overwrite what an agent appended", async () => {
+    const { drive, client } = setup({ "/log.md": "one\n" }, 60_000, { listTtlMs: 60_000 });
+    const fh = (await client.lookup(await client.mnt(), "log.md")).fh!;
+    drive.agentWrite("/log.md", "one\nagent line\n");
+    await client.write(fh, 4, "mac\n");
+    expect(await client.commit(fh)).toBe(0);
+    expect(drive.text("/log.md")).toBe("one\nagent line\n");
+    expect(conflictCopy(drive)).toBeDefined();
   });
 });
 

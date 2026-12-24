@@ -206,6 +206,7 @@ export class NfsServer {
 
   private fattr(w: XdrWriter, a: Attr): void {
     const dir = a.type === "directory";
+    if (!dir) this.vfs.toldSize.set(a.id, a.size);
     const sec = Math.floor(a.mtimeMs / 1000);
     const nsec = Math.floor((a.mtimeMs % 1000) * 1e6);
     w.u32(dir ? NF3DIR : NF3REG)
