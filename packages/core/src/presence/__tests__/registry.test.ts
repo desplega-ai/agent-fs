@@ -3,7 +3,7 @@ import { PresenceLimitError, PresenceRegistry } from "../registry.js";
 import { presenceStateSchema } from "../schema.js";
 import type { PresenceEvent } from "../types.js";
 
-const user = { id: "user-a", email: "a@example.com" };
+const user = { id: "user-a", email: "a@example.com", displayName: "Alice" };
 const state = { path: "/a.md", mode: "view" as const, pointer: { quote: { exact: "word" }, charOffset: 0, lineStart: 1 } };
 let now: number;
 let registry: PresenceRegistry;
@@ -11,7 +11,7 @@ let events: PresenceEvent[];
 beforeEach(() => {
   now = 100_000;
   events = [];
-  registry = new PresenceRegistry({ now: () => now, getDisplayName: () => "Alice" });
+  registry = new PresenceRegistry({ now: () => now });
   registry.subscribe("drive", (event) => events.push(event));
 });
 afterEach(() => registry.dispose());

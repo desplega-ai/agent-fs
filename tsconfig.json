@@ -1,6 +1,8 @@
 {
   "files": [],
   "references": [
+    { "path": "packages/storage" },
+    { "path": "packages/storage-sqlite" },
     { "path": "packages/core" },
     { "path": "packages/server" },
     { "path": "packages/cli" },

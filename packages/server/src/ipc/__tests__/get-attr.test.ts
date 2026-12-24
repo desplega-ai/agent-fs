@@ -10,16 +10,16 @@ let orgId: string;
 
 beforeEach(async () => {
   const db = createTestDb();
-  const { user, apiKey } = createUser(db, { email: "attr@example.com" });
-  orgId = listUserOrgs(db, user.id)[0].id;
-  drive = listDrives(db, orgId)[0].id;
+  const { user, apiKey } = await createUser(db, { email: "attr@example.com" });
+  orgId = (await listUserOrgs(db, user.id))[0].id;
+  drive = (await listDrives(db, orgId))[0].id;
   ctx = { db, s3: new MockS3Client(), embeddingProvider: null, resolveApiKey: () => apiKey };
   for (const path of ["/docs/deep/a.md", "/docs/b.md", "/docs/c.md"]) {
     const res: any = await dispatchIpc(ctx, { op: "open_write", drive, path, base_version: 0, bytes: Buffer.from("x") });
     expect(res.open_write.version).toBe(1);
   }
 });
-afterEach(() => ctx.db.$client.close());
+afterEach(() => ctx.db.close());
 
 const kind = async (path: string) => {
   const res: any = await dispatchIpc(ctx, { op: "get_attr", drive, path });

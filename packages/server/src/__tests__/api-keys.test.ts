@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeAll } from "bun:test";
-import { acceptInviteAsInvitee, createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
+import { acceptInviteAsInvitee, createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { createApp } from "../app.js";
-import type { DB } from "@/core";
+import type { SqliteDatabase } from "@/storage-sqlite";
 
-let db: DB;
+let db: SqliteDatabase;
 let app: ReturnType<typeof createApp>;
 
 beforeAll(() => {
@@ -37,7 +37,7 @@ async function mintSelf(key: string, label: string) {
 /** Inviting an existing account is pending until they accept: accept as them. */
 async function acceptAsInvitee(res: Response) {
   const body = await res.clone().json();
-  if (body.status === "pending") acceptInviteAsInvitee(db, body.token);
+  if (body.status === "pending") await acceptInviteAsInvitee(db, body.token);
 }
 
 /** An org owned by `admin` with `member` invited as a viewer (and accepted). */
@@ -165,15 +165,15 @@ describe("self-service API keys", () => {
     // Pin last_used_at to a known recent value; a request inside the window keeps it.
     const pinned = new Date(Math.floor(Date.now() / 1000) * 1000 - 10_000);
     const setLastUsed = (d: Date) =>
-      db.$client.prepare("UPDATE user_api_keys SET last_used_at = ? WHERE id = ?").run(d.getTime() / 1000, key.id);
-    setLastUsed(pinned);
+      rawDb(db).prepare("UPDATE user_api_keys SET last_used_at = ? WHERE id = ?").run(d.getTime() / 1000, key.id);
+    await setLastUsed(pinned);
     expect((await keyReq(key.apiKey, "/auth/me")).status).toBe(200);
     const kept = (await (await keyReq(user.apiKey, "/auth/keys")).json()).keys[1].lastUsedAt;
     expect(kept).toBe(pinned.toISOString());
 
     // Outside the window it moves forward.
     const stale = new Date(pinned.getTime() - 120_000);
-    setLastUsed(stale);
+    await setLastUsed(stale);
     expect((await keyReq(key.apiKey, "/auth/me")).status).toBe(200);
     const moved = (await (await keyReq(user.apiKey, "/auth/keys")).json()).keys[1].lastUsedAt;
     expect(Date.parse(moved)).toBeGreaterThan(pinned.getTime());
@@ -201,7 +201,7 @@ describe("org admin mints a member key", () => {
     expect((await keyReq(body.apiKey, `/orgs/${orgId}/drives`)).status).toBe(200);
     expect((await keyReq(member.apiKey, "/auth/me")).status).toBe(200);
 
-    const events = db.$client
+    const events = await rawDb(db)
       .prepare("SELECT actor, target, metadata FROM events WHERE org_id = ? AND type = 'api_key_created'")
       .all(orgId) as Array<{ actor: string; target: string; metadata: string | null }>;
     expect(events).toHaveLength(1);

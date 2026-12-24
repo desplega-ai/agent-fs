@@ -12,7 +12,7 @@ const emptyListing = { objects: [], prefixes: [] };
 
 describe("drive glob listing cache", () => {
   test("deduplicates a burst of five identical listings and reuses the result", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const listObjects = s3.listObjects.bind(s3);
     let calls = 0;
     s3.listObjects = async (...args) => {
@@ -59,7 +59,7 @@ describe("drive glob listing cache", () => {
   });
 
   test("a write invalidates the drive listing cache", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const listObjects = s3.listObjects.bind(s3);
     let calls = 0;
     s3.listObjects = async (...args) => {

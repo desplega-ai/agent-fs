@@ -18,7 +18,7 @@ export function publicInviteRoutes(db: DB, opts: { requestsPerMinute: number }) 
   }
 
   // Unknown, expired, revoked and used tokens all get the same 404 body.
-  router.get("/:token", (c) => c.json(getInvitePreview(db, c.req.param("token"))));
+  router.get("/:token", async (c) => c.json(await getInvitePreview(db, c.req.param("token"))));
 
   return router;
 }
@@ -26,9 +26,9 @@ export function publicInviteRoutes(db: DB, opts: { requestsPerMinute: number }) 
 export function inviteRoutes(db: DB) {
   const router = new Hono<AppEnv>();
 
-  router.post("/:token/accept", (c) => {
+  router.post("/:token/accept", async (c) => {
     const user = c.get("user");
-    const result = acceptInvite(db, { token: c.req.param("token"), userId: user.id });
+    const result = await acceptInvite(db, { token: c.req.param("token"), userId: user.id });
     return c.json({ ok: true, ...result });
   });
 

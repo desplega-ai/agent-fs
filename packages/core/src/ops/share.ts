@@ -112,9 +112,9 @@ function toRecord(row: typeof schema.shares.$inferSelect): ShareRecord {
   };
 }
 
-export function findShareByToken(db: DB, token: string): ShareRecord | null {
+export async function findShareByToken(db: DB, token: string): Promise<ShareRecord | null> {
   if (!isWellFormedShareToken(token)) return null;
-  const row = db
+  const row = await db
     .select()
     .from(schema.shares)
     .where(eq(schema.shares.tokenHash, hashShareToken(token)))
@@ -147,13 +147,13 @@ export function getShareState(
  * Returns the share with its updated counters, or null when the link cannot be
  * opened (unknown, revoked, expired or used up).
  */
-export function consumeShareView(
+export async function consumeShareView(
   db: DB | Tx,
   token: string,
   now: Date = new Date()
-): ShareRecord | null {
+): Promise<ShareRecord | null> {
   if (!isWellFormedShareToken(token)) return null;
-  const row = db
+  const row = await db
     .update(schema.shares)
     .set({ views: sql`${schema.shares.views} + 1`, lastViewedAt: now })
     .where(
@@ -196,28 +196,28 @@ export interface OpenedShareView {
  * and the share's own expiry. Expired grants are purged here, so the table
  * stays bounded by the views handed out in the last hour.
  */
-export function openShareView(
+export async function openShareView(
   db: DB,
   token: string,
   now: Date = new Date()
-): OpenedShareView | null {
-  return db.transaction((tx) => {
-    const share = consumeShareView(tx, token, now);
+): Promise<OpenedShareView | null> {
+  return db.transaction(async (tx) => {
+    const share = await consumeShareView(tx, token, now);
     if (!share) return null;
 
-    tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
+    await tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
     if (share.maxViews === null) return { share, grant: null };
-    return { share, grant: mintGrant(tx, share, now, SHARE_VIEW_GRANT_TTL_SECONDS) };
+    return { share, grant: await mintGrant(tx, share, now, SHARE_VIEW_GRANT_TTL_SECONDS) };
   });
 }
 
-function mintGrant(tx: Tx, share: ShareRecord, now: Date, ttlSeconds: number): ShareViewGrant {
+async function mintGrant(tx: Tx, share: ShareRecord, now: Date, ttlSeconds: number): Promise<ShareViewGrant> {
   // Second precision, like every timestamp column here. Rounding down can only
   // shorten the grant.
   const nowSeconds = Math.floor(now.getTime() / 1000) * 1000;
   const expiresAt = new Date(Math.min(nowSeconds + ttlSeconds * 1000, share.expiresAt.getTime()));
   const grantToken = generateShareToken();
-  tx.insert(schema.shareViewGrants)
+  await tx.insert(schema.shareViewGrants)
     .values({
       grantHash: hashShareToken(grantToken),
       shareId: share.id,
@@ -236,12 +236,12 @@ function mintGrant(tx: Tx, share: ShareRecord, now: Date, ttlSeconds: number): S
  * view could not be spent (revoked, expired or used up). The caller verifies
  * the password first.
  */
-export function unlockShare(db: DB, token: string, now: Date = new Date()): OpenedShareView | null {
-  return db.transaction((tx) => {
-    const share = consumeShareView(tx, token, now);
+export async function unlockShare(db: DB, token: string, now: Date = new Date()): Promise<OpenedShareView | null> {
+  return db.transaction(async (tx) => {
+    const share = await consumeShareView(tx, token, now);
     if (!share) return null;
-    tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
-    return { share, grant: mintGrant(tx, share, now, SHARE_UNLOCK_TTL_SECONDS) };
+    await tx.delete(schema.shareViewGrants).where(lte(schema.shareViewGrants.expiresAt, now)).run();
+    return { share, grant: await mintGrant(tx, share, now, SHARE_UNLOCK_TTL_SECONDS) };
   });
 }
 
@@ -262,13 +262,13 @@ export type ShareByteAccess =
  * A revoked or expired share refuses everything, grant or not. `now` must be
  * the time of this call.
  */
-export function authorizeShareBytes(
+export async function authorizeShareBytes(
   db: DB,
   token: string,
   grant: string | null | undefined,
   now: Date = new Date()
-): ShareByteAccess {
-  const share = findShareByToken(db, token);
+): Promise<ShareByteAccess> {
+  const share = await findShareByToken(db, token);
   if (!share) return { ok: false, reason: "not_found" };
 
   const state = getShareState(share, now);
@@ -278,7 +278,7 @@ export function authorizeShareBytes(
   const denied = state === "exhausted" ? "gone" : "grant_required";
   if (!grant || !isWellFormedShareToken(grant)) return { ok: false, reason: denied };
 
-  const row = db
+  const row = await db
     .select({ shareId: schema.shareViewGrants.shareId })
     .from(schema.shareViewGrants)
     .where(
@@ -421,21 +421,21 @@ export function siteObjectKey(share: ShareRecord, rest: string): string | null {
  * anonymous, so the event is attributed to the user who minted the link and
  * flagged `anonymous`. Best effort: a failure here must never block the view.
  */
-export function recordShareViewed(db: DB, share: ShareRecord): void {
-  recordShareEvent(db, share, "share_viewed", { viewNumber: share.views });
+export async function recordShareViewed(db: DB, share: ShareRecord): Promise<void> {
+  await recordShareEvent(db, share, "share_viewed", { viewNumber: share.views });
 }
 
 /**
  * Audit trail: a password link took too many wrong guesses from all addresses
  * together and is locked for a while. One event per lockout, not per guess.
  */
-export function recordShareUnlockLocked(db: DB, share: ShareRecord): void {
-  recordShareEvent(db, share, "share_unlock_locked", {});
+export async function recordShareUnlockLocked(db: DB, share: ShareRecord): Promise<void> {
+  await recordShareEvent(db, share, "share_unlock_locked", {});
 }
 
-function recordShareEvent(db: DB, share: ShareRecord, type: string, extra: Record<string, unknown>): void {
+async function recordShareEvent(db: DB, share: ShareRecord, type: string, extra: Record<string, unknown>): Promise<void> {
   try {
-    db.insert(schema.events)
+    await db.insert(schema.events)
       .values({
         id: crypto.randomUUID(),
         orgId: share.orgId,
@@ -573,7 +573,7 @@ export async function shareCreate(
 
   // Org, drive and path are pinned here and never re-resolved from the request
   // when the link is opened.
-  ctx.db
+  await ctx.db
     .insert(schema.shares)
     .values({
       id,
@@ -634,7 +634,7 @@ export async function shareRevoke(
 
   let rows: Array<typeof schema.shares.$inferSelect>;
   if (params.id !== undefined) {
-    rows = ctx.db.select().from(schema.shares)
+    rows = await ctx.db.select().from(schema.shares)
       .where(and(eq(schema.shares.id, params.id), eq(schema.shares.driveId, ctx.driveId)))
       .all();
   } else if (params.token !== undefined) {
@@ -642,13 +642,13 @@ export async function shareRevoke(
     if (!token) {
       throw new ValidationError("Not a valid share token or share URL", { field: "token" });
     }
-    rows = ctx.db.select().from(schema.shares)
+    rows = await ctx.db.select().from(schema.shares)
       .where(and(eq(schema.shares.tokenHash, hashShareToken(token)), eq(schema.shares.driveId, ctx.driveId)))
       .all();
   } else {
     // Same normalization as share-create for files and folders alike, so
     // `site/` and `site` both name the folder share stored as `/site`.
-    rows = ctx.db.select().from(schema.shares)
+    rows = await ctx.db.select().from(schema.shares)
       .where(and(eq(schema.shares.path, normalizePath(params.path!)), eq(schema.shares.driveId, ctx.driveId)))
       .all();
   }
@@ -661,8 +661,8 @@ export async function shareRevoke(
   // The creator can always revoke their own links; drive and org admins can
   // revoke any link in the drive.
   const isAdmin =
-    getUserDriveRole(ctx.db, ctx.userId, ctx.driveId) === "admin" ||
-    getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin";
+    await getUserDriveRole(ctx.db, ctx.userId, ctx.driveId) === "admin" ||
+    await getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin";
   const allowed = rows.filter((r) => isAdmin || r.createdBy === ctx.userId);
   if (allowed.length === 0) {
     throw new PermissionDeniedError(
@@ -676,7 +676,7 @@ export async function shareRevoke(
   for (const row of allowed) {
     if (row.revokedAt) continue;
     // Re-check `revoked_at IS NULL` so a concurrent revoke is not counted twice.
-    const updated = ctx.db
+    const updated = await ctx.db
       .update(schema.shares)
       .set({ revokedAt: now, revokedBy: ctx.userId })
       .where(and(eq(schema.shares.id, row.id), isNull(schema.shares.revokedAt)))

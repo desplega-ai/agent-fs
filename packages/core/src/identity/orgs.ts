@@ -1,8 +1,8 @@
 import { eq, and, sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { creationOrder, schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, ValidationError } from "../errors.js";
-import { createDrive, describeDrives, findSoleAdminDrives, revokeSharesCreatedBy, withWriteLock } from "./drives.js";
+import { createDrive, describeDrives, findSoleAdminDrives, revokeSharesCreatedBy } from "./drives.js";
 import { grantDriveRole, grantOrgRole } from "./grants.js";
 import { assertDriveInOrg, getUserDriveRole, getUserOrgRole } from "./rbac.js";
 import { createPendingInvite, revokeOpenInviteForEmail } from "./invites.js";
@@ -11,37 +11,39 @@ import { revokeGrantedKeys } from "./api-keys.js";
 import type { EmailUser } from "./users.js";
 import type { PendingInviteResult } from "./invites.js";
 
-export function createOrg(
+export async function createOrg(
   db: DB,
   params: { name: string; userId: string; isPersonal?: boolean }
-): { id: string; name: string } {
-  const id = crypto.randomUUID();
-  const now = new Date();
+): Promise<{ id: string; name: string }> {
+  return db.transaction(async (db) => {
+    const id = crypto.randomUUID();
+    const now = new Date();
 
-  db.insert(schema.orgs)
-    .values({
-      id,
-      name: params.name,
-      isPersonal: params.isPersonal ?? false,
-      ownerUserId: params.isPersonal ? params.userId : null,
-      createdAt: now,
-    })
-    .run();
+    await db.insert(schema.orgs)
+      .values({
+        id,
+        name: params.name,
+        isPersonal: params.isPersonal ?? false,
+        ownerUserId: params.isPersonal ? params.userId : null,
+        createdAt: now,
+      })
+      .run();
 
-  // Add creator as admin
-  db.insert(schema.orgMembers)
-    .values({ orgId: id, userId: params.userId, role: "admin" })
-    .run();
+    // Add creator as admin
+    await db.insert(schema.orgMembers)
+      .values({ orgId: id, userId: params.userId, role: "admin" })
+      .run();
 
-  // Create default drive with explicit creator admin membership
-  createDrive(db, {
-    orgId: id,
-    name: "default",
-    isDefault: true,
-    creatorUserId: params.userId,
+    // Create default drive with explicit creator admin membership
+    await createDrive(db, {
+      orgId: id,
+      name: "default",
+      isDefault: true,
+      creatorUserId: params.userId,
+    });
+
+    return { id, name: params.name };
   });
-
-  return { id, name: params.name };
 }
 
 /**
@@ -49,8 +51,8 @@ export function createOrg(
  * members of it, and the user can be a member of other people's personal orgs,
  * so this reads the owner, never membership.
  */
-export function getPersonalOrgId(db: DB, userId: string): string | null {
-  const org = db
+export async function getPersonalOrgId(db: DB, userId: string): Promise<string | null> {
+  const org = await db
     .select({ id: schema.orgs.id })
     .from(schema.orgs)
     .where(and(eq(schema.orgs.ownerUserId, userId), eq(schema.orgs.isPersonal, true)))
@@ -58,11 +60,11 @@ export function getPersonalOrgId(db: DB, userId: string): string | null {
   return org?.id ?? null;
 }
 
-export function listUserOrgs(
+export async function listUserOrgs(
   db: DB,
   userId: string
-): Array<{ id: string; name: string; role: string; isPersonal: boolean }> {
-  const memberships = db
+): Promise<Array<{ id: string; name: string; role: string; isPersonal: boolean }>> {
+  const memberships = await db
     .select({
       orgId: schema.orgMembers.orgId,
       role: schema.orgMembers.role,
@@ -72,6 +74,7 @@ export function listUserOrgs(
     .from(schema.orgMembers)
     .innerJoin(schema.orgs, eq(schema.orgMembers.orgId, schema.orgs.id))
     .where(eq(schema.orgMembers.userId, userId))
+    .orderBy(creationOrder(schema.orgMembers))
     .all();
 
   return memberships.map((m) => ({
@@ -90,8 +93,8 @@ export interface OrgInfo {
   swarmUrl: string | null;
 }
 
-export function getOrg(db: DB, orgId: string): OrgInfo | null {
-  const org = db
+export async function getOrg(db: DB, orgId: string): Promise<OrgInfo | null> {
+  const org = await db
     .select()
     .from(schema.orgs)
     .where(eq(schema.orgs.id, orgId))
@@ -128,20 +131,20 @@ export function parseSwarmUrl(value: unknown): string | null {
 }
 
 /** Set or clear the org's swarm URL. Setting the stored value again is a no-op. */
-export function setOrgSwarmUrl(db: DB, params: { orgId: string; swarmUrl: string | null }): OrgInfo {
-  db.update(schema.orgs)
+export async function setOrgSwarmUrl(db: DB, params: { orgId: string; swarmUrl: string | null }): Promise<OrgInfo> {
+  await db.update(schema.orgs)
     .set({ swarmUrl: params.swarmUrl })
     .where(eq(schema.orgs.id, params.orgId))
     .run();
-  const org = getOrg(db, params.orgId);
+  const org = await getOrg(db, params.orgId);
   if (!org) throw new NotFoundError(`Org not found: ${params.orgId}`);
   return org;
 }
 
-export function listOrgMembers(
+export async function listOrgMembers(
   db: DB,
   orgId: string
-): Array<{ userId: string; email: string; role: string }> {
+): Promise<Array<{ userId: string; email: string; role: string }>> {
   return db
     .select({
       userId: schema.orgMembers.userId,
@@ -151,48 +154,49 @@ export function listOrgMembers(
     .from(schema.orgMembers)
     .innerJoin(schema.users, eq(schema.orgMembers.userId, schema.users.id))
     .where(eq(schema.orgMembers.orgId, orgId))
+    .orderBy(schema.orgMembers.userId)
     .all();
 }
 
-export function updateOrgMemberRole(
+export async function updateOrgMemberRole(
   db: DB,
   params: { orgId: string; userId: string; role: "viewer" | "editor" | "admin" }
-): void {
-  const existing = db
-    .select({ role: schema.orgMembers.role })
-    .from(schema.orgMembers)
-    .where(
-      and(
-        eq(schema.orgMembers.orgId, params.orgId),
-        eq(schema.orgMembers.userId, params.userId)
-      )
-    )
-    .get();
-
-  if (!existing) {
-    throw new Error("Member not found in org");
-  }
-
-  // Guard: if downgrading from admin, ensure at least one admin remains
-  if (existing.role === "admin" && params.role !== "admin") {
-    const adminCount = db
-      .select({ count: sql<number>`count(*)` })
+): Promise<void> {
+  return db.transaction(async (db) => {
+    const existing = await db
+      .select({ role: schema.orgMembers.role })
       .from(schema.orgMembers)
       .where(
         and(
           eq(schema.orgMembers.orgId, params.orgId),
-          eq(schema.orgMembers.role, "admin")
+          eq(schema.orgMembers.userId, params.userId)
         )
       )
-      .get()!.count;
+      .get();
 
-    if (adminCount <= 1) {
-      throw new Error("Cannot remove the last admin from the org");
+    if (!existing) {
+      throw new Error("Member not found in org");
     }
-  }
 
-  db.transaction((tx) => {
-    tx.update(schema.orgMembers)
+    // Guard: if downgrading from admin, ensure at least one admin remains
+    if (existing.role === "admin" && params.role !== "admin") {
+      const adminCount = (await db
+        .select({ count: sql<number>`count(*)` })
+        .from(schema.orgMembers)
+        .where(
+          and(
+            eq(schema.orgMembers.orgId, params.orgId),
+            eq(schema.orgMembers.role, "admin")
+          )
+        )
+        .get())!.count;
+
+      if (adminCount <= 1) {
+        throw new Error("Cannot remove the last admin from the org");
+      }
+    }
+
+    await db.update(schema.orgMembers)
       .set({ role: params.role })
       .where(
         and(
@@ -203,18 +207,18 @@ export function updateOrgMemberRole(
       .run();
     // Keys this user minted for others here were granted on their admin role.
     if (existing.role === "admin" && params.role !== "admin") {
-      revokeGrantedKeys(tx, { reason: "adminDemoted", orgId: params.orgId, userId: params.userId });
+      await revokeGrantedKeys(db, { reason: "adminDemoted", orgId: params.orgId, userId: params.userId });
     }
   });
 }
 
-export function removeOrgMember(
+export async function removeOrgMember(
   db: DB,
   params: { orgId: string; userId: string }
-): void {
-  withWriteLock(db, (tx) => {
+): Promise<void> {
+  return db.transaction(async (tx) => {
     // Guard: cannot remove from personal org
-    const org = tx
+    const org = await tx
       .select({ isPersonal: schema.orgs.isPersonal })
       .from(schema.orgs)
       .where(eq(schema.orgs.id, params.orgId))
@@ -225,7 +229,7 @@ export function removeOrgMember(
     }
 
     // Guard: cannot remove last admin
-    const member = tx
+    const member = await tx
       .select({ role: schema.orgMembers.role })
       .from(schema.orgMembers)
       .where(
@@ -241,7 +245,7 @@ export function removeOrgMember(
     }
 
     if (member.role === "admin") {
-      const adminCount = tx
+      const adminCount = (await tx
         .select({ count: sql<number>`count(*)` })
         .from(schema.orgMembers)
         .where(
@@ -250,7 +254,7 @@ export function removeOrgMember(
             eq(schema.orgMembers.role, "admin")
           )
         )
-        .get()!.count;
+        .get())!.count;
 
       if (adminCount <= 1) {
         throw new Error("Cannot remove the last admin from the org");
@@ -258,7 +262,7 @@ export function removeOrgMember(
     }
 
     // Remove from all drives in this org
-    const orgDrives = tx
+    const orgDrives = await tx
       .select({ id: schema.drives.id })
       .from(schema.drives)
       .where(eq(schema.drives.orgId, params.orgId))
@@ -267,7 +271,7 @@ export function removeOrgMember(
     // Guard: the cascade must not strip a drive of its only admin. Check every
     // drive before the first delete so a refusal leaves no partial removal, and
     // name every drive that blocks it so one retry is enough.
-    const blocking = findSoleAdminDrives(tx, {
+    const blocking = await findSoleAdminDrives(tx, {
       userId: params.userId,
       driveIds: orgDrives.map((d) => d.id),
     });
@@ -279,7 +283,7 @@ export function removeOrgMember(
     }
 
     for (const drive of orgDrives) {
-      tx.delete(schema.driveMembers)
+      await tx.delete(schema.driveMembers)
         .where(
           and(
             eq(schema.driveMembers.driveId, drive.id),
@@ -290,7 +294,7 @@ export function removeOrgMember(
     }
 
     // Remove from org
-    tx.delete(schema.orgMembers)
+    await tx.delete(schema.orgMembers)
       .where(
         and(
           eq(schema.orgMembers.orgId, params.orgId),
@@ -301,8 +305,8 @@ export function removeOrgMember(
 
     // Org-scoped keys die with the membership: the member's own keys for this
     // org, and any key they minted here for someone else as an admin.
-    revokeGrantedKeys(tx, { reason: "memberLeftOrg", orgId: params.orgId, userId: params.userId });
-    revokeSharesCreatedBy(tx, { orgId: params.orgId, userId: params.userId });
+    await revokeGrantedKeys(tx, { reason: "memberLeftOrg", orgId: params.orgId, userId: params.userId });
+    await revokeSharesCreatedBy(tx, { orgId: params.orgId, userId: params.userId });
   });
 }
 
@@ -341,7 +345,7 @@ export type InviteResult = AddedInviteResult | PendingInviteResult;
  * Without `invitedBy` (trusted in-process callers such as seeding and tests)
  * an existing account is added at once and an unknown email is a NotFoundError.
  */
-export function inviteToOrg(
+export async function inviteToOrg(
   db: DB,
   params: {
     orgId: string;
@@ -351,59 +355,58 @@ export function inviteToOrg(
     /** User id of the admin sending the invite. Enables pending invites. */
     invitedBy?: string;
   }
-): InviteResult {
-  const lookup = resolveUserByEmail(db, params.email);
-  if (lookup.kind === "ambiguous") {
-    throw ambiguousEmailError(params.email, lookup.candidates.length);
-  }
-  const user = lookup.kind === "found" ? lookup.user : null;
-  if (!user && !params.invitedBy) {
-    throw new NotFoundError(`User with email ${params.email.trim()} not found`, {
-      suggestion: "The person must register an agent-fs account first",
-    });
-  }
+): Promise<InviteResult> {
+  return db.transaction(async (db) => {
+    const lookup = await resolveUserByEmail(db, params.email);
+    if (lookup.kind === "ambiguous") {
+      throw ambiguousEmailError(params.email, lookup.candidates.length);
+    }
+    const user = lookup.kind === "found" ? lookup.user : null;
+    if (!user && !params.invitedBy) {
+      throw new NotFoundError(`User with email ${params.email.trim()} not found`, {
+        suggestion: "The person must register an agent-fs account first",
+      });
+    }
 
-  const grants = resolveInviteGrants(db, params.orgId, params.role, params.drives);
+    const grants = await resolveInviteGrants(db, params.orgId, params.role, params.drives);
 
-  const isMember = user !== null && getUserOrgRole(db, user.id, params.orgId) !== null;
-  if (!user || (params.invitedBy && !isMember)) {
-    return createPendingInvite(db, {
-      orgId: params.orgId,
-      email: params.email,
-      role: params.role,
-      drives: grants,
-      invitedBy: params.invitedBy!,
-    });
-  }
+    const isMember = user !== null && await getUserOrgRole(db, user.id, params.orgId) !== null;
+    if (!user || (params.invitedBy && !isMember)) {
+      return createPendingInvite(db, {
+        orgId: params.orgId,
+        email: params.email,
+        role: params.role,
+        drives: grants,
+        invitedBy: params.invitedBy!,
+      });
+    }
 
-  // Grants only raise: an existing member's org and drive roles never drop
-  // below what they have, whatever a stale client read told the admin. The
-  // result reports the roles they hold afterwards.
-  const effective = db.transaction((tx) => {
-    const orgRole = grantOrgRole(tx, { orgId: params.orgId, userId: user.id, role: params.role });
-    const held = grants.map((grant) => ({
-      driveId: grant.driveId,
-      role: grantDriveRole(tx, { driveId: grant.driveId, userId: user.id, role: grant.role }).role,
-    }));
+    // Grants only raise: an existing member's org and drive roles never drop
+    // below what they have, whatever a stale client read told the admin. The
+    // result reports the roles they hold afterwards.
+    const orgRole = await grantOrgRole(db, { orgId: params.orgId, userId: user.id, role: params.role });
+    const held: DriveGrant[] = [];
+    for (const { driveId, role } of grants) {
+      held.push({ driveId, role: (await grantDriveRole(db, { driveId, userId: user.id, role })).role });
+    }
 
     // The person registered after an earlier pending invite: this direct add
     // supersedes it, so the old link stops working.
-    revokeOpenInviteForEmail(tx, params.orgId, user.email);
-    return { orgRole, held };
-  });
+    await revokeOpenInviteForEmail(db, params.orgId, user.email);
 
-  return { status: "added", userId: user.id, email: user.email, orgRole: effective.orgRole, drives: effective.held };
+    return { status: "added", userId: user.id, email: user.email, orgRole, drives: held };
+  });
 }
 
 /** Validate and dedupe drive grants, or pick the default drive when omitted. */
-function resolveInviteGrants(
+async function resolveInviteGrants(
   db: DB,
   orgId: string,
   role: MemberRole,
   drives: DriveGrant[] | undefined
-): DriveGrant[] {
+): Promise<DriveGrant[]> {
   if (drives === undefined) {
-    const defaultDrive = db
+    const defaultDrive = await db
       .select({ id: schema.drives.id })
       .from(schema.drives)
       .where(and(eq(schema.drives.orgId, orgId), eq(schema.drives.isDefault, true)))
@@ -413,7 +416,7 @@ function resolveInviteGrants(
   // Last grant wins when a drive is listed twice.
   const grants = [...new Map(drives.map((g) => [g.driveId, g] as const)).values()];
   for (const grant of grants) {
-    assertDriveInOrg(db, { driveId: grant.driveId, orgId });
+    await assertDriveInOrg(db, { driveId: grant.driveId, orgId });
   }
   return grants;
 }
@@ -425,45 +428,48 @@ function resolveInviteGrants(
  * and accounts outside the org get the same 404, so drive admins cannot use
  * this to probe which accounts exist.
  */
-export function addDriveMember(
+export async function addDriveMember(
   db: DB,
   params: {
     orgId: string;
     driveId: string;
     role: MemberRole;
   } & ({ email: string; userId?: undefined } | { userId: string; email?: undefined })
-): { userId: string; email: string; driveId: string; role: MemberRole; created: boolean } {
-  assertDriveInOrg(db, { driveId: params.driveId, orgId: params.orgId });
+): Promise<{ userId: string; email: string; driveId: string; role: MemberRole; created: boolean }> {
+  return db.transaction(async (db) => {
+    await assertDriveInOrg(db, { driveId: params.driveId, orgId: params.orgId });
 
-  let user: EmailUser | null;
-  if (params.userId !== undefined) {
-    user =
-      db
-        .select({ id: schema.users.id, email: schema.users.email })
-        .from(schema.users)
-        .where(eq(schema.users.id, params.userId))
-        .get() ?? null;
-  } else {
-    const lookup = resolveUserByEmail(db, params.email);
-    if (lookup.kind === "ambiguous") {
-      // Report ambiguity only among org members; any account outside the
-      // org stays behind the uniform 404 below.
-      const members = lookup.candidates.filter((u) => getUserOrgRole(db, u.id, params.orgId));
-      if (members.length > 1) throw ambiguousEmailError(params.email, members.length);
+    let user: EmailUser | null;
+    if (params.userId !== undefined) {
+      user =
+        await db
+          .select({ id: schema.users.id, email: schema.users.email })
+          .from(schema.users)
+          .where(eq(schema.users.id, params.userId))
+          .get() ?? null;
+    } else {
+      const lookup = await resolveUserByEmail(db, params.email);
+      if (lookup.kind === "ambiguous") {
+        // Report ambiguity only among org members; any account outside the
+        // org stays behind the uniform 404 below.
+        let members = 0;
+        for (const { id } of lookup.candidates) {
+          if (await getUserOrgRole(db, id, params.orgId)) members++;
+        }
+        if (members > 1) throw ambiguousEmailError(params.email, members);
+      }
+      user = lookup.kind === "found" ? lookup.user : null;
     }
-    user = lookup.kind === "found" ? lookup.user : null;
-  }
 
-  const orgRole = user ? getUserOrgRole(db, user.id, params.orgId) : null;
-  if (!user || !orgRole) {
-    throw new NotFoundError("Not a member of this org", {
-      suggestion: "Ask an org admin to invite them to the org first, and use the account's exact email",
-    });
-  }
+    const orgRole = user ? await getUserOrgRole(db, user.id, params.orgId) : null;
+    if (!user || !orgRole) {
+      throw new NotFoundError("Not a member of this org", {
+        suggestion: "Ask an org admin to invite them to the org first, and use the account's exact email",
+      });
+    }
 
-  const userId = user.id;
-  const { role, created } = db.transaction((tx) =>
-    grantDriveRole(tx, { driveId: params.driveId, userId, role: params.role })
-  );
-  return { userId, email: user.email, driveId: params.driveId, role, created };
+    const userId = user.id;
+    const { role, created } = await grantDriveRole(db, { driveId: params.driveId, userId, role: params.role });
+    return { userId, email: user.email, driveId: params.driveId, role, created };
+  });
 }

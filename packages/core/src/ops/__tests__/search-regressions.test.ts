@@ -5,9 +5,8 @@ import { schema } from "../../db/index.js";
 import { fts } from "../fts.js";
 import { search } from "../search.js";
 import { vecSearch } from "../vec-search.js";
-import { indexFile } from "../../search/fts.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, onPostgres } from "../../test-utils.js";
 
 // The query is e0. A chunk stored as e0 + distance * e1 sits exactly `distance` away.
 const QUERY_VECTOR = new Array<number>(768).fill(0);
@@ -23,8 +22,8 @@ const PROVIDER: EmbeddingProvider = {
   },
 };
 
-function addDrive(db: DB, orgId: string, driveId: string): void {
-  db.insert(schema.drives)
+async function addDrive(db: DB, orgId: string, driveId: string): Promise<void> {
+  await db.insert(schema.drives)
     .values({
       id: driveId,
       orgId,
@@ -35,7 +34,7 @@ function addDrive(db: DB, orgId: string, driveId: string): void {
     .run();
 }
 
-function addFile(
+async function addFile(
   db: DB,
   params: {
     path: string;
@@ -43,9 +42,9 @@ function addFile(
     author: string;
     deleted?: boolean;
   }
-): void {
+): Promise<void> {
   const now = new Date();
-  db.insert(schema.files)
+  await db.insert(schema.files)
     .values({
       path: params.path,
       driveId: params.driveId,
@@ -59,7 +58,7 @@ function addFile(
     .run();
 }
 
-function addChunk(
+async function addChunk(
   db: DB,
   params: {
     path: string;
@@ -69,8 +68,8 @@ function addChunk(
     page?: number;
     kind?: "text" | "image";
   }
-): void {
-  const chunk = db
+): Promise<void> {
+  const chunk = await db
     .insert(schema.contentChunks)
     .values({
       filePath: params.path,
@@ -87,52 +86,40 @@ function addChunk(
   const vector = new Float32Array(768);
   vector[0] = 1;
   vector[1] = params.distance;
-  const raw = (db as any).$client as Database;
-  raw
-    .prepare("INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)")
-    .run(chunk.id, vector);
+  await db.search.insertVectors([{ chunkId: chunk.id, driveId: params.driveId, vector }]);
 }
 
 function captureKnnLimits(db: DB): number[] {
   const limits: number[] = [];
-  const raw = (db as any).$client as Database;
-
-  (db as any).$client = {
-    prepare(sql: string) {
-      const statement = raw.prepare(sql);
-      return {
-        all(...params: unknown[]) {
-          limits.push(params.at(-1) as number);
-          return statement.all(...(params as any[]));
-        },
-      };
-    },
+  const nearest = db.search.nearestChunks.bind(db.search);
+  db.search.nearestChunks = (query, signal) => {
+    limits.push(query.k);
+    return nearest(query, signal);
   };
-
   return limits;
 }
 
 describe("scoped vector search", () => {
   test("returns distinct live files from the active drive in distance order", async () => {
-    const { ctx, db, driveId, orgId, userId } = createTestContext();
+    const { ctx, db, driveId, orgId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     const foreignDriveId = "foreign-drive";
-    addDrive(db, orgId, foreignDriveId);
+    await addDrive(db, orgId, foreignDriveId);
 
-    addFile(db, { path: "/foreign.md", driveId: foreignDriveId, author: userId });
-    addChunk(db, { path: "/foreign.md", driveId: foreignDriveId, distance: 0.01 });
-    addFile(db, { path: "/deleted.md", driveId, author: userId, deleted: true });
-    addChunk(db, { path: "/deleted.md", driveId, distance: 0.02 });
-    addChunk(db, { path: "/missing.md", driveId, distance: 0.03 });
+    await addFile(db, { path: "/foreign.md", driveId: foreignDriveId, author: userId });
+    await addChunk(db, { path: "/foreign.md", driveId: foreignDriveId, distance: 0.01 });
+    await addFile(db, { path: "/deleted.md", driveId, author: userId, deleted: true });
+    await addChunk(db, { path: "/deleted.md", driveId, distance: 0.02 });
+    await addChunk(db, { path: "/missing.md", driveId, distance: 0.03 });
 
-    addFile(db, { path: "/nearest.md", driveId, author: userId });
-    addChunk(db, { path: "/nearest.md", driveId, distance: 0.1, chunkIndex: 0 });
-    addChunk(db, { path: "/nearest.md", driveId, distance: 0.11, chunkIndex: 1 });
-    addChunk(db, { path: "/nearest.md", driveId, distance: 0.12, chunkIndex: 2 });
-    addFile(db, { path: "/second.md", driveId, author: userId });
-    addChunk(db, { path: "/second.md", driveId, distance: 0.2 });
-    addFile(db, { path: "/third.md", driveId, author: userId });
-    addChunk(db, { path: "/third.md", driveId, distance: 0.3 });
+    await addFile(db, { path: "/nearest.md", driveId, author: userId });
+    await addChunk(db, { path: "/nearest.md", driveId, distance: 0.1, chunkIndex: 0 });
+    await addChunk(db, { path: "/nearest.md", driveId, distance: 0.11, chunkIndex: 1 });
+    await addChunk(db, { path: "/nearest.md", driveId, distance: 0.12, chunkIndex: 2 });
+    await addFile(db, { path: "/second.md", driveId, author: userId });
+    await addChunk(db, { path: "/second.md", driveId, distance: 0.2 });
+    await addFile(db, { path: "/third.md", driveId, author: userId });
+    await addChunk(db, { path: "/third.md", driveId, distance: 0.3 });
 
     const first = await vecSearch(ctx, { query: "semantic", limit: 1 });
     expect(first.results.map((item) => item.path)).toEqual(["/nearest.md"]);
@@ -161,13 +148,13 @@ describe("scoped vector search", () => {
   });
 
   test("keeps the best vector page when FTS replaces the PDF snippet", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
-    addFile(db, { path: "/report.pdf", driveId, author: userId });
-    addChunk(db, { path: "/report.pdf", driveId, distance: 0.2, page: 1 });
-    addChunk(db, { path: "/report.pdf", driveId, distance: 0.1, page: 2, chunkIndex: 1 });
-    indexFile(db, { path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
-    indexFile(db, { path: "/keyword-only.pdf", driveId, content: "basalt" });
+    await addFile(db, { path: "/report.pdf", driveId, author: userId });
+    await addChunk(db, { path: "/report.pdf", driveId, distance: 0.2, page: 1 });
+    await addChunk(db, { path: "/report.pdf", driveId, distance: 0.1, page: 2, chunkIndex: 1 });
+    await db.search.putDocument({ path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
+    await db.search.putDocument({ path: "/keyword-only.pdf", driveId, content: "basalt" });
 
     const semantic = await vecSearch(ctx, { query: "basalt" });
     expect(semantic.results[0].page).toBe(2);
@@ -180,13 +167,13 @@ describe("scoped vector search", () => {
   });
 
   test.each([undefined, 2])("image matches retain markers and page %s when FTS also hits", async (page) => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     const path = page ? "/diagram.pdf" : "/diagram.png";
-    addFile(db, { path, driveId, author: userId });
-    addChunk(db, { path, driveId, distance: 0.2, kind: "text", page: 1 });
-    addChunk(db, { path, driveId, distance: 0.1, kind: "image", page, chunkIndex: 1 });
-    indexFile(db, { path, driveId, content: "basalt lighthouse maintenance log" });
+    await addFile(db, { path, driveId, author: userId });
+    await addChunk(db, { path, driveId, distance: 0.2, kind: "text", page: 1 });
+    await addChunk(db, { path, driveId, distance: 0.1, kind: "image", page, chunkIndex: 1 });
+    await db.search.putDocument({ path, driveId, content: "basalt lighthouse maintenance log" });
 
     for (const result of [await vecSearch(ctx, { query: "basalt" }), await search(ctx, { query: "basalt" })]) {
       expect(result.results).toHaveLength(1);
@@ -197,11 +184,11 @@ describe("scoped vector search", () => {
   });
 
   test("stops after an empty round when the drive has few eligible files", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
-    addFile(db, { path: "/only.md", driveId, author: userId });
+    await addFile(db, { path: "/only.md", driveId, author: userId });
     for (let index = 0; index < 5; index++) {
-      addChunk(db, {
+      await addChunk(db, {
         path: "/only.md",
         driveId,
         distance: 0.1 + index / 100,
@@ -218,15 +205,15 @@ describe("scoped vector search", () => {
   });
 
   test("fetches several chunks per wanted file, so files with many chunks need few scans", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     const requested = 32;
 
     for (let fileIndex = 0; fileIndex < requested; fileIndex++) {
       const path = `/file-${fileIndex}.md`;
-      addFile(db, { path, driveId, author: userId });
+      await addFile(db, { path, driveId, author: userId });
       for (let chunkIndex = 0; chunkIndex < requested; chunkIndex++) {
-        addChunk(db, {
+        await addChunk(db, {
           path,
           driveId,
           distance: fileIndex + chunkIndex / 100,
@@ -249,8 +236,8 @@ describe("scoped vector search", () => {
     );
   });
 
-  test("caps every KNN request at the installed extension limit", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+  test.skipIf(onPostgres)("caps every KNN request at the installed extension limit", async () => {
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     const raw = (db as any).$client as Database;
     expect(() =>
@@ -261,8 +248,8 @@ describe("scoped vector search", () => {
         .all(new Float32Array(768), 4097)
     ).toThrow("limit is 4096");
 
-    addFile(db, { path: "/only.md", driveId, author: userId });
-    addChunk(db, { path: "/only.md", driveId, distance: 0.1 });
+    await addFile(db, { path: "/only.md", driveId, author: userId });
+    await addChunk(db, { path: "/only.md", driveId, distance: 0.1 });
     const limits = captureKnnLimits(db);
 
     const startedAt = performance.now();
@@ -280,9 +267,9 @@ describe("scoped vector search", () => {
 
 describe("Hybrid keyword quoting", () => {
   test("doubles embedded quotes and preserves OR semantics", async () => {
-    const { ctx, db, driveId } = createTestContext();
-    indexFile(db, { path: "/alpha.md", driveId, content: "alpha only" });
-    indexFile(db, { path: "/gamma.md", driveId, content: "gamma only" });
+    const { ctx, db, driveId } = await createTestContext();
+    await db.search.putDocument({ path: "/alpha.md", driveId, content: "alpha only" });
+    await db.search.putDocument({ path: "/gamma.md", driveId, content: "gamma only" });
 
     const result = await search(ctx, {
       query: 'alpha "quoted" gamma',
@@ -296,9 +283,9 @@ describe("Hybrid keyword quoting", () => {
   });
 
   test("leaves raw FTS expressions unchanged", async () => {
-    const { ctx, db, driveId } = createTestContext();
-    indexFile(db, { path: "/both.md", driveId, content: "alpha beta" });
-    indexFile(db, { path: "/alpha.md", driveId, content: "alpha only" });
+    const { ctx, db, driveId } = await createTestContext();
+    await db.search.putDocument({ path: "/both.md", driveId, content: "alpha beta" });
+    await db.search.putDocument({ path: "/alpha.md", driveId, content: "alpha only" });
 
     const result = await fts(ctx, { pattern: '"alpha" AND "beta"' });
 
@@ -308,15 +295,15 @@ describe("Hybrid keyword quoting", () => {
 
 describe("Hybrid image scoring", () => {
   test("puts the first vector image before three text files in both lists", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
-    addFile(db, { path: "/logo.png", driveId, author: userId });
-    addChunk(db, { path: "/logo.png", driveId, distance: 0, kind: "image" });
+    await addFile(db, { path: "/logo.png", driveId, author: userId });
+    await addChunk(db, { path: "/logo.png", driveId, distance: 0, kind: "image" });
     for (let i = 1; i <= 3; i++) {
       const path = `/text-${i}.md`;
-      addFile(db, { path, driveId, author: userId });
-      addChunk(db, { path, driveId, distance: i / 10 });
-      indexFile(db, { path, driveId, content: "logo" });
+      await addFile(db, { path, driveId, author: userId });
+      await addChunk(db, { path, driveId, distance: i / 10 });
+      await db.search.putDocument({ path, driveId, content: "logo" });
     }
     const { results } = await search(ctx, { query: "logo" });
     expect(results.map((hit) => hit.path)).toEqual(["/logo.png", "/text-1.md", "/text-2.md", "/text-3.md"]);
@@ -324,12 +311,12 @@ describe("Hybrid image scoring", () => {
   });
 
   test("keeps a low-similarity image below a better vector-only text match", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
-    addFile(db, { path: "/notes.md", driveId, author: userId });
-    addChunk(db, { path: "/notes.md", driveId, distance: 0.7 });
-    addFile(db, { path: "/unrelated.png", driveId, author: userId });
-    addChunk(db, { path: "/unrelated.png", driveId, distance: 0.8, kind: "image" });
+    await addFile(db, { path: "/notes.md", driveId, author: userId });
+    await addChunk(db, { path: "/notes.md", driveId, distance: 0.7 });
+    await addFile(db, { path: "/unrelated.png", driveId, author: userId });
+    await addChunk(db, { path: "/unrelated.png", driveId, distance: 0.8, kind: "image" });
 
     const { results } = await search(ctx, { query: "semantic" });
     expect(results.map((hit) => hit.path)).toEqual(["/notes.md", "/unrelated.png"]);
@@ -338,13 +325,13 @@ describe("Hybrid image scoring", () => {
   });
 
   test("boosts an image just above the similarity floor and not one just below it", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     // Distance 0.78 is similarity 0.6958. Distance 0.79 is similarity 0.6880.
-    addFile(db, { path: "/above.png", driveId, author: userId });
-    addChunk(db, { path: "/above.png", driveId, distance: 0.78, kind: "image" });
-    addFile(db, { path: "/below.png", driveId, author: userId });
-    addChunk(db, { path: "/below.png", driveId, distance: 0.79, kind: "image" });
+    await addFile(db, { path: "/above.png", driveId, author: userId });
+    await addChunk(db, { path: "/above.png", driveId, distance: 0.78, kind: "image" });
+    await addFile(db, { path: "/below.png", driveId, author: userId });
+    await addChunk(db, { path: "/below.png", driveId, distance: 0.79, kind: "image" });
 
     const { results } = await search(ctx, { query: "semantic" });
     expect(results.map((hit) => hit.path)).toEqual(["/above.png", "/below.png"]);
@@ -353,11 +340,11 @@ describe("Hybrid image scoring", () => {
   });
 
   test("preserves both RRF terms when a low-similarity PDF page also matches FTS", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
-    addFile(db, { path: "/report.pdf", driveId, author: userId });
-    addChunk(db, { path: "/report.pdf", driveId, distance: 0.8, kind: "image", page: 2 });
-    indexFile(db, { path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
+    await addFile(db, { path: "/report.pdf", driveId, author: userId });
+    await addChunk(db, { path: "/report.pdf", driveId, distance: 0.8, kind: "image", page: 2 });
+    await db.search.putDocument({ path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
 
     const { results } = await search(ctx, { query: "basalt" });
     expect(results).toHaveLength(1);
@@ -365,15 +352,15 @@ describe("Hybrid image scoring", () => {
   });
 
   test("preserves text scores and order from two-list RRF", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     for (let i = 0; i < 4; i++) {
       const path = `/text-${i}.md`;
-      addFile(db, { path, driveId, author: userId });
-      addChunk(db, { path, driveId, distance: i / 10 });
-      if (i > 0) indexFile(db, { path, driveId, content: "logo ".repeat(i) });
+      await addFile(db, { path, driveId, author: userId });
+      await addChunk(db, { path, driveId, distance: i / 10 });
+      if (i > 0) await db.search.putDocument({ path, driveId, content: "logo ".repeat(i) });
     }
-    indexFile(db, { path: "/keyword.md", driveId, content: "logo" });
+    await db.search.putDocument({ path: "/keyword.md", driveId, content: "logo" });
     const reference = [
       { path: "/text-3.md", score: 0.9765625 },
       { path: "/text-2.md", score: 0.9760624679979518 },
@@ -388,13 +375,13 @@ describe("Hybrid image scoring", () => {
   });
 
   test("returns the same first three results for limits 3 and 30", async () => {
-    const { ctx, db, driveId, userId } = createTestContext();
+    const { ctx, db, driveId, userId } = await createTestContext();
     ctx.embeddingProvider = PROVIDER;
     for (let i = 0; i < 35; i++) {
       const path = `/text-${i}.md`;
-      addFile(db, { path, driveId, author: userId });
-      addChunk(db, { path, driveId, distance: i / 100 });
-      if (i >= 20) indexFile(db, { path, driveId, content: "logo ".repeat(i - 19) });
+      await addFile(db, { path, driveId, author: userId });
+      await addChunk(db, { path, driveId, distance: i / 100 });
+      if (i >= 20) await db.search.putDocument({ path, driveId, content: "logo ".repeat(i - 19) });
     }
     const small = await search(ctx, { query: "logo", limit: 3 });
     const large = await search(ctx, { query: "logo", limit: 30 });
@@ -403,8 +390,8 @@ describe("Hybrid image scoring", () => {
   });
 
   test("marks keyword-only hits as text without a provider", async () => {
-    const { ctx, db, driveId } = createTestContext();
-    indexFile(db, { path: "/keyword.md", driveId, content: "logo" });
+    const { ctx, db, driveId } = await createTestContext();
+    await db.search.putDocument({ path: "/keyword.md", driveId, content: "logo" });
     const { results } = await search(ctx, { query: "logo" });
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ path: "/keyword.md", kind: "text", score: 1 });

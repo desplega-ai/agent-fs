@@ -7,7 +7,7 @@ import { createTestContext } from "../../test-utils.js";
 
 describe("diff line numbers", () => {
   test("changes carry oldLine/newLine so callers can remap line ranges", async () => {
-    const { ctx } = createTestContext({ versioningEnabled: true });
+    const { ctx } = await createTestContext({ versioningEnabled: true });
     const v1 = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].join("\n");
     await dispatchOp(ctx, "write", { path: "/lines.txt", content: v1 });
     // Insert two lines above "c" and drop "h".
@@ -29,8 +29,9 @@ describe("diff line numbers", () => {
   });
 });
 
+const { ctx } = await createTestContext({ versioningEnabled: true });
+
 describe("diff of two versions", () => {
-  const { ctx } = createTestContext({ versioningEnabled: true });
   let files = 0;
   async function diffOf(before: string, after: string) {
     const path = `/d${files++}.txt`;
@@ -91,7 +92,7 @@ describe("diff of two versions", () => {
 
 describe("diff source", () => {
   test("content path reports source=content", async () => {
-    const { ctx } = createTestContext({ versioningEnabled: true });
+    const { ctx } = await createTestContext({ versioningEnabled: true });
     await dispatchOp(ctx, "write", { path: "/s.txt", content: "alpha" });
     await dispatchOp(ctx, "write", { path: "/s.txt", content: "beta" });
 
@@ -101,7 +102,7 @@ describe("diff source", () => {
   });
 
   test("write pair without versioning reports none, not a clean diff", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/w.txt", content: "alpha" });
     await dispatchOp(ctx, "write", { path: "/w.txt", content: "beta" });
 
@@ -111,7 +112,7 @@ describe("diff source", () => {
   });
 
   test("write pair whose content fetch throws reports none", async () => {
-    const { ctx, s3 } = createTestContext({ versioningEnabled: true });
+    const { ctx, s3 } = await createTestContext({ versioningEnabled: true });
     await dispatchOp(ctx, "write", { path: "/f.txt", content: "alpha" });
     await dispatchOp(ctx, "write", { path: "/f.txt", content: "beta" });
     s3.getObject = async () => {
@@ -124,7 +125,7 @@ describe("diff source", () => {
   });
 
   test("edit without versioning reports the stored summary", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/e.txt", content: "alpha" });
     await dispatchOp(ctx, "edit", { path: "/e.txt", old_string: "alpha", new_string: "beta" });
 
@@ -139,7 +140,7 @@ describe("diff source", () => {
 
 describe("comment quote anchors", () => {
   test("stores the quote and reports the anchor version number", async () => {
-    const { ctx } = createTestContext({ versioningEnabled: true });
+    const { ctx } = await createTestContext({ versioningEnabled: true });
     await dispatchOp(ctx, "write", { path: "/doc.md", content: "one\ntwo\nthree" });
     await dispatchOp(ctx, "write", { path: "/doc.md", content: "one\ntwo\nthree\nfour" });
 
@@ -164,7 +165,7 @@ describe("comment quote anchors", () => {
   });
 
   test("comments without a quote keep today's shape", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/old.md", content: "x" });
     await dispatchOp(ctx, "comment-add", { path: "/old.md", body: "legacy", quotedContent: "x" });
     const { comments } = await commentList(ctx, { path: "/old.md" });
@@ -173,7 +174,7 @@ describe("comment quote anchors", () => {
   });
 
   test("caps stored quote lengths instead of rejecting", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/long.md", content: "x" });
     const added = await dispatchOp(ctx, "comment-add", {
       path: "/long.md",

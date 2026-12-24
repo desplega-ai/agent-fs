@@ -559,7 +559,7 @@ async function runOp(
   // RBAC check — enforced at the core dispatcher level
   if (!opts?.skipAuth) {
     const requiredRole = getRequiredRole(opName);
-    checkPermission(ctx.db, {
+    await checkPermission(ctx.db, {
       userId: ctx.userId,
       driveId: ctx.driveId,
       requiredRole,

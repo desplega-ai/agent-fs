@@ -76,7 +76,7 @@ describe("detectSqlFormat", () => {
 
 describe("sql op", () => {
   test("queries a csv referenced by path literal", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
 
     const result = await sql(ctx, {
@@ -91,7 +91,7 @@ describe("sql op", () => {
   });
 
   test("path literal without leading slash resolves too", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     const result = await sql(ctx, {
       query: "SELECT name FROM 'data/sales.csv' ORDER BY id LIMIT 1",
@@ -100,7 +100,7 @@ describe("sql op", () => {
   });
 
   test("named table bindings and cross-format join", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     const fixtures = await makeBinaryFixtures();
     try {
@@ -121,7 +121,7 @@ describe("sql op", () => {
   });
 
   test("tsv, json and ndjson formats", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/d/x.tsv", content: "id\tname\n1\taa\n2\tbb\n" });
     await write(ctx, { path: "/d/x.json", content: '[{"id":1},{"id":2},{"id":3}]' });
     await write(ctx, { path: "/d/x.ndjson", content: '{"id":1}\n{"id":2}\n' });
@@ -135,7 +135,7 @@ describe("sql op", () => {
   });
 
   test("xlsx via excel extension", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const fixtures = await makeBinaryFixtures();
     try {
       await writeRaw(ctx, { path: "/d/report.xlsx", bytes: fixtures.xlsx });
@@ -152,7 +152,7 @@ describe("sql op", () => {
   });
 
   test("sqlite database exposes tables under the binding name", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const fixtures = await makeBinaryFixtures();
     try {
       await writeRaw(ctx, { path: "/d/app.db", bytes: fixtures.sqlite });
@@ -171,7 +171,7 @@ describe("sql op", () => {
   });
 
   test("format override makes a .txt document queryable", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/logs/data.txt", content: "a,b\n1,2\n3,4\n" });
     const result = await sql(ctx, {
       query: "SELECT sum(a) AS s FROM logs",
@@ -181,7 +181,7 @@ describe("sql op", () => {
   });
 
   test("gzipped csv", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const gz = Bun.gzipSync(new TextEncoder().encode(CSV));
     await writeRaw(ctx, { path: "/d/sales.csv.gz", bytes: new Uint8Array(gz) });
     const result = await sql(ctx, {
@@ -191,7 +191,7 @@ describe("sql op", () => {
   });
 
   test("maxRows truncation", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     const result = await sql(ctx, {
       query: "SELECT * FROM '/data/sales.csv'",
@@ -203,14 +203,14 @@ describe("sql op", () => {
   });
 
   test("queries without any document references work", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const result = await sql(ctx, { query: "SELECT 1 + 1 AS two" });
     expect(result.rows).toEqual([{ two: 2 }]);
     expect(result.files).toEqual([]);
   });
 
   test("multi-statement queries return the last result", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     const result = await sql(ctx, {
       query:
@@ -220,7 +220,7 @@ describe("sql op", () => {
   });
 
   test("value conversion: bigint, decimal, timestamp, list, struct, blob", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const result = await sql(ctx, {
       query:
         "SELECT 9007199254740993::BIGINT AS big, 42::BIGINT AS small, 1.5::DECIMAL(10,2) AS dec, " +
@@ -237,7 +237,7 @@ describe("sql op", () => {
   });
 
   test("value conversion: nested, empty and null lists and structs", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const result = await sql(ctx, {
       query: `SELECT * FROM (VALUES
         ([[1, NULL], [], NULL], {'a': [1, 2], 'b': {'c': ['x', NULL]}}, [{'k': 1::BIGINT}, NULL], [1, 2]::INTEGER[2], MAP {'m': [1]}, row([1], 2)),
@@ -267,7 +267,7 @@ describe("sql op", () => {
     // file's stored path looks like. `collectBindings` normalizes bound
     // table paths to "/data/sales.csv" before the DB lookup; `findFile` must
     // still resolve the un-prefixed row rather than 404.
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "data/sales.csv", content: CSV });
     const result = await sql(ctx, {
       query: "SELECT count(*) AS n FROM t",
@@ -277,7 +277,7 @@ describe("sql op", () => {
   });
 
   test("bare path literal resolves when the file was written without a leading slash", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "data/sales.csv", content: CSV });
     const result = await sql(ctx, {
       query: "SELECT count(*) AS n FROM '/data/sales.csv'",
@@ -286,46 +286,41 @@ describe("sql op", () => {
   });
 
   test("binding a missing file throws NotFound", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(
-      sql(ctx, { query: "SELECT * FROM x", tables: { x: "/nope.csv" } })
-    ).rejects.toThrow(/File not found/);
+      sql(ctx, { query: "SELECT * FROM x", tables: { x: "/nope.csv" } })).rejects.toThrow(/File not found/);
   });
 
   test("invalid table names are rejected", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(
-      sql(ctx, { query: "SELECT 1", tables: { "bad-name": "/a.csv" } })
-    ).rejects.toThrow(/Invalid table name/);
+      sql(ctx, { query: "SELECT 1", tables: { "bad-name": "/a.csv" } })).rejects.toThrow(/Invalid table name/);
   });
 
   test("sandbox: local filesystem reads are blocked", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     await expect(
-      sql(ctx, { query: "SELECT * FROM read_csv('/etc/passwd')" })
-    ).rejects.toThrow(/disabled|access/i);
+      sql(ctx, { query: "SELECT * FROM read_csv('/etc/passwd')" })).rejects.toThrow(/disabled|access/i);
   });
 
   test("sandbox: COPY out is blocked", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     await expect(
       sql(ctx, {
         query: "COPY (SELECT * FROM '/data/sales.csv') TO '/tmp/exfil.csv'",
-      })
-    ).rejects.toThrow(/disabled|access/i);
+      })).rejects.toThrow(/disabled|access/i);
   });
 
   test("sandbox: configuration cannot be unlocked", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(
-      sql(ctx, { query: "SET enable_external_access=true; SELECT 1" })
-    ).rejects.toThrow(/locked/i);
+      sql(ctx, { query: "SET enable_external_access=true; SELECT 1" })).rejects.toThrow(/locked/i);
   });
 
   test("sandbox: sqlite escape via ATTACH is blocked even when sqlite docs are bound", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const fixtures = await makeBinaryFixtures();
     try {
       await writeRaw(ctx, { path: "/d/app.db", bytes: fixtures.sqlite });
@@ -335,28 +330,25 @@ describe("sql op", () => {
         sql(ctx, {
           query: "ATTACH '/tmp/whatever.db' AS evil (TYPE sqlite); SELECT 1",
           tables: { app: "/d/app.db" },
-        })
-      ).rejects.toThrow();
+        })).rejects.toThrow();
       await expect(
         sql(ctx, {
           query: "SELECT * FROM sqlite_scan('/tmp/whatever.db', 'x')",
           tables: { app: "/d/app.db" },
-        })
-      ).rejects.toThrow();
+        })).rejects.toThrow();
     } finally {
       fixtures.cleanup();
     }
   });
 
   test("sandbox: http(s) reads are blocked", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(
-      sql(ctx, { query: "SELECT * FROM read_csv('https://example.com/x.csv')" })
-    ).rejects.toThrow();
+      sql(ctx, { query: "SELECT * FROM read_csv('https://example.com/x.csv')" })).rejects.toThrow();
   });
 
   test("unknown path literals are left alone and fail with a helpful suggestion", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     try {
       await sql(ctx, { query: "SELECT * FROM '/missing/file.csv'" });
       throw new Error("expected sql to throw");
@@ -367,7 +359,7 @@ describe("sql op", () => {
   });
 
   test("string literals that are not documents stay untouched", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     const result = await sql(ctx, {
       query: "SELECT count(*) AS n FROM '/data/sales.csv' WHERE name <> 'other.csv'",
@@ -376,7 +368,7 @@ describe("sql op", () => {
   });
 
   test("a bound path used as a value (not a table) is not rewritten", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedCsv(ctx);
     // '/data/sales.csv' appears in both FROM (table) and WHERE (value) position.
     // Only the FROM occurrence must become the table; the predicate stays a string.
@@ -388,7 +380,7 @@ describe("sql op", () => {
   });
 
   test("gzip suffix is honored even when the format is overridden", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const gz = Bun.gzipSync(new TextEncoder().encode("a,b\n1,2\n3,4\n"));
     await writeRaw(ctx, { path: "/d/log.txt.gz", bytes: new Uint8Array(gz) });
     const result = await sql(ctx, {
@@ -399,7 +391,7 @@ describe("sql op", () => {
   });
 
   test("duplicate result columns are preserved (uniquified)", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const result = await sql(ctx, { query: "SELECT 1 AS id, 2 AS id" });
     expect(result.columns.map((c) => c.name)).toEqual(["id", "id_2"]);
     expect(result.rows).toEqual([{ id: 1, id_2: 2 }]);
@@ -415,7 +407,7 @@ describe("sql glob reads", () => {
   }
 
   test("a glob literal reads every match as one table", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     await write(ctx, { path: "/lake/other/z.csv", content: "id,amount\n9,900\n" });
     const result = await sql(ctx, {
@@ -434,7 +426,7 @@ describe("sql glob reads", () => {
   });
 
   test("tables on one glob match it against the drive once, and each reads it its own way", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     const select = spyOn(ctx.db, "select");
     const lookups = async (tables: SqlParams["tables"], query: string) => {
@@ -460,7 +452,7 @@ describe("sql glob reads", () => {
   });
 
   test("** crosses folders and ? matches one character", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     await write(ctx, { path: "/lake/deep/x/y.csv", content: "id,amount\n5,50\n" });
     const deep = await sql(ctx, { query: "SELECT sum(amount) AS total FROM '/lake/**/*.csv'" });
@@ -470,7 +462,7 @@ describe("sql glob reads", () => {
   });
 
   test("a glob that matches nothing fails as not found", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     try {
       await sql(ctx, { query: "SELECT * FROM '/lake/tasks/*.parquet'" });
@@ -482,7 +474,7 @@ describe("sql glob reads", () => {
   });
 
   test("a glob over mixed formats is refused", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/mixed/a.csv", content: "id\n1\n" });
     await write(ctx, { path: "/mixed/b.json", content: '[{"id":2}]' });
     try {
@@ -497,7 +489,7 @@ describe("sql glob reads", () => {
   test("a glob over more files than the cap is refused", async () => {
     process.env.AGENT_FS_SQL_MAX_GLOB_FILES = "3";
     try {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       for (let i = 0; i < 4; i++) {
         await write(ctx, { path: `/many/f${i}.csv`, content: `id\n${i}\n` });
       }
@@ -513,7 +505,7 @@ describe("sql glob reads", () => {
   });
 
   test("the default cap refuses a 201-file glob", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     for (let i = 0; i < 201; i++) {
       await write(ctx, { path: `/wide/f${i}.csv`, content: `id\n${i}\n` });
     }
@@ -523,7 +515,7 @@ describe("sql glob reads", () => {
   });
 
   test("an escape attempt normalizes and stays inside the drive", async () => {
-    const { ctx, s3, orgId } = createTestContext();
+    const { ctx, s3, orgId } = await createTestContext();
     await write(ctx, { path: "/root.csv", content: "id\n1\n" });
     // Objects outside this drive, in the same store, must never be read.
     await s3.putObject(`${orgId}/drives/other-drive/secret.csv`, "id\n999\n");
@@ -541,7 +533,7 @@ describe("sql glob reads", () => {
   });
 
   test("includeFilename adds drive paths, never temp paths", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     const result = await sql(ctx, {
       query: "SELECT filename, sum(amount) AS total FROM t GROUP BY filename ORDER BY filename",
@@ -556,7 +548,7 @@ describe("sql glob reads", () => {
   });
 
   test("without includeFilename a glob adds no filename column", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     const result = await sql(ctx, {
       query: "SELECT * FROM t ORDER BY id",
@@ -566,7 +558,7 @@ describe("sql glob reads", () => {
   });
 
   test("xlsx and parquet globs union per file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const fixtures = await makeBinaryFixtures();
     try {
       await writeRaw(ctx, { path: "/x/a.xlsx", bytes: fixtures.xlsx });
@@ -589,23 +581,21 @@ describe("sql glob reads", () => {
   });
 
   test("a glob over databases is refused", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const fixtures = await makeBinaryFixtures();
     try {
       await writeRaw(ctx, { path: "/dbs/a.db", bytes: fixtures.sqlite });
       await expect(
-        sql(ctx, { query: "SELECT 1", tables: { d: "/dbs/*.db" } })
-      ).rejects.toThrow(/Glob reads support/);
+        sql(ctx, { query: "SELECT 1", tables: { d: "/dbs/*.db" } })).rejects.toThrow(/Glob reads support/);
     } finally {
       fixtures.cleanup();
     }
   });
 
   test("the sandbox stays locked after a glob read", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedTasks(ctx);
     await expect(
-      sql(ctx, { query: "SELECT * FROM '/lake/tasks/*.csv'; SELECT * FROM read_csv('/etc/passwd')" })
-    ).rejects.toThrow(/disabled|access/i);
+      sql(ctx, { query: "SELECT * FROM '/lake/tasks/*.csv'; SELECT * FROM read_csv('/etc/passwd')" })).rejects.toThrow(/disabled|access/i);
   });
 });

@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { CREATE_TABLES_SQL, WEBHOOK_DELIVERIES_PRUNE_INDEX_SQL, WEBHOOKS_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL, WEBHOOK_DELIVERIES_PRUNE_INDEX_SQL, WEBHOOKS_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 import { createDatabase } from "../index.js";
 import { createTestContext } from "../../test-utils.js";
 
@@ -121,8 +121,8 @@ test("createDatabase on a pre-webhooks DB file adds both tables and the partial 
   }
 });
 
-test("deleting a subscription cascades its deliveries; one delivery per (subscription, event)", () => {
-  const { db, userId, orgId, driveId } = createTestContext();
+test("deleting a subscription cascades its deliveries; one delivery per (subscription, event)", async () => {
+  const { db, userId, orgId, driveId } = await createTestContext();
   const raw = db.$client;
   const now = Date.now();
   const insertSub = raw.prepare(
@@ -151,8 +151,8 @@ test("deleting a subscription cascades its deliveries; one delivery per (subscri
   expect(left).toEqual([{ id: "d3" }]);
 });
 
-test("status and disabled_reason are constrained", () => {
-  const { db, userId, orgId } = createTestContext();
+test("status and disabled_reason are constrained", async () => {
+  const { db, userId, orgId } = await createTestContext();
   const raw = db.$client;
   const now = Date.now();
   expect(() =>

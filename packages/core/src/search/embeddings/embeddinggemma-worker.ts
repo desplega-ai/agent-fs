@@ -1,4 +1,4 @@
-import { workerSearch } from "../cancellation.js";
+import { workerSearch } from "@/storage/cancellation.js";
 import { join } from "node:path";
 import { getHome } from "../../config.js";
 import { EmbeddingProviderError } from "../../errors.js";

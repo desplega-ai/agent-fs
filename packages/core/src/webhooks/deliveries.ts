@@ -89,13 +89,13 @@ export function decodeDeliveriesCursor(cursor: string): DeliveriesCursor {
  * drive, then authorize on the subscription's scope (the same rule as the
  * hook). Anything out of scope is NotFoundError, the same as a missing id.
  */
-export function getScopedDelivery(
+export async function getScopedDelivery(
   ctx: OpContext,
   deliveryId: string
-): { delivery: WebhookDeliveryRow; subscription: WebhookSubscriptionRow } {
+): Promise<{ delivery: WebhookDeliveryRow; subscription: WebhookSubscriptionRow }> {
   const d = schema.webhookDeliveries;
   const s = schema.webhookSubscriptions;
-  const found = ctx.db
+  const found = await ctx.db
     .select({ delivery: d, subscription: s })
     .from(d)
     .innerJoin(s, eq(s.id, d.subscriptionId))
@@ -108,6 +108,6 @@ export function getScopedDelivery(
       suggestion: "Run webhook-deliveries <webhook-id> to see a hook's deliveries",
     });
   }
-  authorizeWebhookScope(ctx, scopeOf(found.subscription));
+  await authorizeWebhookScope(ctx, scopeOf(found.subscription));
   return found;
 }

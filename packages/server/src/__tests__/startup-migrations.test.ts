@@ -34,9 +34,9 @@ describe("startup path normalization migration", () => {
       );
 
       const db = createDatabase(join(home, "agent-fs.db"));
-      const { user, apiKey } = createUser(db, { email: "startup@test.local" });
-      const orgId = listUserOrgs(db, user.id)[0].id;
-      const driveId = listDrives(db, orgId)[0].id;
+      const { user, apiKey } = await createUser(db, { email: "startup@test.local" });
+      const orgId = (await listUserOrgs(db, user.id))[0].id;
+      const driveId = (await listDrives(db, orgId))[0].id;
       const sqlite = (db as any).$client as Database;
       sqlite
         .query(
@@ -131,8 +131,8 @@ describe("startup path normalization migration", () => {
     15_000
   );
 
-  test("runs during daemon startup and logs a summary", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("runs during daemon startup and logs a summary", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = (db as any).$client as Database;
     sqlite
       .query(
@@ -166,8 +166,8 @@ describe("startup path normalization migration", () => {
     expect(errors).toEqual([]);
   });
 
-  test("logs a failure and lets startup continue with unchanged data", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("logs a failure and lets startup continue with unchanged data", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = (db as any).$client as Database;
     sqlite
       .query(

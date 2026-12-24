@@ -8,6 +8,8 @@
 // What it touches:
 //   - root package.json
 //   - packages/cli/package.json
+//   - packages/storage/package.json
+//   - packages/storage-sqlite/package.json
 //   - packages/core/package.json
 //   - packages/server/package.json
 //   - packages/mcp/package.json
@@ -47,6 +49,8 @@ const positional = args.filter((a) => !a.startsWith("--"));
 // source of truth; these follow it.
 const subpackages = [
   "packages/cli/package.json",
+  "packages/storage/package.json",
+  "packages/storage-sqlite/package.json",
   "packages/core/package.json",
   "packages/server/package.json",
   "packages/mcp/package.json",

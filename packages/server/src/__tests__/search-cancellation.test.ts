@@ -3,7 +3,7 @@ import { createTestContext } from "../../../core/src/test-utils.js";
 import { createApp } from "../app.js";
 
 test.each(["search", "vec-search"])("HTTP disconnect cancels %s inference", async (op) => {
-  const { db, s3, apiKey, orgId, driveId } = createTestContext();
+  const { db, s3, apiKey, orgId, driveId } = await createTestContext();
   const started = Promise.withResolvers<void>();
   const cancelled = Promise.withResolvers<void>();
   const app = createApp(db, s3, {

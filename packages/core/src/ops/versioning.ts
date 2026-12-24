@@ -1,4 +1,5 @@
 import { eq, and, sql, desc, notInArray } from "drizzle-orm";
+import { isUniqueViolation } from "@/storage";
 import { schema } from "../db/index.js";
 import type { OpContext } from "./types.js";
 import { stripLeadingSlash } from "./paths.js";
@@ -24,7 +25,7 @@ export async function getNextVersion(
   ctx: OpContext,
   path: string
 ): Promise<number> {
-  const result = ctx.db
+  const result = await ctx.db
     .select({ maxVersion: sql<number>`MAX(version)` })
     .from(schema.fileVersions)
     .where(
@@ -53,11 +54,11 @@ export interface HeadVersionRow {
   createdAt: Date;
 }
 
-export function getHeadVersionRow(
+export async function getHeadVersionRow(
   ctx: Pick<OpContext, "db" | "driveId">,
   path: string
-): HeadVersionRow | null {
-  const row = ctx.db
+): Promise<HeadVersionRow | null> {
+  const row = await ctx.db
     .select({
       version: schema.fileVersions.version,
       contentHash: schema.fileVersions.contentHash,
@@ -100,7 +101,7 @@ export async function assertExpectedVersion(
   path: string,
   expectedVersion: number | undefined
 ): Promise<number> {
-  const head = ctx.db
+  const head = await ctx.db
     .select({
       version: schema.fileVersions.version,
       operation: schema.fileVersions.operation,
@@ -143,7 +144,7 @@ export async function getHeadContentHash(
   ctx: OpContext,
   path: string
 ): Promise<string | null> {
-  const result = ctx.db
+  const result = await ctx.db
     .select({ contentHash: schema.fileVersions.contentHash })
     .from(schema.fileVersions)
     .where(
@@ -164,17 +165,17 @@ export async function getHeadContentHash(
  * A versioning backend keeps every version, so all version sizes count;
  * otherwise only live files count, minus the paths this write replaces.
  */
-export function assertDriveBudget(ctx: OpContext, addedBytes: number, replacedPaths: string[]): void {
+export async function assertDriveBudget(ctx: OpContext, addedBytes: number, replacedPaths: string[]): Promise<void> {
   const max = getMaxDriveBytes();
   if (max === undefined) return;
   // shortcut: sums rows on every write (no drive_id index on file_versions); add a running counter if this shows up in profiles.
   const row = ctx.s3.capabilities.versioning
-    ? ctx.db
+    ? await ctx.db
         .select({ n: sql<number>`COALESCE(SUM(${schema.fileVersions.size}), 0)` })
         .from(schema.fileVersions)
         .where(eq(schema.fileVersions.driveId, ctx.driveId))
         .get()
-    : ctx.db
+    : await ctx.db
         .select({ n: sql<number>`COALESCE(SUM(${schema.files.size}), 0)` })
         .from(schema.files)
         .where(and(
@@ -196,18 +197,16 @@ export function assertDriveBudget(ctx: OpContext, addedBytes: number, replacedPa
 /**
  * Create a version record and update file metadata.
  *
- * The version-row insert + files-row upsert run inside a single SQLite
- * transaction so the unique-index conflict (path, drive_id, version)
- * becomes a single atomic failure surface — closing the TOCTOU window
- * left open by the two separate `getNextVersion()` calls in callers
- * like `write.ts`.
+ * Reading the next version number, the version-row insert and the files-row
+ * upsert run inside a single transaction, so two writers cannot both take the
+ * same number.
  *
  * The same transaction enqueues the `file.changed` webhook deliveries, so
  * they commit or roll back with the version row. So does the work of the
- * optional `inSameCommit`, which must be synchronous. Every commit is an fsync
- * that stops the event loop, so an op puts its other rows there.
+ * optional `inSameCommit`, which does database work only and may run more than
+ * once. Every commit is an fsync, so an op puts its other rows there.
  *
- * A `SQLITE_CONSTRAINT_UNIQUE` violation on `file_versions` is mapped
+ * A unique violation on `file_versions` is mapped
  * to `EditConflictError` so concurrent writers see the same conflict
  * shape that the app-layer `expectedVersion` check produces.
  */
@@ -224,22 +223,23 @@ export async function createVersion(
     contentType?: string;
     contentHash?: string;
   },
-  inSameCommit?: () => void
+  inSameCommit?: () => Promise<void>
 ): Promise<number> {
   // Invalidate after storage writes but before recording the version, so failed
-  // SQLite writes cannot leave a stale listing cached.
+  // database writes cannot leave a stale listing cached.
   invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
 
-  const version = await getNextVersion(ctx, params.path);
   const now = new Date();
 
-  // Wrap the version insert + files upsert in a single SQLite transaction.
-  // drizzle's bun-sqlite `transaction` is sync — all queries inside are sync too.
+  let version = 0;
   let queued = 0;
   try {
-    queued = ctx.db.transaction((tx) => {
+    queued = await ctx.db.transaction(async (tx) => {
+      // Read in the transaction, so no other writer can take the same number.
+      version = await getNextVersion(ctx, params.path);
+
       // Insert version record
-      tx.insert(schema.fileVersions)
+      await tx.insert(schema.fileVersions)
         .values({
           path: params.path,
           driveId: ctx.driveId,
@@ -257,7 +257,7 @@ export async function createVersion(
         .run();
 
       // Upsert file metadata
-      const existing = tx
+      const existing = await tx
         .select()
         .from(schema.files)
         .where(
@@ -269,7 +269,7 @@ export async function createVersion(
         .get();
 
       if (existing) {
-        tx.update(schema.files)
+        await tx.update(schema.files)
           .set({
             size: params.size ?? existing.size,
             contentType: params.contentType ?? existing.contentType,
@@ -286,7 +286,7 @@ export async function createVersion(
           )
           .run();
       } else {
-        tx.insert(schema.files)
+        await tx.insert(schema.files)
           .values({
             path: params.path,
             driveId: ctx.driveId,
@@ -301,10 +301,10 @@ export async function createVersion(
           .run();
       }
 
-      inSameCommit?.();
+      await inSameCommit?.();
 
       return enqueueFileWebhooks(
-        { ...ctx, db: tx as unknown as typeof ctx.db },
+        ctx,
         {
           path: params.path,
           version,
@@ -314,16 +314,11 @@ export async function createVersion(
           at: now,
         }
       );
-    });
-  } catch (err: any) {
-    // Map SQLite UNIQUE(path, drive_id, version) failures from concurrent
-    // writers to EditConflictError. Both bun:sqlite (SQLiteError) and the
-    // underlying libsqlite surface the constraint name in the message.
-    const msg = String(err?.message ?? "");
-    if (
-      msg.includes("UNIQUE constraint failed") &&
-      msg.includes("file_versions")
-    ) {
+      // The number it read is safe in a snapshot: file_versions holds each one once.
+    }, { snapshot: true });
+  } catch (err) {
+    // Map UNIQUE(path, drive_id, version) failures from concurrent writers to EditConflictError.
+    if (isUniqueViolation(err, "file_versions")) {
       throw new EditConflictError(
         `Concurrent write detected for ${params.path}: version ${version} already exists`,
         {

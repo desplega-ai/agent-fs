@@ -1,12 +1,11 @@
 import type { OpContext, CpParams, CpResult } from "./types.js";
 import {
   getS3Key,
-  createVersion,
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
 import { copiedMimeType, htmlPageText } from "./mime.js";
-import { indexBytesForSearch } from "./search-index.js";
+import { createIndexedVersion } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
@@ -47,9 +46,9 @@ export async function cp(
       }
       throw err;
     }
-    assertDriveBudget(ctx, head.size, [to]);
+    await assertDriveBudget(ctx, head.size, [to]);
     const contentType = copiedMimeType(head.contentType, to);
-    return withStorageIntent(ctx, [{ path: to, op: "cp", message: `Copied from ${from}` }], async () => {
+    return withStorageIntent(ctx, [{ path: to, op: "cp", message: `Copied from ${from}` }], async (settle) => {
       const copyResult = await ctx.s3.copyObject(
         fromKey,
         toKey,
@@ -61,8 +60,8 @@ export async function cp(
       const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: true });
       const page = body ? await htmlPageText(body, contentType) : undefined;
 
-      // 3. Create version on new path
-      const version = await createVersion(ctx, {
+      // 3. Create version on new path and index it
+      const version = await createIndexedVersion(ctx, {
         path: to,
         s3VersionId: copyResult.versionId ?? "",
         operation: "write",
@@ -71,9 +70,7 @@ export async function cp(
         etag: copyResult.etag,
         contentType,
         contentHash,
-      });
-
-      await indexBytesForSearch(ctx, to, body ?? new Uint8Array(), contentType, page);
+      }, body ?? new Uint8Array(), settle, page);
 
       return { from, to, version };
     });

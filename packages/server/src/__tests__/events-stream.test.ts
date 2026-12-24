@@ -66,14 +66,14 @@ async function waitForCleanup(listeners: Set<symbol>, expected = 0) {
 }
 
 describe("drive stream over HTTP", () => {
-  let fixture: ReturnType<typeof createTestContext>;
+  let fixture: Awaited<ReturnType<typeof createTestContext>>;
   let server: ReturnType<typeof Bun.serve> | undefined;
   let url: string;
   let subscriptions: ReturnType<typeof trackSubscriptions>;
   let controllers: AbortController[];
 
-  beforeEach(() => {
-    fixture = createTestContext();
+  beforeEach(async () => {
+    fixture = await createTestContext();
     subscriptions = trackSubscriptions();
     controllers = [];
     const app = createApp(fixture.db, fixture.s3);
@@ -135,7 +135,7 @@ describe("drive stream over HTTP", () => {
   });
 
   test("non-members receive the same 404 as raw files", async () => {
-    const outsider = core.createUser(fixture.db, { email: "outsider@example.com" });
+    const outsider = await core.createUser(fixture.db, { email: "outsider@example.com" });
     const streamResponse = await open(outsider.apiKey);
     const rawResponse = await fetch(`${url}/orgs/${fixture.orgId}/drives/${fixture.driveId}/files/a.md/raw`, {
       headers: { Authorization: `Bearer ${outsider.apiKey}` },
@@ -224,7 +224,7 @@ describe("drive stream over HTTP", () => {
 
 describe("drive stream cleanup without sockets", () => {
   test("body cancellation and request abort both remove listeners and release slots", async () => {
-    const fixture = createTestContext();
+    const fixture = await createTestContext();
     const app = createApp(fixture.db, fixture.s3);
     const subscriptions = trackSubscriptions();
     const path = `/orgs/${fixture.orgId}/drives/${fixture.driveId}/events`;
@@ -255,8 +255,8 @@ describe("drive stream cleanup without sockets", () => {
   });
 
   test("the cap applies per user across drives and releases after cancellation", async () => {
-    const fixture = createTestContext();
-    const otherDrive = core.createDrive(fixture.db, { orgId: fixture.orgId, name: "Other", creatorUserId: fixture.userId });
+    const fixture = await createTestContext();
+    const otherDrive = await core.createDrive(fixture.db, { orgId: fixture.orgId, name: "Other", creatorUserId: fixture.userId });
     const app = createApp(fixture.db, fixture.s3);
     const subscriptions = trackSubscriptions();
     const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
@@ -272,7 +272,7 @@ describe("drive stream cleanup without sockets", () => {
         await stream.next();
       }
       expect((await open(otherDrive.id)).status).toBe(429);
-      const outsider = core.createUser(fixture.db, { email: "outsider@example.com" });
+      const outsider = await core.createUser(fixture.db, { email: "outsider@example.com" });
       expect((await open(fixture.driveId, outsider.apiKey)).status).toBe(404);
       const missingKey = await app.request(`/orgs/${fixture.orgId}/drives/${fixture.driveId}/events`);
       expect(missingKey.status).toBe(401);
@@ -289,7 +289,7 @@ describe("drive stream cleanup without sockets", () => {
   });
 
   test("a stream whose client stops reading closes while a reading stream gets every event", async () => {
-    const fixture = createTestContext();
+    const fixture = await createTestContext();
     const app = createApp(fixture.db, fixture.s3);
     const subscriptions = trackSubscriptions();
     const open = async () => frames(await app.request(`/orgs/${fixture.orgId}/drives/${fixture.driveId}/events`, {
@@ -325,7 +325,7 @@ describe("drive stream cleanup without sockets", () => {
   }, 20_000);
 
   test("membership revocation closes the stream on the next heartbeat", async () => {
-    const fixture = createTestContext();
+    const fixture = await createTestContext();
     const subscriptions = trackSubscriptions();
     const app = new Hono<AppEnv>();
     app.use("*", authMiddleware(fixture.db));
@@ -337,10 +337,10 @@ describe("drive stream cleanup without sockets", () => {
       const stream = frames(response);
       expect(await stream.next()).toStartWith("event: ready\n");
       // Revoking the drive's only admin is refused, so a second admin goes first.
-      const { user: other } = core.createUser(fixture.db, { email: "other-admin@example.com" });
-      core.setDriveMember(fixture.db, { driveId: fixture.driveId, userId: other.id, role: "admin" });
-      core.removeDriveMember(fixture.db, { driveId: fixture.driveId, userId: fixture.userId });
-      expect((await stream.reader.read()).done).toBe(true);
+      const { user: other } = await core.createUser(fixture.db, { email: "other-admin@example.com" });
+      await core.setDriveMember(fixture.db, { driveId: fixture.driveId, userId: other.id, role: "admin" });
+      await core.removeDriveMember(fixture.db, { driveId: fixture.driveId, userId: fixture.userId });
+      await readToEnd(stream.reader);
       await waitForCleanup(subscriptions.listeners);
     } finally {
       subscriptions.restore();

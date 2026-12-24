@@ -41,8 +41,8 @@ class VersionedPrefixS3 extends MockS3Client {
   }
 }
 
-function setup() {
-  const t = createTestContext({ versioningEnabled: true });
+async function setup() {
+  const t = await createTestContext({ versioningEnabled: true });
   const s3 = new VersionedPrefixS3();
   const ctx: OpContext = { ...t.ctx, s3 };
   return { ctx, s3 };
@@ -55,7 +55,7 @@ async function names(ctx: OpContext, path: string): Promise<string[]> {
 
 describe("ls on a versioned bucket", () => {
   test("the mock reports a prefix that holds only deleted objects, as MinIO does", async () => {
-    const { ctx, s3 } = setup();
+    const { ctx, s3 } = await setup();
     await dispatchOp(ctx, "write", { path: "/tmp-folder/sub/a.txt", content: "x" });
     await dispatchOp(ctx, "rm", { path: "/tmp-folder/sub/a.txt" });
     const root = getS3Key(ctx.orgId, ctx.driveId, "/");
@@ -64,7 +64,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder emptied by rm disappears from ls and resolves to nothing", async () => {
-    const { ctx } = setup();
+    const { ctx } = await setup();
     await dispatchOp(ctx, "write", { path: "/tmp-folder/sub/a.txt", content: "x" });
     await dispatchOp(ctx, "write", { path: "/keep.md", content: "k" });
     await dispatchOp(ctx, "rm", { path: "/tmp-folder/sub/a.txt" });
@@ -76,7 +76,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder emptied by mv disappears and the destination folder shows", async () => {
-    const { ctx } = setup();
+    const { ctx } = await setup();
     await dispatchOp(ctx, "write", { path: "/tmp-folder/sub/a.txt", content: "x" });
     await dispatchOp(ctx, "mv", { from: "/tmp-folder/sub/a.txt", to: "/other/a.txt" });
 
@@ -85,7 +85,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder that still holds one live file stays listed", async () => {
-    const { ctx } = setup();
+    const { ctx } = await setup();
     await dispatchOp(ctx, "write", { path: "/docs/a.md", content: "a" });
     await dispatchOp(ctx, "write", { path: "/docs/deep/b.md", content: "b" });
     await dispatchOp(ctx, "rm", { path: "/docs/a.md" });
@@ -96,7 +96,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder whose objects have no database row stays listed", async () => {
-    const { ctx, s3 } = setup();
+    const { ctx, s3 } = await setup();
     await s3.putObject(getS3Key(ctx.orgId, ctx.driveId, "/imported/raw.bin"), "raw");
 
     expect(await names(ctx, "/")).toEqual(["directory:imported"]);
@@ -104,7 +104,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder with a live database row costs no storage read", async () => {
-    const { ctx, s3 } = setup();
+    const { ctx, s3 } = await setup();
     await dispatchOp(ctx, "write", { path: "/a/x.md", content: "x" });
     await dispatchOp(ctx, "write", { path: "/b/y.md", content: "y" });
     const list = spyOn(s3, "listObjects");
@@ -114,7 +114,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("the star on a folder emptied by rm is dropped", async () => {
-    const { ctx } = setup();
+    const { ctx } = await setup();
     await dispatchOp(ctx, "write", { path: "/tmp-folder/sub/a.txt", content: "x" });
     await dispatchOp(ctx, "favorite-add", { path: "/tmp-folder" });
     await dispatchOp(ctx, "rm", { path: "/tmp-folder/sub/a.txt" });
@@ -124,7 +124,7 @@ describe("ls on a versioned bucket", () => {
   });
 
   test("a folder name that sorts next to a sibling's is judged by its own files", async () => {
-    const { ctx } = setup();
+    const { ctx } = await setup();
     // `/ab` and `/a0` must not count as files under `/a/`.
     await dispatchOp(ctx, "write", { path: "/a/x.md", content: "x" });
     await dispatchOp(ctx, "write", { path: "/ab/y.md", content: "y" });

@@ -7,12 +7,12 @@ import { authMiddleware } from "../middleware/auth.js";
 import { eventRoutes } from "../routes/events.js";
 import type { AppEnv } from "../types.js";
 
-let fixture: ReturnType<typeof createTestContext>;
+let fixture: Awaited<ReturnType<typeof createTestContext>>;
 let app: ReturnType<typeof createApp>;
 let path: string;
 const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
-beforeEach(() => {
-  fixture = createTestContext();
+beforeEach(async () => {
+  fixture = await createTestContext();
   app = createApp(fixture.db, fixture.s3);
   path = `/orgs/${fixture.orgId}/drives/${fixture.driveId}`;
 });
@@ -53,7 +53,7 @@ const payload = (frame: string) => JSON.parse(frame.split("\n").find((line) => l
 
 describe("presence routes", () => {
   test("PUT GET DELETE, profile identity, stripped keys and idempotent DELETE", async () => {
-    updateProfile(fixture.db, fixture.userId, { displayName: "Alice" });
+    await updateProfile(fixture.db, fixture.userId, { displayName: "Alice" });
     const put = await req("/presence/session-a", "PUT", { ...state, userId: "spoof", displayName: "spoof" });
     expect(put.status).toBe(200);
     const { session } = await put.json();
@@ -76,7 +76,7 @@ describe("presence routes", () => {
   });
 
   test("non-members receive the same 404 as other drive routes", async () => {
-    const outsider = createUser(fixture.db, { email: "outsider@example.com" });
+    const outsider = await createUser(fixture.db, { email: "outsider@example.com" });
     const raw = await (await req("/files/a.md/raw", "GET", undefined, outsider.apiKey)).json();
     for (const method of ["GET", "PUT", "DELETE"]) {
       const res = await req(method === "GET" ? "/presence" : "/presence/session-a", method, method === "PUT" ? state : undefined, outsider.apiKey);
@@ -86,8 +86,8 @@ describe("presence routes", () => {
   });
 
   test("a viewer can publish but cannot replace, delete or bind another user's session", async () => {
-    const other = createUser(fixture.db, { email: "viewer@example.com" });
-    inviteToOrg(fixture.db, { orgId: fixture.orgId, email: other.user.email, role: "viewer" });
+    const other = await createUser(fixture.db, { email: "viewer@example.com" });
+    await inviteToOrg(fixture.db, { orgId: fixture.orgId, email: other.user.email, role: "viewer" });
     expect((await req("/presence/session-b", "PUT", state, other.apiKey)).status).toBe(200);
     await req("/presence/session-a", "PUT", state);
     for (const method of ["PUT", "DELETE"]) {

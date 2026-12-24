@@ -15,11 +15,11 @@ const FILE = Buffer.alloc(48 * 1024 * 1024, "0123456789abcdef");
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** The app over `s3`, on a real socket: a client that disconnects is part of what is tested. */
-function serve(s3: StorageAdapter) {
+async function serve(s3: StorageAdapter) {
   const db = createTestDb();
-  const { user, apiKey } = createUser(db, { email: "stream@example.com" });
-  const orgId = listUserOrgs(db, user.id)[0].id;
-  const driveId = listDrives(db, orgId)[0].id;
+  const { user, apiKey } = await createUser(db, { email: "stream@example.com" });
+  const orgId = (await listUserOrgs(db, user.id))[0].id;
+  const driveId = (await listDrives(db, orgId))[0].id;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createApp(db, s3).fetch });
   const request = (path: string, init: RequestInit = {}) =>
     fetch(`http://127.0.0.1:${server.port}${path}`, { ...init, headers: { Authorization: `Bearer ${apiKey}`, ...(init.headers as Record<string, string>) } });
@@ -39,7 +39,7 @@ async function until(done: () => boolean) {
 
 describe("GET /raw of a large file on S3", () => {
   let storage: http.Server;
-  let app: ReturnType<typeof serve>;
+  let app: Awaited<ReturnType<typeof serve>>;
   let sent = 0;
   let open = 0;
   let stallAt = Number.POSITIVE_INFINITY;
@@ -76,7 +76,7 @@ describe("GET /raw of a large file on S3", () => {
       secretAccessKey: "s",
     });
     (s3 as unknown as { chunkWaitMs: number }).chunkWaitMs = 300;
-    app = serve(s3);
+    app = await serve(s3);
   });
   afterAll(() => {
     app.server.stop(true);
@@ -138,7 +138,7 @@ describe("GET /raw of a large file on S3", () => {
 
 describe("a large file on the local backend", () => {
   let root: string;
-  let app: ReturnType<typeof serve>;
+  let app: Awaited<ReturnType<typeof serve>>;
   let share: { sharePath: string; id: string };
 
   beforeAll(async () => {
@@ -151,7 +151,7 @@ describe("a large file on the local backend", () => {
       expect(got.body.length).toBeLessThanOrEqual(1024 * 1024);
       return got;
     };
-    app = serve(s3);
+    app = await serve(s3);
     await app.op({ op: "write", path: "/v.mp4", content: "x" });
     await s3.putObject(app.key("/v.mp4"), FILE, undefined, "video/mp4");
     share = await app.op({ op: "share-create", path: "/v.mp4" }) as typeof share;

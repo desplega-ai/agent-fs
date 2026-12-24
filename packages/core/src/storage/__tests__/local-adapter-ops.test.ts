@@ -24,7 +24,7 @@ describe("LocalStorageAdapter — op-level versioning (full tier)", () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "afs-local-ops-"));
-    const base = createTestContext();
+    const base = await createTestContext();
     ctx = {
       ...base.ctx,
       s3: new LocalStorageAdapter({ root }),

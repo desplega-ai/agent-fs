@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { OpContext } from "../ops/types.js";
 import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { toUnitVector } from "./vectors.js";
-import { waitForSearch } from "./cancellation.js";
+import { waitForSearch } from "@/storage/cancellation.js";
 
 const MAX_QUERIES = 64;
 interface Entry {

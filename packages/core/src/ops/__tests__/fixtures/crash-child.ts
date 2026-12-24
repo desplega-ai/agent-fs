@@ -21,9 +21,9 @@ import type { OpContext } from "../../types.js";
 const [dbPath, root, scenario] = process.argv.slice(2);
 const db = createDatabase(dbPath);
 const s3 = new LocalStorageAdapter({ root });
-const { user } = createUser(db, { email: "crash@example.com" });
-const orgId = listUserOrgs(db, user.id)[0].id;
-const driveId = listDrives(db, orgId)[0].id;
+const { user } = await createUser(db, { email: "crash@example.com" });
+const orgId = (await listUserOrgs(db, user.id))[0].id;
+const driveId = (await listDrives(db, orgId))[0].id;
 const ctx: OpContext = { db, s3, orgId, driveId, userId: user.id };
 
 if (scenario !== "new") await write(ctx, { path: "/f.txt", content: "old content" });

@@ -41,7 +41,7 @@ describe("storage deadline", () => {
   });
 
   test("a busy server does not fail a write that storage took", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     setWriteDeadlineMsForTests(200);
     const put = s3.putObject.bind(s3);
     s3.putObject = async (...args) => {

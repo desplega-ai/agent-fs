@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { EmbeddingProvider } from "../search/embeddings/provider.js";
@@ -35,34 +35,30 @@ const inflight = new Set<number>();
 export async function withStorageIntent<T>(
   ctx: OpContext,
   entries: Array<{ path: string; op: IntentOp; message?: string }>,
-  fn: (settle: () => void) => Promise<T>
+  fn: (settle: () => Promise<void>) => Promise<T>
 ): Promise<T> {
   const createdAt = new Date();
-  const ids = ctx.db.transaction((tx) =>
-    entries.map((e) =>
-      tx.insert(schema.storageIntents)
-        .values({
-          orgId: ctx.orgId,
-          driveId: ctx.driveId,
-          path: e.path,
-          op: e.op,
-          author: ctx.userId,
-          message: e.message ?? null,
-          createdAt,
-        })
-        .returning({ id: schema.storageIntents.id })
-        .get().id
-    )
-  );
+  const rows = await ctx.db.insert(schema.storageIntents)
+    .values(entries.map((e) => ({
+      orgId: ctx.orgId,
+      driveId: ctx.driveId,
+      path: e.path,
+      op: e.op,
+      author: ctx.userId,
+      message: e.message ?? null,
+      createdAt,
+    })))
+    .returning({ id: schema.storageIntents.id });
+  const ids = rows.map((row) => row.id);
   for (const id of ids) inflight.add(id);
   let settled = false;
-  const settle = () => {
-    ctx.db.delete(schema.storageIntents).where(inArray(schema.storageIntents.id, ids)).run();
+  const settle = async () => {
+    await ctx.db.delete(schema.storageIntents).where(ctx.db.oneOf(schema.storageIntents.id, ids)).run();
     settled = true;
   };
   try {
     const result = await fn(settle);
-    if (!settled) settle();
+    if (!settled) await settle();
     return result;
   } finally {
     // A failed op keeps its rows: the storage call may have landed anyway (a
@@ -72,13 +68,14 @@ export async function withStorageIntent<T>(
 }
 
 /** True when an op on `path` failed or crashed midway, so storage may hold other bytes than the head version row says. */
-export function hasStorageIntent(ctx: Pick<OpContext, "db" | "driveId">, path: string): boolean {
-  return ctx.db
+export async function hasStorageIntent(ctx: Pick<OpContext, "db" | "driveId">, path: string): Promise<boolean> {
+  const open = await ctx.db
     .select({ id: schema.storageIntents.id })
     .from(schema.storageIntents)
     .where(and(eq(schema.storageIntents.driveId, ctx.driveId), eq(schema.storageIntents.path, path)))
     .limit(1)
-    .get() !== undefined;
+    .get();
+  return open !== undefined;
 }
 
 /** Resolves once no op in this process is between its storage call and its commit. */
@@ -123,7 +120,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
     } catch (err) {
       if (!isNotFound(err)) throw err;
     }
-    const head = ctx.db
+    const head = await ctx.db
       .select({
         operation: schema.fileVersions.operation,
         contentHash: schema.fileVersions.contentHash,
@@ -149,7 +146,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
       if (row.op === "rm") await finishRemove(ctx, path);
       // shortcut: a recovered mv source skips favoritesAfterMove, so its stars are dropped, not moved; carry the destination in the intent if that matters.
       else if (row.op === "mv") await favoritesAfterRemove(ctx, path);
-      clearSearchData(ctx, path, "all");
+      await clearSearchData(ctx, path, "all");
     } else {
       const contentHash = createHash("sha256").update(obj.body).digest("hex");
       const matches = live && (await headDescribes(ctx, row, head, obj, contentHash));
@@ -171,7 +168,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
       }
       await indexBytesForSearch(ctx, path, obj.body, contentType, page);
     }
-    ctx.db.delete(schema.storageIntents).where(eq(schema.storageIntents.id, row.id)).run();
+    await ctx.db.delete(schema.storageIntents).where(eq(schema.storageIntents.id, row.id)).run();
     return outcome;
   });
 }
@@ -213,11 +210,11 @@ export function reconcileStorageIntents(
 ): Promise<number> {
   sweeping ??= (async () => {
     const cutoff = new Date(Date.now() - (opts.olderThanMs ?? 0));
-    const rows = deps.db
+    const rows = (await deps.db
       .select()
       .from(schema.storageIntents)
       .where(lte(schema.storageIntents.createdAt, cutoff))
-      .all()
+      .all())
       .filter((r) => !inflight.has(r.id));
     let settled = 0;
     for (const row of rows) {

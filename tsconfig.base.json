@@ -13,6 +13,10 @@
     "sourceMap": true,
     "types": ["bun-types"],
     "paths": {
+      "@/storage": ["./packages/storage/src/index.ts"],
+      "@/storage/*": ["./packages/storage/src/*"],
+      "@/storage-sqlite": ["./packages/storage-sqlite/src/index.ts"],
+      "@/storage-sqlite/*": ["./packages/storage-sqlite/src/*"],
       "@/core": ["./packages/core/src/index.ts"],
       "@/core/*": ["./packages/core/src/*"],
       "@/server": ["./packages/server/src/index.ts"],

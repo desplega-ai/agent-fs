@@ -21,12 +21,12 @@ const segments = (key: string, s3Prefix: string) =>
   key.slice(s3Prefix.length).split("/").filter(Boolean);
 
 /** How many live files lie more than `depth` levels below the directory prefix `dir` (ends in `/`). */
-function countDeeperFiles(ctx: OpContext, dir: string, depth: number): number {
+async function countDeeperFiles(ctx: OpContext, dir: string, depth: number): Promise<number> {
   const { path } = schema.files;
   const levels = dir.split("/").length - 2 + depth;
   // The literal terms match the partial live-file index, so SQLite reads index
   // entries only. The upper bound is `dir` with its last `/` bumped to `0`.
-  return ctx.db
+  const row = await ctx.db
     .select({ count: sql<number>`count(*)` })
     .from(schema.files)
     .where(and(
@@ -36,7 +36,8 @@ function countDeeperFiles(ctx: OpContext, dir: string, depth: number): number {
       sql`${schema.files.isDeleted} = 0 and ${path} not like '%/'`,
       sql`length(${path}) - length(replace(${path}, '/', '')) > ${levels}`,
     ))
-    .get()!.count;
+    .get();
+  return row!.count;
 }
 
 /**
@@ -52,7 +53,7 @@ async function listToDepth(
   depth: number
 ): Promise<S3Object[]> {
   const local = ctx.s3 instanceof LocalStorageAdapter;
-  const budget = (countDeeperFiles(ctx, prefix, depth) / 1000) * LISTINGS_PER_1000_FILES[local ? "local" : "bucket"];
+  const budget = ((await countDeeperFiles(ctx, prefix, depth)) / 1000) * LISTINGS_PER_1000_FILES[local ? "local" : "bucket"];
 
   const found: S3Object[] = [];
   let listings = 0;
@@ -63,7 +64,7 @@ async function listToDepth(
     const results = await readFolders(level, (folder) => ctx.s3.listObjects(folder, { delimiter: "/" }));
 
     const prefixes = results.flatMap((result) => result.prefixes);
-    const unproven = foldersWithoutLiveRow(ctx, prefixes);
+    const unproven = await foldersWithoutLiveRow(ctx, prefixes);
     listings += unproven.length;
     if (listings > budget) return (await ctx.s3.listObjects(s3Prefix)).objects;
     const folders = await liveFolderPrefixes(ctx, prefixes, unproven);
@@ -97,7 +98,7 @@ export async function tree(
     .map((object) => segments(object.key, s3Prefix))
     .filter((parts) => parts.length <= depth)
     .map((parts) => prefix + parts.join("/"))));
-  const dbFileMap = liveFileMetadata(ctx.db, ctx.driveId, paths);
+  const dbFileMap = await liveFileMetadata(ctx.db, ctx.driveId, paths);
 
   // Build tree from flat S3 keys
   const root: TreeEntry[] = [];

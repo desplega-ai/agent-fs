@@ -9,7 +9,6 @@ import { createTestContext } from "../../test-utils.js";
 import { createUser } from "../../identity/users.js";
 import { listDrives } from "../../identity/drives.js";
 import { listUserOrgs } from "../../identity/orgs.js";
-import { indexFile, removeFromIndex } from "../../search/fts.js";
 import { grep } from "../grep.js";
 import type { OpContext } from "../types.js";
 
@@ -19,7 +18,7 @@ afterEach(() => {
 });
 
 /** The same documents in a file-backed drive (the worker reads) and an in-memory one (rows are posted). */
-function setup(docs: Array<[string, string]>) {
+async function setup(docs: Array<[string, string]>) {
   const dir = mkdtempSync(join(tmpdir(), "agent-fs-grep-"));
   const db = createDatabase(join(dir, "agent-fs.db"));
   const sqlite = (db as unknown as { $client: Database }).$client;
@@ -27,16 +26,16 @@ function setup(docs: Array<[string, string]>) {
     sqlite.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const drive = (email: string) => {
-    const { user } = createUser(db, { email });
-    const orgId = listUserOrgs(db, user.id)[0].id;
-    return { orgId, driveId: listDrives(db, orgId)[0].id, userId: user.id };
+  const drive = async (email: string) => {
+    const { user } = await createUser(db, { email });
+    const orgId = (await listUserOrgs(db, user.id))[0].id;
+    return { orgId, driveId: (await listDrives(db, orgId))[0].id, userId: user.id };
   };
-  const memory = createTestContext().ctx;
-  const file: OpContext = { ...memory, db, ...drive("a@example.test") };
-  const other: OpContext = { ...memory, db, ...drive("b@example.test") };
+  const memory = (await createTestContext()).ctx;
+  const file: OpContext = { ...memory, db, ...await drive("a@example.test") };
+  const other: OpContext = { ...memory, db, ...await drive("b@example.test") };
   for (const ctx of [file, memory]) {
-    for (const [path, content] of docs) indexFile(ctx.db, { path, driveId: ctx.driveId, content });
+    for (const [path, content] of docs) await ctx.db.search.putDocument({ path, driveId: ctx.driveId, content });
   }
   return { file, memory, other, sqlite };
 }
@@ -60,7 +59,7 @@ describe("grep reads the index inside its worker", () => {
   ];
 
   test("same matches as posting the rows, without a main-thread read", async () => {
-    const { file, memory, sqlite } = setup(DOCS);
+    const { file, memory, sqlite } = await setup(DOCS);
     forbidMainThreadRead(sqlite);
     for (const path of ["/", "/a_b", "/docs", "/Docs/", "/top.txt", "/nothing"]) {
       for (const pattern of ["beta", "^beta$", "^$", "語", "(alpha|gamma)", "absent"]) {
@@ -75,18 +74,18 @@ describe("grep reads the index inside its worker", () => {
   });
 
   test("sees the latest write and delete, and never another drive", async () => {
-    const { file, other } = setup([["/a.md", "before"]]);
-    indexFile(other.db, { path: "/secret.md", driveId: other.driveId, content: "before after" });
-    indexFile(file.db, { path: "/a.md", driveId: file.driveId, content: "after" });
+    const { file, other } = await setup([["/a.md", "before"]]);
+    await other.db.search.putDocument({ path: "/secret.md", driveId: other.driveId, content: "before after" });
+    await file.db.search.putDocument({ path: "/a.md", driveId: file.driveId, content: "after" });
     expect((await grep(file, { path: "/", pattern: "before" })).matches).toEqual([]);
     expect((await grep(file, { path: "/", pattern: "after" })).matches.map((m) => m.path)).toEqual(["/a.md"]);
-    removeFromIndex(file.db, { path: "/a.md", driveId: file.driveId });
+    await file.db.search.deleteDocument({ path: "/a.md", driveId: file.driveId });
     expect((await grep(file, { path: "/", pattern: "after" })).matches).toEqual([]);
   });
 
   test("the time limit holds, and a pattern that is still running does not hold the write-ahead log", async () => {
     const slow = "a".repeat(22) + "!";
-    const { file, sqlite } = setup([
+    const { file, sqlite } = await setup([
       ["/endless/one.txt", "a".repeat(40) + "!"],
       ...Array.from({ length: 400 }, (_, i): [string, string] => [`/slow/${i}.txt`, slow]),
     ]);
@@ -98,7 +97,7 @@ describe("grep reads the index inside its worker", () => {
     }
     // An open read in the abandoned worker would make this report busy = 1.
     sqlite.exec("PRAGMA busy_timeout = 0");
-    indexFile(file.db, { path: "/later.md", driveId: file.driveId, content: "later" });
+    await file.db.search.putDocument({ path: "/later.md", driveId: file.driveId, content: "later" });
     expect(sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
   }, 15_000);
 });

@@ -1,5 +1,5 @@
 import type { OpContext } from "./types.js";
-import { runFts, type FtsMatch } from "../search/fts-worker.js";
+import type { KeywordHit } from "@/storage";
 import { withLeadingSlash } from "./paths.js";
 import { ValidationError } from "../errors.js";
 
@@ -26,9 +26,9 @@ export async function fts(
   params: FtsParams
 ): Promise<FtsResult> {
   const started = performance.now();
-  let results: FtsMatch[];
+  let results: KeywordHit[];
   try {
-    results = await runFts(ctx.db, {
+    results = await ctx.db.search.keywordSearch({
       pattern: params.pattern,
       driveId: ctx.driveId,
       pathPrefix: params.path ? withLeadingSlash(params.path) : undefined,

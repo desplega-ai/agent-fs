@@ -1,9 +1,8 @@
 import { expect, test, spyOn } from "bun:test";
 import type OpenAI from "openai";
-import type { Database } from "bun:sqlite";
 import { OpenRouterEmbeddingProvider } from "../embeddings/openrouter.js";
 import { EmbeddingProviderError } from "../../errors.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 import { write } from "../../ops/write.js";
 import { vecSearch } from "../../ops/vec-search.js";
 import { embeddingFormat, prepareEmbeddingMigrationWithWarmup, runPendingEmbeddings } from "../embedding-migration.js";
@@ -89,11 +88,11 @@ test("OpenRouter rejects duplicate document indices", async () => {
 });
 
 test("OpenRouter model changes reindex existing files and resume after restart", async () => {
-  const { ctx, db, s3 } = createTestContext();
-  const sqlite = (db as any).$client as Database;
+  const { ctx, db, s3 } = await createTestContext();
+  const raw = rawDb(db);
   const provider = new OpenRouterEmbeddingProvider("router-test-key");
   const changed = new OpenRouterEmbeddingProvider("router-test-key", "openai/text-embedding-3-large");
-  const status = () => (sqlite.prepare("SELECT embedding_status AS status FROM files WHERE path = '/cats.md'").get() as { status: string }).status;
+  const status = async () => (await raw.prepare("SELECT embedding_status AS status FROM files WHERE path = '/cats.md'").get() as { status: string }).status;
   for (const p of [provider, changed]) {
     mockTransport(p, async (request) => {
       const { input } = await request.json();
@@ -103,28 +102,28 @@ test("OpenRouter model changes reindex existing files and resume after restart",
   }
   try {
     await write(ctx, { path: "/cats.md", content: "Cats are small furry pets." });
-    expect(await prepareEmbeddingMigrationWithWarmup(sqlite, provider)).toBe(true);
+    expect(await prepareEmbeddingMigrationWithWarmup(db, provider)).toBe(true);
     expect((await runPendingEmbeddings(db, s3, provider)).indexed).toBe(1);
-    expect(status()).toBe("indexed");
-    expect(await prepareEmbeddingMigrationWithWarmup(sqlite, provider)).toBe(false);
+    expect(await status()).toBe("indexed");
+    expect(await prepareEmbeddingMigrationWithWarmup(db, provider)).toBe(false);
     expect(embeddingFormat(changed)).not.toBe(embeddingFormat(provider));
-    expect(await prepareEmbeddingMigrationWithWarmup(sqlite, changed)).toBe(true);
-    expect(status()).toBe("pending");
+    expect(await prepareEmbeddingMigrationWithWarmup(db, changed)).toBe(true);
+    expect(await status()).toBe("pending");
     // A second startup sees the same format but still resumes pending work.
-    expect(await prepareEmbeddingMigrationWithWarmup(sqlite, changed)).toBe(true);
+    expect(await prepareEmbeddingMigrationWithWarmup(db, changed)).toBe(true);
     expect((await runPendingEmbeddings(db, s3, changed)).indexed).toBe(1);
     expect((await vecSearch({ ...ctx, embeddingProvider: changed }, { query: "pets" })).results[0].path).toBe("/cats.md");
 
     mockTransport(provider, () => Response.json({ data: [{ index: 0, embedding: [1, 2] }] }));
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect(await prepareEmbeddingMigrationWithWarmup(sqlite, provider)).toBe(false);
-      expect(status()).toBe("indexed");
-      expect(sqlite.prepare("SELECT value FROM meta WHERE key = 'embedding_format'").get()).toEqual({ value: embeddingFormat(changed) });
+      expect(await prepareEmbeddingMigrationWithWarmup(db, provider)).toBe(false);
+      expect(await status()).toBe("indexed");
+      expect(await raw.prepare("SELECT value FROM meta WHERE key = 'embedding_format'").get()).toEqual({ value: embeddingFormat(changed) });
     } finally {
       error.mockRestore();
     }
   } finally {
-    sqlite.close();
+    await db.close();
   }
 });

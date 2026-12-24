@@ -12,13 +12,13 @@ import { presignedUrlDeadline } from "../share.js";
 
 const MiB = 1024 * 1024;
 
-async function start(ctx: ReturnType<typeof createTestContext>["ctx"], path: string, size: number) {
+async function start(ctx: Awaited<ReturnType<typeof createTestContext>>["ctx"], path: string, size: number) {
   return (await dispatchOp(ctx, "upload-start", { path, size })) as { uploadId: string; partSize: number; partCount: number };
 }
 
 describe("multipart upload ops", () => {
   test("start, parts, finish stores a versioned, hashed, searchable file", async () => {
-    const { ctx, s3 } = createTestContext({ versioningEnabled: true });
+    const { ctx, s3 } = await createTestContext({ versioningEnabled: true });
     await dispatchOp(ctx, "write", { path: "/big.txt", content: "old needle" });
     const { uploadId, partSize, partCount } = await start(ctx, "/big.txt", 12);
     expect(partSize).toBe(32 * MiB);
@@ -49,7 +49,7 @@ describe("multipart upload ops", () => {
     const saved = process.env.AGENT_FS_MAX_UPLOAD_BYTES;
     process.env.AGENT_FS_MAX_UPLOAD_BYTES = "4";
     try {
-      const { ctx, s3 } = createTestContext();
+      const { ctx, s3 } = await createTestContext();
       await dispatchOp(ctx, "write", { path: "/v.txt", content: "oldtoken" });
       const { uploadId } = await start(ctx, "/v.txt", 8);
       s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/v.txt"), uploadId, 1, "newtoken");
@@ -70,7 +70,7 @@ describe("multipart upload ops", () => {
   ])("finish reads the object once, $name", async ({ cap, streamed }) => {
     const saved = process.env.AGENT_FS_MAX_UPLOAD_BYTES;
     if (cap) process.env.AGENT_FS_MAX_UPLOAD_BYTES = cap;
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const reads = spyOn(s3, "getObject");
     const hashes = spyOn(s3, "hashObject");
     try {
@@ -90,7 +90,7 @@ describe("multipart upload ops", () => {
   });
 
   test("finish hashes a file longer than one hashing step as a whole", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const bytes = Uint8Array.from({ length: 9 * MiB }, (_, i) => i % 251);
     const { uploadId } = await start(ctx, "/long.bin", bytes.length);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/long.bin"), uploadId, 1, bytes);
@@ -100,7 +100,7 @@ describe("multipart upload ops", () => {
   });
 
   test("a failed read after complete records no version and keeps the intent for the sweep", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/r.txt", content: "oldtoken" });
     const { uploadId } = await start(ctx, "/r.txt", 8);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/r.txt"), uploadId, 1, "newtoken");
@@ -116,18 +116,18 @@ describe("multipart upload ops", () => {
 
     expect(await versions()).toBe(1);
     expect(await search("oldtoken")).toBe(1);
-    expect(db.select().from(schema.multipartUploads).all()).toHaveLength(0);
-    expect(db.select().from(schema.storageIntents).all()).toMatchObject([{ path: "/r.txt", op: "write", message: "upload" }]);
+    expect(await db.select().from(schema.multipartUploads).all()).toHaveLength(0);
+    expect(await db.select().from(schema.storageIntents).all()).toMatchObject([{ path: "/r.txt", op: "write", message: "upload" }]);
 
     expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
     expect(await versions()).toBe(2);
     expect(await search("newtoken")).toBe(1);
     expect(await search("oldtoken")).toBe(0);
-    expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+    expect(await db.select().from(schema.storageIntents).all()).toHaveLength(0);
   });
 
   test("part size grows so a 5 GiB file stays within 10,000 parts", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const { partSize, partCount } = await start(ctx, "/huge.bin", MAX_MULTIPART_UPLOAD_BYTES);
     expect(partCount).toBeLessThanOrEqual(10_000);
     expect(partSize * partCount).toBeGreaterThanOrEqual(MAX_MULTIPART_UPLOAD_BYTES);
@@ -135,7 +135,7 @@ describe("multipart upload ops", () => {
   });
 
   test("finish refuses a missing part or a size that does not add up, and keeps the upload", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const { uploadId } = await start(ctx, "/a.bin", 6);
     const key = getS3Key(ctx.orgId, ctx.driveId, "/a.bin");
     s3.uploadPart(key, uploadId, 2, "def");
@@ -146,7 +146,7 @@ describe("multipart upload ops", () => {
   });
 
   test("finish honors expectedVersion before anything lands", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/c.txt", content: "v1" });
     const { uploadId } = await start(ctx, "/c.txt", 2);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/c.txt"), uploadId, 1, "v2");
@@ -155,14 +155,14 @@ describe("multipart upload ops", () => {
   });
 
   test("an upload id is bound to its path: another path cannot finish it", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const { uploadId } = await start(ctx, "/mine.txt", 1);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/mine.txt"), uploadId, 1, "x");
     await expect(dispatchOp(ctx, "upload-finish", { path: "/other.txt", uploadId, size: 1 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   test("abort discards the upload", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const { uploadId } = await start(ctx, "/d.bin", 1);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/d.bin"), uploadId, 1, "x");
     expect(await dispatchOp(ctx, "upload-abort", { path: "/d.bin", uploadId })).toMatchObject({ aborted: true });
@@ -171,9 +171,9 @@ describe("multipart upload ops", () => {
   });
 
   test("only the user who started an upload can sign, finish or abort it", async () => {
-    const { ctx, db, s3, driveId } = createTestContext();
-    const other = createUser(db, { email: "other-editor@example.com" }).user;
-    setDriveMember(db, { driveId, userId: other.id, role: "editor" });
+    const { ctx, db, s3, driveId } = await createTestContext();
+    const other = (await createUser(db, { email: "other-editor@example.com" })).user;
+    await setDriveMember(db, { driveId, userId: other.id, role: "editor" });
     const otherCtx = { ...ctx, userId: other.id };
     const { uploadId } = await start(ctx, "/owned.bin", 3);
     s3.uploadPart(getS3Key(ctx.orgId, driveId, "/owned.bin"), uploadId, 1, "abc");
@@ -189,17 +189,17 @@ describe("multipart upload ops", () => {
   });
 
   test("a non-member is refused and another drive cannot see the upload", async () => {
-    const { ctx, db, s3, driveId } = createTestContext();
-    const outsider = createUser(db, { email: "outsider@example.com" }).user;
+    const { ctx, db, s3, driveId } = await createTestContext();
+    const outsider = (await createUser(db, { email: "outsider@example.com" })).user;
     const { uploadId } = await start(ctx, "/owned.bin", 3);
     s3.uploadPart(getS3Key(ctx.orgId, driveId, "/owned.bin"), uploadId, 1, "abc");
     await expect(dispatchOp({ ...ctx, userId: outsider.id }, "upload-finish", { path: "/owned.bin", uploadId, size: 3 })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-    const second = createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
+    const second = await createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
     await expect(dispatchOp({ ...ctx, driveId: second.id }, "upload-finish", { path: "/owned.bin", uploadId, size: 3 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   test("an abort sent while finish runs waits for it and leaves the committed file", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const { uploadId } = await start(ctx, "/late.bin", 3);
     s3.uploadPart(getS3Key(ctx.orgId, ctx.driveId, "/late.bin"), uploadId, 1, "abc");
     // Hold finish inside storage's complete call, as a slow 2 GB finish would be.
@@ -224,9 +224,9 @@ describe("multipart upload ops", () => {
   });
 
   test("viewers cannot start, sign or finish uploads", async () => {
-    const { ctx, db, driveId } = createTestContext();
-    const viewer = createUser(db, { email: "viewer@example.com" });
-    setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
+    const { ctx, db, driveId } = await createTestContext();
+    const viewer = await createUser(db, { email: "viewer@example.com" });
+    await setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
     const viewerCtx = { ...ctx, userId: viewer.user.id };
     const { uploadId } = await start(ctx, "/e.bin", 1);
     for (const [op, params] of [
@@ -243,7 +243,7 @@ describe("multipart upload ops", () => {
     const saved = process.env.AGENT_FS_MAX_DRIVE_BYTES;
     process.env.AGENT_FS_MAX_DRIVE_BYTES = "10";
     try {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       await expect(start(ctx, "/f.bin", 11)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
     } finally {
       if (saved === undefined) delete process.env.AGENT_FS_MAX_DRIVE_BYTES;
@@ -252,12 +252,12 @@ describe("multipart upload ops", () => {
   });
 
   test("a backend without presigned uploads answers UNSUPPORTED_OPERATION", async () => {
-    const { ctx } = createTestContext({ capabilities: { presignedUploads: false } });
+    const { ctx } = await createTestContext({ capabilities: { presignedUploads: false } });
     await expect(start(ctx, "/g.bin", 1)).rejects.toMatchObject({ code: "UNSUPPORTED_OPERATION" });
   });
 
   test("upload-part-url reports the lifetime the part URL was signed for, not the one asked", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const { uploadId } = await start(ctx, "/short.bin", 12);
     // Storage signing for less than asked, as with temporary credentials about to expire.
     const sign = s3.getPresignedUploadPartUrl.bind(s3);

@@ -10,7 +10,7 @@ const file = join(process.cwd(), "big.parquet");
 const conn = await (await DuckDBInstance.create(":memory:")).connect();
 await conn.run(`COPY (SELECT i % 10 AS v FROM range(10000000) t(i)) TO '${file}' (FORMAT parquet)`);
 
-const { ctx } = createTestContext();
+const { ctx } = await createTestContext();
 await writeRaw(ctx, { path: "/big.parquet", bytes: await Bun.file(file).bytes() });
 for (const query of [
   "SELECT count(*) AS n FROM '/big.parquet'",

@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import { ValidationError } from "../errors.js";
 import { listDriveMembersPublic } from "../identity/drives.js";
@@ -9,8 +9,8 @@ type Mention = NonNullable<CommentEntry["mentions"]>[number];
 export const COMMENT_NOTIFICATION_EVENT = "comment_notification";
 export const COMMENT_MENTION_EVENT = "comment_mention";
 
-export function resolveMentions(ctx: OpContext, raw: string[]): string[] {
-  const members = listDriveMembersPublic(ctx.db, ctx.driveId);
+export async function resolveMentions(ctx: OpContext, raw: string[]): Promise<string[]> {
+  const members = await listDriveMembersPublic(ctx.db, ctx.driveId);
   const byId = new Map(members.map((member) => [member.userId, member.userId]));
   const byEmail = new Map<string, string[]>();
   for (const member of members) {
@@ -48,14 +48,14 @@ export function resolveMentions(ctx: OpContext, raw: string[]): string[] {
   return [...resolved];
 }
 
-export function saveMentions(
+export async function saveMentions(
   ctx: OpContext,
   commentId: string,
   userIds: string[]
-): string[] {
+): Promise<string[]> {
   if (userIds.length === 0) return [];
 
-  return ctx.db
+  return (await ctx.db
     .insert(schema.commentMentions)
     .values(
       userIds.map((userId) => ({
@@ -66,11 +66,11 @@ export function saveMentions(
     )
     .onConflictDoNothing()
     .returning({ userId: schema.commentMentions.userId })
-    .all()
+    .all())
     .map((row) => row.userId);
 }
 
-export function emitMentionNotifications(
+export async function emitMentionNotifications(
   ctx: OpContext,
   params: {
     commentId: string;
@@ -79,7 +79,7 @@ export function emitMentionNotifications(
     userIds: string[];
     createdAt: Date;
   }
-): Array<{ id: string; userId: string }> {
+): Promise<Array<{ id: string; userId: string }>> {
   return emitCommentNotificationEvents(ctx, {
     eventType: COMMENT_MENTION_EVENT,
     commentId: params.commentId,
@@ -89,7 +89,7 @@ export function emitMentionNotifications(
   });
 }
 
-export function emitCommentNotificationEvents(
+export async function emitCommentNotificationEvents(
   ctx: OpContext,
   params: {
     eventType: typeof COMMENT_NOTIFICATION_EVENT | typeof COMMENT_MENTION_EVENT;
@@ -98,12 +98,12 @@ export function emitCommentNotificationEvents(
     metadata: Record<string, unknown>;
     createdAt: Date;
   }
-): Array<{ id: string; userId: string }> {
+): Promise<Array<{ id: string; userId: string }>> {
   if (params.userIds.length === 0) return [];
 
   // Ids are generated here so callers (the webhook outbox) can reference them.
   const ids = params.userIds.map((userId) => ({ id: crypto.randomUUID(), userId }));
-  ctx.db
+  await ctx.db
     .insert(schema.events)
     .values(
       ids.map(({ id, userId }) => ({
@@ -123,14 +123,14 @@ export function emitCommentNotificationEvents(
   return ids;
 }
 
-export function addMentions<T extends { id: string; mentions?: CommentEntry["mentions"] }>(
+export async function addMentions<T extends { id: string; mentions?: CommentEntry["mentions"] }>(
   ctx: OpContext,
   entries: T[]
-): T[] {
+): Promise<T[]> {
   const commentIds = entries.map((entry) => entry.id);
   if (commentIds.length === 0) return entries;
 
-  const rows = ctx.db
+  const rows = await ctx.db
     .select({
       commentId: schema.commentMentions.commentId,
       userId: schema.users.id,
@@ -139,8 +139,8 @@ export function addMentions<T extends { id: string; mentions?: CommentEntry["men
     })
     .from(schema.commentMentions)
     .innerJoin(schema.users, eq(schema.commentMentions.userId, schema.users.id))
-    .where(inArray(schema.commentMentions.commentId, commentIds))
-    .orderBy(schema.commentMentions.createdAt)
+    .where(ctx.db.oneOf(schema.commentMentions.commentId, commentIds))
+    .orderBy(schema.commentMentions.createdAt, schema.commentMentions.userId)
     .all();
 
   const mentions = new Map<string, Mention[]>();

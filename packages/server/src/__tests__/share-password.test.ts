@@ -1,5 +1,5 @@
 import { describe, test, expect, afterAll, afterEach, setSystemTime } from "bun:test";
-import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { SHARE_UNLOCK_TTL_SECONDS } from "../../../core/src/ops/share.js";
 import { createApp } from "../app.js";
 import { buildCsp, PASSWORD_PAGE_CSP, renderPasswordPage } from "../share/render.js";
@@ -45,8 +45,8 @@ async function setup() {
     expect(r.status).toBe(200);
     return { ...r.body, token: (r.body.sharePath as string).replace("/share/", "") };
   };
-  const sqlite = (db as any).$client as import("bun:sqlite").Database;
-  const views = (id: string) => (sqlite.prepare("SELECT views FROM shares WHERE id = ?").get(id) as any).views;
+  const sqlite = rawDb(db);
+  const views = async (id: string) => (await sqlite.prepare("SELECT views FROM shares WHERE id = ?").get(id) as any).views;
   return { app, db, op, share, sqlite, views };
 }
 
@@ -91,7 +91,7 @@ describe("password share links", () => {
     const bot = await h.app.request(`/share/${s.token}`, { headers: { "User-Agent": "Slackbot-LinkExpanding 1.0" } });
     expect(await bot.text()).not.toContain("secret-report");
     expect((await h.app.request(`/share/${s.token}`, { method: "HEAD" })).status).toBe(200);
-    expect(h.views(s.id)).toBe(0);
+    expect(await h.views(s.id)).toBe(0);
   });
 
   test("a password in the query string is ignored", async () => {
@@ -116,7 +116,7 @@ describe("password share links", () => {
     expect(setCookie).toContain("Secure");
     // Grants are stored at second precision, so the cookie may be a second short.
     expect(Number(/Max-Age=(\d+)/.exec(setCookie)![1])).toBeGreaterThanOrEqual(SHARE_UNLOCK_TTL_SECONDS - 1);
-    expect(h.views(s.id)).toBe(1);
+    expect(await h.views(s.id)).toBe(1);
 
     const cookie = cookieOf(res);
     for (let i = 0; i < 3; i++) {
@@ -124,7 +124,7 @@ describe("password share links", () => {
       expect(page.status).toBe(200);
       expect(await page.text()).toContain("Quarterly numbers");
     }
-    expect(h.views(s.id)).toBe(1);
+    expect(await h.views(s.id)).toBe(1);
 
     expect((await h.app.request(`/share/${s.token}/download`, { headers: { Cookie: cookie } })).status).toBe(200);
     expect((await h.app.request(`/share/${s.token}/download`)).status).toBe(403);

@@ -34,7 +34,7 @@ export async function stat(
   }
 
   // Get SQLite metadata
-  const dbFile = ctx.db
+  const dbFile = await ctx.db
     .select()
     .from(schema.files)
     .where(

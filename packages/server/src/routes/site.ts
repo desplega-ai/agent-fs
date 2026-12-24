@@ -168,7 +168,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
     // Relative paths in the page need the trailing slash.
     if (tail === undefined) return redirect(`${url.pathname}/${url.search}`);
 
-    const share = findShareByToken(db, token);
+    const share = await findShareByToken(db, token);
     if (!share || share.kind !== "site") return plain(404, "Not found");
     if (!isLive(share)) return plain(410, "This link has expired");
     // share-create refuses a password on a folder; never serve one unprotected.
@@ -206,7 +206,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
         const read = await readRange(s3, key, wanted, (range) => s3.getObject(key, undefined, { range }), SITE_MAX_OBJECT_BYTES);
         size = read.size;
         if (read.kind === "unsatisfiable") {
-          if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+          if (!isLive(await findShareByToken(db, token))) return plain(410, "This link has expired");
           return plain(416, "Range not satisfiable", unsatisfiableHeaders(size));
         }
         if (read.kind === "partial") {
@@ -226,7 +226,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
         // next to it), several get a listing of the pages. No page is a 404.
         const pages = await htmlPagesIn(s3, key.slice(0, -INDEX.length));
         if (pages.length > 0) {
-          if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+          if (!isLive(await findShareByToken(db, token))) return plain(410, "This link has expired");
           // Relative to this folder's URL, which ends with a slash. 302: the
           // folder's contents can change, so browsers must not cache it.
           if (pages.length === 1) return redirect(`${encodeURIComponent(pages[0])}${url.search}`, 302);
@@ -240,7 +240,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
         if (indexKey) {
           const pages = await htmlPagesIn(s3, indexKey.slice(0, -INDEX.length));
           if (pages.length > 0) {
-            if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+            if (!isLive(await findShareByToken(db, token))) return plain(410, "This link has expired");
             return redirect(`${url.pathname}/${url.search}`);
           }
         }
@@ -253,7 +253,7 @@ export function siteRoutes(db: DB, s3: StorageAdapter, opts: { requestsPerMinute
 
     // Reading storage took time: the link may have been revoked or run out
     // meanwhile. Check again against the clock as it is now.
-    if (!isLive(findShareByToken(db, token))) return plain(410, "This link has expired");
+    if (!isLive(await findShareByToken(db, token))) return plain(410, "This link has expired");
 
     if (injectComments) body = injectHtmlCommentOverlay(body);
     if (injectLinks) body = injectHtmlLinkTarget(body, `/site/${token}/`);

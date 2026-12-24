@@ -8,7 +8,7 @@ const REPORT = "/reports/2026-10-11-check.md";
 
 describe("write: markdown link warnings", () => {
   test("a correct relative link gives no warning and no field", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/reports/check/shot.png", content: "png" });
 
     const result = await write(ctx, { path: REPORT, content: "![shot](check/shot.png)\n" });
@@ -18,7 +18,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("the incident's wrong-prefix link warns with the resolved path", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/reports/check/shot.png", content: "png" });
 
     const result = await write(ctx, { path: REPORT, content: "![shot](reports/check/shot.png)\n" });
@@ -34,7 +34,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("a leading slash resolves from the drive root", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/reports/check/shot.png", content: "png" });
 
     const result = await write(ctx, {
@@ -46,7 +46,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("external URLs, anchors, and code are ignored", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const content = [
       "[site](https://example.com/a.md) [mail](mailto:x@example.com) [cdn](//cdn.example.com/x.png)",
       "![inline](data:image/png;base64,AAAA) [top](#heading)",
@@ -62,7 +62,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("a link to the file itself, a folder, or with query and fragment resolves", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/reports/check/my shot.png", content: "png" });
 
     const result = await write(ctx, {
@@ -74,7 +74,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("a deleted target warns", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/reports/gone.png", content: "png" });
     await rm(ctx, { path: "/reports/gone.png" });
 
@@ -84,7 +84,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("non-markdown files are not scanned", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     const result = await write(ctx, { path: "/reports/notes.txt", content: "![x](missing.png)\n" });
 
@@ -92,7 +92,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("the raw byte path warns too", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     const result = await writeRaw(ctx, {
       path: REPORT,
@@ -103,7 +103,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("each unique target is checked once, capped", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const links = Array.from({ length: MAX_LINK_TARGETS + 10 }, (_, i) => `[l](m${i}.md) [again](m${i}.md)`);
 
     const result = await write(ctx, { path: REPORT, content: links.join("\n") });
@@ -112,7 +112,7 @@ describe("write: markdown link warnings", () => {
   });
 
   test("a target that repeats is decoded once, and the warning names its first link", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const links = Array.from({ length: 1_000 }, (_, i) => `[l](50%.md?v=${i}) [again](50%.md#part-${i})`);
     const decode = spyOn(globalThis, "decodeURIComponent");
     try {
@@ -190,7 +190,7 @@ describe("markdown link extraction on large input", () => {
   });
 
   test("a markdown write with a long backtick run returns promptly", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const start = performance.now();
     const result = await write(ctx, { path: REPORT, content: "x" + "`".repeat(N) });
     expect(performance.now() - start).toBeLessThan(BUDGET_MS * 2);

@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { files } from "./schema.js";
-import { normalizePath } from "../ops/paths.js";
+import type { schema } from "@/storage";
 import {
   hasLegacyFts,
   isLegacyFtsTable,
@@ -23,6 +22,8 @@ export interface PathNormalizationMigrationSummary {
 }
 
 export interface PathNormalizationMigrationOptions {
+  /** Core's path canonicalization, passed in because this package does not depend on core. */
+  normalizePath: (path: string) => string;
   log?: (message: string) => void;
 }
 
@@ -50,7 +51,7 @@ interface FileRow {
   createdAt: number;
   modifiedAt: number;
   isDeleted: number;
-  embeddingStatus: typeof files.$inferSelect.embeddingStatus;
+  embeddingStatus: typeof schema.files.$inferSelect.embeddingStatus;
 }
 
 interface VirtualFtsTable {
@@ -492,13 +493,13 @@ function mergeSplitPath(
     );
 }
 
-function canSafelyPrefixBarePath(path: string): boolean {
+function canSafelyPrefixBarePath(path: string, normalizePath: (path: string) => string): boolean {
   return normalizePath(path) === "/" + path && !path.includes("//");
 }
 
 export function runPathNormalizationMigration(
   sqlite: Database,
-  opts: PathNormalizationMigrationOptions = {}
+  opts: PathNormalizationMigrationOptions
 ): PathNormalizationMigrationSummary | null {
   const skipped: BarePath[] = [];
   const migrate = sqlite.transaction(() => {
@@ -520,7 +521,7 @@ export function runPathNormalizationMigration(
     };
 
     for (const { driveId, path: barePath } of barePaths) {
-      if (!canSafelyPrefixBarePath(barePath)) {
+      if (!canSafelyPrefixBarePath(barePath, opts.normalizePath)) {
         skipped.push({ driveId, path: barePath });
         summary.skippedPaths++;
         continue;

@@ -100,14 +100,14 @@ export function onboardCommand() {
 
       // Step 3: Initialize database + user
       console.log("\nInitializing database...");
-      const { createDatabase, createUser, ensureLocalUser, getUserByApiKey, listUserOrgs } = await import("@/core");
-      const db = createDatabase();
+      const { openDatabase, createUser, ensureLocalUser, getUserByApiKey, listUserOrgs } = await import("@/core");
+      const db = await openDatabase();
       console.log("Database ready.");
 
       if (isLocal || isFilesystem || opts.yes) {
-        const { apiKey } = ensureLocalUser(db);
-        const user = getUserByApiKey(db, apiKey)!;
-        const orgs = listUserOrgs(db, user.id);
+        const { apiKey } = await ensureLocalUser(db);
+        const user = (await getUserByApiKey(db, apiKey))!;
+        const orgs = await listUserOrgs(db, user.id);
 
         console.log(`\nUser registered: ${user.email}`);
         console.log(`API Key: ${apiKey}`);
@@ -115,8 +115,8 @@ export function onboardCommand() {
       } else {
         const email = await promptEmail();
         try {
-          const result = createUser(db, { email });
-          const orgs = listUserOrgs(db, result.user.id);
+          const result = await createUser(db, { email });
+          const orgs = await listUserOrgs(db, result.user.id);
           setConfigValue("auth.apiKey", result.apiKey);
 
           console.log(`\nUser registered: ${email}`);

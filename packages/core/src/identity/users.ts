@@ -28,27 +28,29 @@ export interface CreateUserResult {
   apiKey: string; // Only returned on creation
 }
 
-export function createUser(
+export async function createUser(
   db: DB,
   params: { email: string }
-): CreateUserResult {
-  const id = generateId();
-  const apiKey = generateApiKey();
-  const apiKeyHash = hashApiKey(apiKey);
-  const now = new Date();
+): Promise<CreateUserResult> {
+  return db.transaction(async (db) => {
+    const id = generateId();
+    const apiKey = generateApiKey();
+    const apiKeyHash = hashApiKey(apiKey);
+    const now = new Date();
 
-  db.insert(schema.users)
-    .values({ id, email: params.email, apiKeyHash, createdAt: now })
-    .run();
+    await db.insert(schema.users)
+      .values({ id, email: params.email, apiKeyHash, createdAt: now })
+      .run();
 
-  // Auto-create personal org with default drive
-  createOrg(db, {
-    name: params.email.split("@")[0],
-    userId: id,
-    isPersonal: true,
+    // Auto-create personal org with default drive
+    await createOrg(db, {
+      name: params.email.split("@")[0],
+      userId: id,
+      isPersonal: true,
+    });
+
+    return { user: { id, email: params.email }, apiKey };
   });
-
-  return { user: { id, email: params.email }, apiKey };
 }
 
 export interface ResetApiKeyResult {
@@ -62,16 +64,16 @@ export interface ResetApiKeyResult {
  * member gets an org-scoped key from `resetOrgScopedKey` instead. `orgId`
  * names the org the audit event is recorded in.
  */
-export function resetApiKey(
+export async function resetApiKey(
   db: DB,
   params: { userId: string; actorId: string; orgId: string }
-): ResetApiKeyResult {
+): Promise<ResetApiKeyResult> {
   if (params.actorId !== params.userId) {
     throw new PermissionDeniedError("Only the user can rotate their own primary API key", {
       suggestion: "An org admin's reset-key mints an org-scoped key (resetOrgScopedKey)",
     });
   }
-  const existing = db
+  const existing = await db
     .select()
     .from(schema.users)
     .where(eq(schema.users.id, params.userId))
@@ -85,17 +87,17 @@ export function resetApiKey(
   const apiKeyHash = hashApiKey(apiKey);
   const now = new Date();
 
-  db.transaction((tx) => {
-    tx.update(schema.users)
+  await db.transaction(async (tx) => {
+    await tx.update(schema.users)
       .set({ apiKeyHash })
       .where(eq(schema.users.id, params.userId))
       .run();
 
     // A self reset is the user's recovery path: it also cuts off every
     // org-scoped (admin-minted) key. Keys from POST /auth/keys stay.
-    revokeGrantedKeys(tx, { reason: "selfReset", userId: params.userId });
+    await revokeGrantedKeys(tx, { reason: "selfReset", userId: params.userId });
 
-    tx.insert(schema.events)
+    await tx.insert(schema.events)
       .values({
         id: crypto.randomUUID(),
         orgId: params.orgId,
@@ -123,12 +125,12 @@ export function resetApiKey(
  * org-scoped path does: `events.orgId` is a NOT NULL foreign key to `orgs`,
  * and there is no orgId to attach an event to here.
  */
-export function resetApiKeyOrgless(db: DB, userId: string): { apiKey: string } {
+export async function resetApiKeyOrgless(db: DB, userId: string): Promise<{ apiKey: string }> {
   const apiKey = generateApiKey();
   const apiKeyHash = hashApiKey(apiKey);
-  db.transaction((tx) => {
-    tx.update(schema.users).set({ apiKeyHash }).where(eq(schema.users.id, userId)).run();
-    revokeGrantedKeys(tx, { reason: "selfReset", userId });
+  await db.transaction(async (tx) => {
+    await tx.update(schema.users).set({ apiKeyHash }).where(eq(schema.users.id, userId)).run();
+    await revokeGrantedKeys(tx, { reason: "selfReset", userId });
   });
   return { apiKey };
 }
@@ -136,15 +138,16 @@ export function resetApiKeyOrgless(db: DB, userId: string): { apiKey: string } {
 /** `last_used_at` is written at most once per this many seconds per key. */
 export const API_KEY_LAST_USED_THROTTLE_SECONDS = 60;
 
-// Runs on every request, so it is fixed text that Bun keeps compiled. Without
-// the CAST, SQLite 3.54 (Bun 1.5.0) compiles the join again on every run.
+// Runs on every request, so it is fixed text that the engine keeps compiled. Without
+// the CAST, SQLite 3.54 (Bun 1.5.0) compiles the join again on every run. Both
+// engines read $1.
 const USER_BY_API_KEY_SQL = `
   SELECT id, email, NULL AS key_id, NULL AS last_used_at, NULL AS org_id
-    FROM users WHERE api_key_hash = CAST(?1 AS TEXT)
+    FROM users WHERE api_key_hash = CAST($1 AS TEXT)
   UNION ALL
   SELECT u.id, u.email, k.id, k.last_used_at, k.org_id
     FROM user_api_keys k JOIN users u ON u.id = k.user_id
-    WHERE k.key_hash = CAST(?1 AS TEXT) AND k.revoked_at IS NULL
+    WHERE k.key_hash = CAST($1 AS TEXT) AND k.revoked_at IS NULL
   LIMIT 1
 `;
 
@@ -161,20 +164,20 @@ const USER_BY_API_KEY_SQL = `
  * `keyId` names the key that matched (`primary` for the legacy key), so
  * `GET /auth/keys` can mark the one the caller is using.
  */
-export function getUserByApiKey(
+export async function getUserByApiKey(
   db: DB,
   apiKey: string
-): { id: string; email: string; scopeOrgId: string | null; keyId: string } | null {
-  const [row] = db.$client.query(USER_BY_API_KEY_SQL).values(hashApiKey(apiKey)) as Array<
-    [string, string, string | null, number | null, string | null]
-  >;
+): Promise<{ id: string; email: string; scopeOrgId: string | null; keyId: string } | null> {
+  const { rows: [row] } = (await db.client.execute(USER_BY_API_KEY_SQL, [hashApiKey(apiKey)], "rows")) as unknown as {
+    rows: Array<[string, string, string | null, number | null, string | null]>;
+  };
 
   if (!row) return null;
   const [id, email, keyId, lastUsedAt, scopeOrgId] = row;
   if (keyId) {
     const nowSec = Math.floor(Date.now() / 1000);
     if (lastUsedAt == null || nowSec - lastUsedAt >= API_KEY_LAST_USED_THROTTLE_SECONDS) {
-      db.update(schema.userApiKeys)
+      await db.update(schema.userApiKeys)
         .set({ lastUsedAt: new Date(nowSec * 1000) })
         .where(eq(schema.userApiKeys.id, keyId))
         .run();
@@ -183,11 +186,11 @@ export function getUserByApiKey(
   return { id, email, scopeOrgId: scopeOrgId ?? null, keyId: keyId ?? PRIMARY_API_KEY_ID };
 }
 
-export function getUserByEmail(
+export async function getUserByEmail(
   db: DB,
   email: string
-): { id: string; email: string } | null {
-  const user = db
+): Promise<{ id: string; email: string } | null> {
+  const user = await db
     .select()
     .from(schema.users)
     .where(eq(schema.users.email, email))
@@ -202,18 +205,18 @@ export const profileUpdateSchema = z.object({
   displayName: z.string().trim().min(1).max(100).nullable(),
 }).strict();
 
-export function getProfile(db: DB, userId: string) {
-  const user = db.select({ userId: schema.users.id, email: schema.users.email,
+export async function getProfile(db: DB, userId: string) {
+  const user = await db.select({ userId: schema.users.id, email: schema.users.email,
     displayName: schema.users.displayName }).from(schema.users)
     .where(eq(schema.users.id, userId)).get();
   if (!user) throw new NotFoundError("User not found");
   return user;
 }
 
-export function updateProfile(db: DB, userId: string, input: unknown) {
+export async function updateProfile(db: DB, userId: string, input: unknown) {
   const parsed = profileUpdateSchema.safeParse(input);
   if (!parsed.success) throw new ValidationError("displayName must be 1–100 characters or null; no other fields are allowed");
-  db.update(schema.users).set(parsed.data).where(eq(schema.users.id, userId)).run();
+  await db.update(schema.users).set(parsed.data).where(eq(schema.users.id, userId)).run();
   return getProfile(db, userId);
 }
 
@@ -225,22 +228,23 @@ export type EmailUser = { id: string; email: string };
  * case-insensitive match counts only when it is the sole candidate. Several
  * case-variant candidates come back as `ambiguous` so callers never pick one.
  */
-export function resolveUserByEmail(
+export async function resolveUserByEmail(
   db: DB,
   email: string
 ):
-  | { kind: "found"; user: EmailUser }
+  Promise<| { kind: "found"; user: EmailUser }
   | { kind: "none" }
-  | { kind: "ambiguous"; candidates: EmailUser[] } {
+  | { kind: "ambiguous"; candidates: EmailUser[] }> {
   const trimmed = email.trim();
   const fields = { id: schema.users.id, email: schema.users.email };
-  const exact = db.select(fields).from(schema.users).where(eq(schema.users.email, trimmed)).get();
+  const exact = await db.select(fields).from(schema.users).where(eq(schema.users.email, trimmed)).get();
   if (exact) return { kind: "found", user: exact };
 
-  const candidates = db
+  const candidates = await db
     .select(fields)
     .from(schema.users)
-    .where(sql`lower(${schema.users.email}) = lower(${trimmed})`)
+    // ASCII only, as SQLite's lower() and the column's collation on Postgres do it.
+    .where(sql`lower(${schema.users.email}) = ${trimmed.replace(/[A-Z]/g, (letter) => letter.toLowerCase())}`)
     .all();
   if (candidates.length === 0) return { kind: "none" };
   if (candidates.length === 1) return { kind: "found", user: candidates[0] };

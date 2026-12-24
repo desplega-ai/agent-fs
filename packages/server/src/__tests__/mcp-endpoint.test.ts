@@ -8,9 +8,9 @@ import { createApp } from "../app.js";
 
 let cleanup: () => void;
 let app: ReturnType<typeof createApp>;
-beforeEach(() => {
+beforeEach(async () => {
   ({ cleanup } = createTestConfigDir());
-  const { db, s3 } = createTestContext();
+  const { db, s3 } = await createTestContext();
   app = createApp(db, s3);
 });
 afterEach(() => cleanup());
@@ -84,8 +84,8 @@ describe("POST /mcp", () => {
   });
 });
 
-test("servers of two requests are separate but share the tool schemas", () => {
-  const { db, s3 } = createTestContext();
+test("servers of two requests are separate but share the tool schemas", async () => {
+  const { db, s3 } = await createTestContext();
   const createServer = createMcpServerFactory({ db, s3, embeddingProvider: null });
   const [a, b] = [createServer(), createServer()] as any[];
   expect(a).not.toBe(b);

@@ -1,18 +1,16 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as sqliteVec from "sqlite-vec";
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { CREATE_TABLES_SQL, VEC_TABLE_SQL } from "../raw.js";
+import { CREATE_TABLES_SQL, VEC_TABLE_SQL } from "@/storage-sqlite/raw.js";
 import { createDatabase } from "../index.js";
-import * as schema from "../schema.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, recordQueries } from "../../test-utils.js";
 import { ls } from "../../ops/ls.js";
 import { glob } from "../../ops/glob.js";
 
-// setup-sqlite.ts is auto-imported by db/index.ts, which runs setCustomSQLite once.
+// setup-sqlite.ts is auto-imported by @/storage-sqlite, which runs setCustomSQLite once.
 
 describe("Database initialization", () => {
   const testDbPaths: string[] = [];
@@ -146,19 +144,9 @@ describe("Database initialization", () => {
         .all();
       expect(rows).toEqual(expectedRows);
 
-      const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
-      const loggedDb = drizzle(sqlite, {
-        schema,
-        logger: {
-          logQuery(sql, params) {
-            if (sql.includes("files")) {
-              queries.push({ sql, params: params as SQLQueryBindings[] });
-            }
-          },
-        },
-      });
-      const { ctx } = createTestContext();
-      const opCtx = { ...ctx, db: loggedDb, orgId: "org-1", driveId: "drive-1" };
+      const { ctx } = await createTestContext();
+      const queries = recordQueries(db) as Array<{ sql: string; params: SQLQueryBindings[] }>;
+      const opCtx = { ...ctx, db, orgId: "org-1", driveId: "drive-1" };
       // ls reads metadata only for files returned by storage.
       await ctx.s3.putObject("org-1/drives/drive-1/ls/existing.txt", "content");
       await ls(opCtx, { path: "/ls" });
@@ -222,7 +210,7 @@ describe("Database initialization", () => {
       process.execPath,
       "--eval",
       `
-        import ${JSON.stringify(join(import.meta.dir, "../setup-sqlite.ts"))};
+        import ${JSON.stringify(Bun.resolveSync("@/storage-sqlite/setup-sqlite.js", import.meta.dir))};
         import { Database } from "bun:sqlite";
         const sqlite = new Database(${JSON.stringify(testDbPath)});
         sqlite.exec("CREATE TABLE lock_control (id INTEGER); BEGIN EXCLUSIVE;");

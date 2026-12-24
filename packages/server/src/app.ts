@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, getProfile, isOtelEnabled, StorageUnavailableError } from "@/core";
+import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, isOtelEnabled, StorageUnavailableError } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { createMcpServerFactory } from "@/mcp/server.js";
 import type { AppEnv } from "./types.js";
@@ -47,7 +47,7 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
   const config = getConfig();
   // Validated once, so share links and their `urlSource` come from one snapshot.
   const publicUrl = normalizePublicUrl(config.server?.publicUrl);
-  const presence = new PresenceRegistry({ getDisplayName: (userId) => getProfile(db, userId).displayName });
+  const presence = new PresenceRegistry();
 
   const maxUploadBytes = config.server.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
 

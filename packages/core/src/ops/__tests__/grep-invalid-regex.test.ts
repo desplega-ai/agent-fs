@@ -8,7 +8,7 @@ const INVALID = ["(", "[", "foo(", "*.md", "a{2,1}"];
 describe("grep with an invalid regex pattern", () => {
   for (const pattern of INVALID) {
     test(`throws ValidationError for ${JSON.stringify(pattern)}`, async () => {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       const error = await grep(ctx, { pattern, path: "/" }).catch(e => e);
       expect(error).toBeInstanceOf(ValidationError);
       expect(error.code).toBe("VALIDATION_ERROR");
@@ -22,13 +22,13 @@ describe("grep with an invalid regex pattern", () => {
   // be pushed through the "$pattern is invalid" path, and a literal pattern
   // that merely contains a special character is a *user* search, not a bug.
   test("accepts a valid regex absent from every index row", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const result = await grep(ctx, { pattern: "b", path: "/" });
     expect(result.matches).toEqual([]);
   });
 
   test("accepts escaped and character-class patterns", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     for (const pattern of ["\\.md", "[a-z]+", "(a|b)"]) {
       await expect(grep(ctx, { pattern, path: "/" })).resolves.toBeTruthy();
     }
