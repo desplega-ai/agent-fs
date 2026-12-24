@@ -94,7 +94,7 @@ function embedText(ctx: OpContext, path: string, content: string, version: strin
 export async function createIndexedVersion(
   ctx: OpContext,
   params: Parameters<typeof createVersion>[1] & { contentType: string },
-  content: string | Uint8Array,
+  content: string | Uint8Array | null,
   settle: () => Promise<void>,
   page: IndexableText | null | undefined
 ): Promise<number> {
@@ -109,7 +109,7 @@ export async function createIndexedVersion(
     ? page?.text ?? null
     : typeof content === "string"
       ? await indexableTextOf(content, contentType)
-      : (await extractIndexableText(content, contentType))?.text ?? null;
+      : content && ((await extractIndexableText(content, contentType))?.text ?? null);
   const pdfPageImages = isPdf && (await canRenderPdfPages(ctx.embeddingProvider));
   const version = await createVersion(ctx, params, async () => {
     if (text === null) await clearSearchData(ctx, path, "all");
@@ -124,14 +124,14 @@ export async function createIndexedVersion(
 export async function indexBytesForSearch(
   ctx: OpContext,
   path: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array | null,
   contentType: string,
   page?: IndexableText | null
 ): Promise<string | null> {
   const provider = ctx.embeddingProvider;
   const version = await readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
   const pdfPageImages = await canRenderPdfPages(provider);
-  const extracted = page === undefined ? await extractIndexableText(bytes, contentType) : page;
+  const extracted = page === undefined ? bytes && await extractIndexableText(bytes, contentType) : page;
   const imagePending = imageEligible(provider, contentType, pdfPageImages, ctx.driveId);
   const current = await ctx.db.transaction(async (tx) => {
     if ((await readCurrentVersion(tx, { path, driveId: ctx.driveId })) !== version) return false;

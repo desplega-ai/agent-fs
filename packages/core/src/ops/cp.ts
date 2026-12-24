@@ -70,7 +70,7 @@ export async function cp(
         etag: copyResult.etag,
         contentType,
         contentHash,
-      }, body ?? new Uint8Array(), settle, page);
+      }, body, settle, page);
 
       return { from, to, version };
     });

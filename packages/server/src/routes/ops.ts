@@ -61,7 +61,8 @@ export function opsRoutes(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
       const result = await dispatchOp(ctx, op, params);
       return c.json(result as any);
     } catch (error) {
-      if (ctx.signal.aborted && ["fts", "search", "vec-search"].includes(op)) {
+      // The reason of the signal means the op stopped because its client left.
+      if (ctx.signal.aborted && error === ctx.signal.reason) {
         return new Response(null, { status: 499 });
       }
       throw error;

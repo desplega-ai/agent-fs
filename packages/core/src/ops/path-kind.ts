@@ -92,7 +92,7 @@ async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
   if (freeChecks > 0) freeChecks--;
   else await new Promise<void>((resolve) => waitingChecks.push(resolve));
   try {
-    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0;
+    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1, abortSignal: ctx.signal })).objects.length > 0;
   } finally {
     const next = waitingChecks.shift();
     if (next) next();

@@ -2,6 +2,7 @@ import type { DocumentSource } from "@/storage";
 import type { OpContext } from "./types.js";
 import { normalizePath, normalizePrefix } from "./paths.js";
 import { ValidationError } from "../errors.js";
+import { waitForSearch } from "@/storage/cancellation.js";
 
 export interface GrepParams {
   pattern: string;
@@ -87,30 +88,54 @@ self.onmessage = (event) => {
 
 let workerUrl: string | undefined;
 
-function matchInWorker(pattern: string, input: DocumentSource, timeoutMs: number): Promise<GrepMatch[]> {
+async function matchInWorker(pattern: string, input: DocumentSource, timeoutMs: number, signal?: AbortSignal): Promise<GrepMatch[]> {
+  signal?.throwIfAborted();
   workerUrl ??= URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
   const worker = new Worker(workerUrl);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return new Promise<GrepMatch[]>((resolve, reject) => {
-    const timedOut = () =>
+  // True until the worker says that it closed the database, or that it never opens it.
+  let reading = true;
+  let compiled = false;
+  const stop = () => {
+    clearTimeout(timer);
+    // Also stops a pattern that is still running after the timeout.
+    worker.terminate();
+  };
+  const matches = new Promise<GrepMatch[]>((resolve, reject) => {
+    // The timer runs while the worker compiles or matches, never while it reads.
+    const timedOut = () => {
+      stop();
       reject(
         new ValidationError(`grep pattern did not finish within ${timeoutMs / 1000}s`, {
           field: "pattern",
           suggestion: "Simplify the pattern (avoid nested quantifiers) or narrow the path",
         })
       );
-    worker.onmessage = ({ data }: MessageEvent) => {
-      if (data === "start") timer = setTimeout(timedOut, timeoutMs);
-      else if (data === "stop") clearTimeout(timer);
-      else if (data.invalid === undefined) resolve(data);
-      else reject(invalidPattern(pattern, data.invalid));
     };
-    worker.onerror = (event: ErrorEvent) => reject(new Error(event.message || "grep worker failed"));
+    worker.onmessage = ({ data }: MessageEvent) => {
+      if (data === "stop") {
+        compiled = true;
+        clearTimeout(timer);
+      } else if (data === "start") {
+        // The second "start" means that the read is done: the worker matches now.
+        if (compiled) reading = false;
+        if (!reading && signal?.aborted) stop();
+        else timer = setTimeout(timedOut, timeoutMs);
+      } else {
+        reading = false;
+        if (data.invalid === undefined) resolve(data);
+        else reject(invalidPattern(pattern, data.invalid));
+      }
+    };
+    worker.onerror = (event: ErrorEvent) => {
+      stop();
+      reject(new Error(event.message || "grep worker failed"));
+    };
     worker.postMessage({ pattern, ...input });
-  }).finally(() => {
-    clearTimeout(timer);
-    // Also stops a pattern that is still running after the timeout.
-    worker.terminate();
+  });
+  return waitForSearch(matches, signal).finally(() => {
+    // Let an abandoned worker finish its read and close the database first.
+    if (!reading) stop();
   });
 }
 
@@ -130,5 +155,5 @@ export async function grep(
   // Read content from the local search index instead of fetching each file from S3.
   // The path can name one file or a folder.
   const source = await ctx.db.search.documentsUnder({ driveId: ctx.driveId, path: normalizePath(params.path) }, normalizePrefix(params.path));
-  return { matches: await matchInWorker(params.pattern, source, timeoutMs) };
+  return { matches: await matchInWorker(params.pattern, source, timeoutMs, ctx.signal) };
 }

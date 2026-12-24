@@ -127,10 +127,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   private client: S3Client;
   private presignClient: S3Client;
   /**
-   * For the large bodies of `getObjectStream`, whose socket sits idle while a
-   * slow client catches up: no socket timeout (`paced` limits the waits on
-   * storage instead), and its own connection pool, so long downloads never
-   * starve the other calls.
+   * For the large bodies of a `getObjectStream` that is not `prompt`: its socket
+   * sits idle while a slow client catches up, so it has no socket timeout
+   * (`paced` limits the waits on storage instead), and its own connection pool,
+   * so long downloads never starve the other calls.
    */
   private streamClient: S3Client;
   private bucket: string;
@@ -312,7 +312,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     }, opts?.abortSignal);
   }
 
-  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+  async getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult> {
     assertKeyInsideDrive(key);
     const stop = new AbortController();
     return this.call(this.deadlineMs, async (deadline, rearm) => {
@@ -320,11 +320,13 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       const open = (client: S3Client) => this.openObject(client, signal, key, undefined, range);
       const isLarge = (size?: number) => size === undefined || size > STREAM_ABOVE_BYTES;
       // Paused downloads can take every connection of `streamClient`, so a small
-      // body must not come from it. A range tells its size up front. A whole
-      // object does not: a large one is asked for a second time.
-      const longRange = !!range && isLarge(range.end - range.start + 1);
+      // body must not come from it, nor one of a `prompt` caller, who reads to
+      // the end at once. A range tells its size up front. A whole object does
+      // not: a large download is asked for a second time.
+      const download = !opts?.prompt;
+      const longRange = download && !!range && isLarge(range.end - range.start + 1);
       let got = await open(longRange ? this.streamClient : this.client);
-      if (!longRange && isLarge(got.size)) {
+      if (download && !longRange && isLarge(got.size)) {
         (got.body as Readable).destroy();
         got = await open(this.streamClient);
       }
@@ -372,15 +374,15 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       pull: async (controller) => {
         const waitMs = Math.min(budgetMs, this.chunkWaitMs);
         const started = performance.now();
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let deadline: ReturnType<typeof startDeadline> | undefined;
         try {
           const { done, value } = await Promise.race([
             reader.read(),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)), waitMs);
+              deadline = startDeadline(waitMs, () => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)));
             }),
           ]);
-          budgetMs -= performance.now() - started;
+          budgetMs -= performance.now() - started - deadline!.forgiven();
           if (!done) {
             received += value.length;
             return controller.enqueue(value);
@@ -391,9 +393,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
           controller.close();
         } catch (err) {
           stop();
-          throw err;
+          if (err instanceof StorageUnavailableError || !isStorageUnavailable(err)) throw err;
+          throw new StorageUnavailableError("Storage is unreachable", { cause: err });
         } finally {
-          clearTimeout(timer);
+          deadline?.cancel();
         }
       },
       cancel: stop,
@@ -431,7 +434,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
 
   async listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number }
+    options?: { delimiter?: string; maxKeys?: number; abortSignal?: AbortSignal }
   ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
     assertKeyInsideDrive(prefix);
     const objects: S3Object[] = [];
@@ -447,7 +450,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         ...(options?.delimiter !== undefined && { Delimiter: options.delimiter }),
         ...(options?.maxKeys !== undefined && { MaxKeys: options.maxKeys }),
         ...(continuationToken !== undefined && { ContinuationToken: continuationToken }),
-      }, abortSignal));
+      }, abortSignal), options?.abortSignal);
 
       objects.push(...page.objects);
       for (const commonPrefix of page.prefixes) {

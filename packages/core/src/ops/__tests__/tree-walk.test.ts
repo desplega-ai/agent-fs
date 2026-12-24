@@ -12,6 +12,8 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 type ListOptions = Parameters<OpContext["s3"]["listObjects"]>[1];
+/** What a request asks for, undefined for the flat listing. */
+const asked = ({ delimiter, maxKeys }: NonNullable<ListOptions> = {}) => (delimiter || maxKeys ? { delimiter, maxKeys } : undefined);
 
 /** The key order of a bucket. */
 const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -24,7 +26,7 @@ async function setup(keys: string[], emptied: string[] = []) {
   const requests: ListOptions[] = [];
   const load = { active: 0, peak: 0 };
   ctx.s3.listObjects = async (prefix, options) => {
-    requests.push(options);
+    requests.push(asked(options));
     load.peak = Math.max(load.peak, ++load.active);
     await Bun.sleep(0);
     load.active--;
@@ -128,7 +130,7 @@ describe("tree --depth", () => {
     const full = (await tree(ctx, {})).tree;
     const list = ctx.s3.listObjects.bind(ctx.s3);
     const requests: ListOptions[] = [];
-    ctx.s3.listObjects = (prefix, options) => { requests.push(options); return list(prefix, options); };
+    ctx.s3.listObjects = (prefix, options) => { requests.push(asked(options)); return list(prefix, options); };
     for (const depth of [1, 2, 3, 4]) expect((await tree(ctx, { depth })).tree).toEqual(prune(full, depth));
     expect(requests).toEqual([undefined, undefined, undefined, undefined]);
     requests.length = 0;

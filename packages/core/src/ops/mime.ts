@@ -159,21 +159,68 @@ export function decodeIndexableText(
   return null;
 }
 
-function looksLikeTextBytes(bytes: Uint8Array): boolean {
-  if (bytes.length === 0) return true;
+/**
+ * `decodeIndexableText` piece by piece, so a large file is never held in memory.
+ * Yields null as soon as the bytes turn out not to be text.
+ */
+export async function* indexableTextPieces(
+  body: Uint8Array | ReadableStream<Uint8Array>,
+  contentType: string
+): AsyncGenerator<string | null> {
+  const unknownType = contentType === "application/octet-stream";
+  const mayBeText = unknownType || isIndexableMimeType(contentType);
+  let size = 0;
+  let controls = 0;
+  const inspect = (bytes: Uint8Array) => {
+    size += bytes.length;
+    if (unknownType) controls += controlBytes(bytes);
+    return mayBeText && controls !== Infinity;
+  };
+  yield* textPieces(body, { fatal: true, inspect });
+  if (!mayBeText || !mostlyText(controls, size)) yield null;
+}
 
-  let suspicious = 0;
-  // An index loop that skips printable bytes first: the byte iterator costs
-  // over 10 times more on a large file.
+/**
+ * The UTF-8 text of `body` as it arrives. Yields null, and stops reading, when
+ * `inspect` refuses a chunk, or `fatal` is set and the bytes are not UTF-8.
+ */
+export async function* textPieces(
+  body: Uint8Array | ReadableStream<Uint8Array>,
+  { fatal = false, inspect = () => true }: { fatal?: boolean; inspect?: (bytes: Uint8Array) => boolean } = {}
+): AsyncGenerator<string | null> {
+  const decoder = new TextDecoder("utf-8", { fatal });
+  const decode = (bytes?: Uint8Array) => {
+    try {
+      return decoder.decode(bytes, { stream: bytes !== undefined });
+    } catch {
+      return null;
+    }
+  };
+  for await (const bytes of (body instanceof Uint8Array ? [body] : body) as AsyncIterable<Uint8Array>) {
+    const text = inspect(bytes) ? decode(bytes) : null;
+    yield text;
+    if (text === null) return;
+  }
+  yield decode();
+}
+
+/** How many control bytes text has no use for; Infinity with a NUL byte, which is never text. */
+function controlBytes(bytes: Uint8Array): number {
+  let controls = 0;
+  // An index loop: the byte iterator costs over 10 times more on a large file.
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i];
     if (byte >= 32) continue;
-    if (byte === 0) return false;
-    const allowedControl = byte === 9 || byte === 10 || byte === 12 || byte === 13;
-    if (!allowedControl) suspicious++;
+    if (byte === 0) return Infinity;
+    if (byte !== 9 && byte !== 10 && byte !== 12 && byte !== 13) controls++;
   }
+  return controls;
+}
 
-  return suspicious / bytes.length < 0.01;
+const mostlyText = (controls: number, size: number) => size === 0 || controls / size < 0.01;
+
+function looksLikeTextBytes(bytes: Uint8Array): boolean {
+  return mostlyText(controlBytes(bytes), bytes.length);
 }
 
 export function isHtmlMimeType(contentType: string): boolean {
