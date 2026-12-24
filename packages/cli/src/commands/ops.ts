@@ -5,6 +5,7 @@ import { getConfig } from "@/core/config.js";
 import opDescriptions from "../op-descriptions.json";
 import { diffSourceWarning, outputResult, writeLinkWarnings } from "../formatters.js";
 import { stdio } from "../stdio.js";
+import { forEachPath } from "../lib/many-paths.js";
 import { MULTIPART_THRESHOLD_BYTES, uploadMultipart } from "../lib/multipart-upload.js";
 
 interface OpCommandDef {
@@ -203,6 +204,9 @@ const OP_COMMANDS: OpCommandDef[] = [
   },
 ];
 
+/** Commands that take several paths and send one request for each. */
+const MANY_PATHS = new Set(["cat", "ls", "stat"]);
+
 export function registerOpCommands(
   program: Command,
   client: ApiClient,
@@ -215,11 +219,8 @@ export function registerOpCommands(
     const cmd = new Command(def.name).description(OP_DESCRIPTIONS[def.name] ?? def.name);
 
     for (const arg of def.args) {
-      if (arg.required) {
-        cmd.argument(`<${arg.name}>`);
-      } else {
-        cmd.argument(`[${arg.name}]`);
-      }
+      const name = MANY_PATHS.has(def.name) ? `${arg.name}...` : arg.name;
+      cmd.argument(arg.required ? `<${name}>` : `[${name}]`);
     }
 
     for (const opt of def.options) {
@@ -243,6 +244,13 @@ export function registerOpCommands(
       let rawWriteBytes: Uint8Array<ArrayBuffer> | null = null;
       // Over MULTIPART_THRESHOLD_BYTES: sent in parts, read from disk one part at a time.
       let largeWrite: Blob | null = null;
+
+      // One path runs exactly like every other command; only two or more use `paths`.
+      let paths: string[] = [];
+      if (MANY_PATHS.has(def.name)) {
+        paths = actionArgs[0];
+        actionArgs[0] = paths[0];
+      }
 
       // Map positional args
       for (let i = 0; i < def.args.length; i++) {
@@ -386,6 +394,30 @@ export function registerOpCommands(
         params.limit = Number.MAX_SAFE_INTEGER;
       }
 
+      const warnTruncated = (result: any, label = "") => {
+        if (def.name === "cat" && result?.truncated) {
+          // Always surfaced on stderr — even in --json mode — so a
+          // truncated read is never mistaken for a complete one and never
+          // contaminates stdout (piped/redirected consumers see only the
+          // content or the JSON document, never this marker).
+          const shown = result.content ? String(result.content).split("\n").length : 0;
+          console.error(`${label}truncated: showing ${shown} of ${result.totalLines} lines (use --limit)`);
+        }
+      };
+      const print = (result: any) => {
+        if (def.name === "cat" && !program.opts().json && (catRaw || !catStdoutIsTty)) {
+          // Raw / non-TTY reads: exact stored bytes, no line-number gutter,
+          // and no synthesized trailing newline (writeStdoutRaw preserves
+          // EOF exactly as stored — see PR #27 review). Between two headers the
+          // text ends its line, so the next header or error starts a new one.
+          const content = result.content ?? "";
+          if (paths.length > 1) stdio.writeStdout(content);
+          else stdio.writeStdoutRaw(content);
+        } else {
+          outputResult(def.name, result, program.opts().json);
+        }
+      };
+
       try {
         const orgId = await getOrgId();
         const driveId = program.opts().drive ?? getConfig().defaultDrive;
@@ -429,6 +461,23 @@ export function registerOpCommands(
           return;
         }
 
+        if (paths.length > 1) {
+          let blankLine = "";
+          await forEachPath(
+            paths,
+            program.opts().json,
+            (path) => client.callOp(orgId, def.name, { ...params, path }),
+            (path, result) => {
+              const json = program.opts().json;
+              if (!json) stdio.writeStdout(`${blankLine}==> ${path} <==`);
+              blankLine = "\n";
+              warnTruncated(result, `${path}: `);
+              if (!json) print(result);
+            }
+          );
+          return;
+        }
+
         const result = await client.callOp(orgId, def.name, params);
 
         if (def.name === "write") {
@@ -436,14 +485,7 @@ export function registerOpCommands(
           for (const warning of writeLinkWarnings(result)) console.error(warning);
         }
 
-        if (def.name === "cat" && result?.truncated) {
-          // Always surfaced on stderr — even in --json mode — so a
-          // truncated read is never mistaken for a complete one and never
-          // contaminates stdout (piped/redirected consumers see only the
-          // content or the JSON document, never this marker).
-          const shown = result.content ? String(result.content).split("\n").length : 0;
-          console.error(`truncated: showing ${shown} of ${result.totalLines} lines (use --limit)`);
-        }
+        warnTruncated(result);
 
         if (def.name === "diff") {
           // stderr even in --json mode, like the cat truncation marker: an
@@ -452,14 +494,7 @@ export function registerOpCommands(
           if (warning) console.error(warning);
         }
 
-        if (def.name === "cat" && !program.opts().json && (catRaw || !catStdoutIsTty)) {
-          // Raw / non-TTY reads: exact stored bytes, no line-number gutter,
-          // and no synthesized trailing newline (writeStdoutRaw preserves
-          // EOF exactly as stored — see PR #27 review).
-          stdio.writeStdoutRaw(result.content ?? "");
-        } else {
-          outputResult(def.name, result, program.opts().json);
-        }
+        print(result);
       } catch (err: any) {
         if (err?.cause?.code === "ECONNREFUSED" || err?.message?.includes("fetch failed")) {
           console.error(

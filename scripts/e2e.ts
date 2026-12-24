@@ -8,7 +8,7 @@
  *   bun run scripts/e2e.ts "./packages/cli/dist/cli.js"
  *   bun run scripts/e2e.ts "agent-fs"
  */
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -1266,6 +1266,26 @@ async function runStandardTests(daemonUrl: string) {
     const intoDir = mkdtempSync(join(tmpdir(), "agent-fs-e2e-download-dir-"));
     run(`download /docs/gtm/outreach-queue/queue-ceos.csv ${intoDir}`);
     assert(readFileSync(join(intoDir, "queue-ceos.csv"), "utf-8"), content);
+  });
+
+  await test("cat, ls, stat and download take several paths", () => {
+    run(`write /many/a.md --content "alpha"`);
+    run(`write /many/b.md --content "beta"`);
+    assert(run("cat /many/a.md /many/b.md"), "==> /many/a.md <==\nalpha\n\n==> /many/b.md <==\nbeta");
+    assert(run("ls /many /many"), `==> /many <==\n${run("ls /many")}\n\n==> /many <==\n${run("ls /many")}`);
+    assert(JSON.stringify(runJson("stat /many/a.md /many/b.md")), JSON.stringify([runJson("stat /many/a.md"), runJson("stat /many/b.md")]));
+
+    const dir = mkdtempSync(join(tmpdir(), "agent-fs-e2e-many-"));
+    const missing = spawnSync(`${cmd} download /many/a.md /many/gone.md /many/b.md --to ${dir}`, {
+      shell: true,
+      encoding: "utf-8",
+      env: { ...testEnv(), AGENT_FS_API_URL: `http://127.0.0.1:${daemonPort}`, AGENT_FS_API_KEY: apiKey },
+      timeout: 30_000,
+    });
+    assert(missing.status, 1);
+    assertIncludes(missing.stderr, "/many/gone.md");
+    assert(readdirSync(dir).sort().join(), "a.md,b.md");
+    assert(readFileSync(join(dir, "b.md"), "utf-8"), "beta");
   });
 
   // -- cat truncation regressions (issue #25) --
