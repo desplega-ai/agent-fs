@@ -193,6 +193,8 @@ describe("vector search worker", () => {
     sqlite.run("UPDATE files SET drive_id = ? WHERE path IN ('/f1.md', '/f2.md')", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f1.md'", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f2.md' AND chunk_index = 0", [small]);
+    // Two chunks at the same distance, also across the limit of the first case.
+    sqlite.run("UPDATE chunk_vectors SET embedding = (SELECT embedding FROM chunk_vectors WHERE chunk_id = 6) WHERE chunk_id = 5");
     // Fill 2 vec0 blocks and start a third, so that a drive with up to 4 chunks is small.
     sqlite.transaction(() => {
       for (let id = 100; id < 2200; id++) sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
@@ -201,13 +203,13 @@ describe("vector search worker", () => {
     const far = query.slice();
     far[1] = 2;
     const cases = [
-      { driveId: small, query: far, k: 3, excludedPaths: [] },
+      { driveId: small, query: far, k: 2, excludedPaths: [] },
       { driveId: small, query: far, k: 9, excludedPaths: [] },
       { driveId: small, query: far, k: 9, excludedPaths: ["/f1.md"] },
       { driveId, query: far, k: 9, excludedPaths: [] },
     ];
     const exact = await Promise.all(cases.map((params) => runKnn(sqlite, params)));
-    expect(exact.map((rows) => rows.length)).toEqual([3, 4, 1, 6]);
+    expect(exact.map((rows) => rows.length)).toEqual([2, 4, 1, 6]);
 
     // Mark the rows of the scan: equal results alone do not tell the two apart.
     const post = Worker.prototype.postMessage;

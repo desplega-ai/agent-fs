@@ -49,6 +49,7 @@ LIMIT ?`;
 
 // KNN_SQL compares the query with the vectors of every drive in the database
 // and filters afterwards. A small drive has few chunks to look up one by one.
+// KNN_SQL gives the newest of several equal distances first, so this does too.
 const SMALL_DRIVE_KNN_SQL = `SELECT c.id AS chunk_id, vec_distance_L2(v.embedding, ?) AS distance
 FROM content_chunks AS c
 CROSS JOIN files AS f ON f.drive_id = c.drive_id AND f.path = c.file_path
@@ -58,7 +59,7 @@ WHERE c.drive_id = ?
   AND c.file_path NOT IN (
     SELECT value FROM json_each(?)
   )
-ORDER BY distance, c.id
+ORDER BY distance, c.id DESC
 LIMIT ?`;
 
 // vec0 stores 1,024 vectors per block and scans every block. A lookup reads its
