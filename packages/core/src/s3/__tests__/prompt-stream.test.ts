@@ -21,13 +21,15 @@ test("downloads that nobody reads leave storage connections for the ops", async 
     secretAccessKey: "s",
   });
   Object.assign(client, { deadlineMs: 1000 });
+  // More than the 50 sockets of one pool: the last ones wait and time out.
+  const open = await Promise.allSettled(Array.from({ length: 55 }, () => client.getObjectStream("o/drives/d/big")));
   try {
-    // More than the 50 sockets of one pool: the last ones wait and time out.
-    const open = await Promise.allSettled(Array.from({ length: 55 }, () => client.getObjectStream("o/drives/d/big")));
     expect(open.filter((o) => o.status === "rejected").length).toBeGreaterThan(0);
     const { body } = await client.getObjectStream("o/drives/d/small", undefined, { prompt: true });
     expect(new TextDecoder().decode(body as Uint8Array)).toBe("small");
   } finally {
+    // Left open, they slow the paused reads of the tests that follow.
+    await Promise.all(open.map((o) => o.status === "fulfilled" && (o.value.body as ReadableStream).cancel()));
     server.closeAllConnections();
     server.close();
   }
