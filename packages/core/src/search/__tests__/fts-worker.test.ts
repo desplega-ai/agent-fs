@@ -321,15 +321,28 @@ describe("ranking without common terms", () => {
 
   test("ranks by a term again as soon as an import makes it rare", async () => {
     const { db, path, driveId } = setup();
-    indexDocs(db, driveId, Array.from({ length: 10 }, (_, i) => [`/old${i}.md`, "needle notes"]));
+    indexDocs(db, driveId, Array.from({ length: 120 }, (_, i) => [`/old${i}.md`, i % 2 ? "notes" : "needle needle"]));
     startFtsSearchWorker(raw(db), path, { log: () => {} });
     const pattern = '"needle" OR "report"';
     await runFts(db, { pattern, driveId });
-    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/new${i}.md`, i % 3 ? "weekly" : "weekly report"]));
+    // "report" alone fills the 50 results, so a stale count of either kind would lose every "needle".
+    indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/new${i}.md`, i < 55 ? "weekly report with more words" : "weekly"]));
     const viaWorker = await runFts(db, { pattern, driveId });
     stopFtsSearchWorker(raw(db));
-    expect(viaWorker.slice(0, 10).map((r) => r.path).sort()).toEqual(Array.from({ length: 10 }, (_, i) => `/old${i}.md`));
+    expect(viaWorker.filter((r) => r.path.startsWith("/old"))).toHaveLength(50);
     expect(viaWorker).toEqual(await runFts(db, { pattern, driveId }));
+  });
+
+  test("drops a term from half of the documents up, where bm25 floors its weight", async () => {
+    for (const [holders, dropped] of [[100, true], [99, false]] as const) {
+      const { db, path, driveId } = setup();
+      indexDocs(db, driveId, Array.from({ length: 200 }, (_, i) => [`/d${i}.md`, (i < holders ? "the " : "") + (i % 3 ? "straw" : "needle")]));
+      const inline = await runFts(db, { pattern, driveId });
+      startFtsSearchWorker(raw(db), path, { log: () => {} });
+      const viaWorker = await runFts(db, { pattern, driveId });
+      stopFtsSearchWorker(raw(db));
+      expect(Bun.deepEquals(viaWorker, inline)).toBe(!dropped);
+    }
   });
 
   test("answers like inline when it cannot rank without them", async () => {

@@ -160,7 +160,7 @@ function rankCandidates(msg) {
   if (rare !== msg.pattern) {
     const top = rank.all(rare, ...msg.binds.slice(1));
     // A shorter list would lose the documents that hold only common terms.
-    if (top.length === maxResults) return top;
+    if (top.length === maxResults || (msg.cancelled && Atomics.load(msg.cancelled, 0))) return top;
   }
   return rank.all(...msg.binds);
 }
@@ -328,7 +328,8 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
 
 /**
  * The keyword half of search: on the worker when one runs for `sqlite`, else
- * inline on the caller's connection. Resolves to the same rows either way.
+ * inline on the caller's connection. Resolves to the same rows either way,
+ * except that near ties can swap (see `withoutCommonTerms`).
  */
 export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
   signal?.throwIfAborted();
