@@ -22,10 +22,30 @@ export interface GrepResult {
 
 const GREP_TIMEOUT_MS = 10_000;
 
-// Reading and matching run on a worker thread. A drive can hold hundreds of
-// megabytes of text, and some patterns backtrack for seconds on a short line:
-// on the main thread, both block every other request. Plain JavaScript in a
-// string so it survives bundling into the single-file CLI.
+/**
+ * Up to this length the slowest pattern measured takes 4 ms to compile, so an
+ * invalid one fails before the query and the worker. The time can grow with the
+ * square of the length, so only the worker compiles a longer one.
+ */
+const MAX_COMPILE_HERE = 2_000;
+
+// Anything other than an AgentFSError reaches the error handler mapped to a 500,
+// so the SyntaxError has to become a ValidationError.
+function invalidPattern(pattern: string, reason: string): ValidationError {
+  return new ValidationError(`grep pattern "${pattern}" is not a valid regular expression: ${reason}`, {
+    field: "pattern",
+    suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
+  });
+}
+
+// Compiling, reading and matching run on a worker thread. A drive can hold
+// hundreds of megabytes of text, a long pattern can take seconds to compile, and
+// some patterns backtrack for seconds on a short line: on the main thread, each
+// blocks every other request. Plain JavaScript in a string so it survives
+// bundling into the single-file CLI.
+//
+// "start" and "stop" run the clock of the time limit, which does not cover
+// reading.
 //
 // The worker reads every row and closes its connection before it matches. A
 // pattern that never ends keeps its thread after terminate(), and a read still
@@ -43,9 +63,17 @@ function readFiles({ dbPath, sql, binds }) {
 
 self.onmessage = (event) => {
   const { pattern, query } = event.data;
+  postMessage("start");
+  let regex;
+  try {
+    regex = new RegExp(pattern);
+  } catch (err) {
+    postMessage({ invalid: err.message });
+    return;
+  }
+  postMessage("stop");
   const files = query ? readFiles(query) : event.data.files;
-  postMessage("matching");
-  const regex = new RegExp(pattern);
+  postMessage("start");
   const matches = [];
   for (const file of files) {
     const lines = file.content.split("\\n");
@@ -78,9 +106,10 @@ function matchInWorker(pattern: string, input: GrepInput, timeoutMs: number): Pr
         })
       );
     worker.onmessage = ({ data }: MessageEvent) => {
-      // The time limit covers matching, not reading.
-      if (data === "matching") timer = setTimeout(timedOut, timeoutMs);
-      else resolve(data);
+      if (data === "start") timer = setTimeout(timedOut, timeoutMs);
+      else if (data === "stop") clearTimeout(timer);
+      else if (data.invalid === undefined) resolve(data);
+      else reject(invalidPattern(pattern, data.invalid));
     };
     worker.onerror = (event: ErrorEvent) => reject(new Error(event.message || "grep worker failed"));
     worker.postMessage({ pattern, ...input });
@@ -96,20 +125,13 @@ export async function grep(
   params: GrepParams,
   timeoutMs = GREP_TIMEOUT_MS
 ): Promise<GrepResult> {
-  // Compile once here so an invalid pattern fails before the query and the
-  // worker. Anything other than an AgentFSError reaches the error handler
-  // mapped to a 500, so the SyntaxError has to become a ValidationError.
-  // (The result itself is unused; the worker recompiles.)
-  try {
-    void new RegExp(params.pattern);
-  } catch (err) {
-    throw new ValidationError(
-      `grep pattern "${params.pattern}" is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`,
-      {
-        field: "pattern",
-        suggestion: "Escape special characters like ( [ * with a backslash for a literal search",
-      }
-    );
+  if (params.pattern.length <= MAX_COMPILE_HERE) {
+    try {
+      // The result itself is unused; the worker recompiles.
+      void new RegExp(params.pattern);
+    } catch (err) {
+      throw invalidPattern(params.pattern, err instanceof Error ? err.message : String(err));
+    }
   }
   const pathPattern = likePrefix(normalizePrefix(params.path));
   const raw = (ctx.db as any).$client as Database;
@@ -142,6 +164,5 @@ export async function grep(
     files.push(...legacy);
   }
 
-  if (files.length === 0) return { matches: [] };
   return { matches: await matchInWorker(params.pattern, { files }, timeoutMs) };
 }

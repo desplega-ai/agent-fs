@@ -67,6 +67,20 @@ describe("grep keeps the event loop responsive", () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 
+  test("a pattern that is slow to compile does not hold the loop, valid or not", async () => {
+    const { ctx } = createTestContext();
+    await dispatchOp(ctx, "write", { path: "/notes.txt", content: "alpha" });
+    const groups = Array.from({ length: 3_000 }, (_, i) => `(?<g${i}>a)`).join("");
+
+    const valid = await maxEventLoopGap(() => dispatchOp(ctx, "grep", { pattern: groups + "|alpha", path: "/" }));
+    expect((valid.result as any).matches).toHaveLength(1);
+    expect(valid.gapMs).toBeLessThan(MAX_GAP_MS);
+
+    const invalid = await maxEventLoopGap(() => dispatchOp(ctx, "grep", { pattern: groups + "(", path: "/" }));
+    expect(invalid.error).toBeInstanceOf(ValidationError);
+    expect(invalid.gapMs).toBeLessThan(MAX_GAP_MS);
+  }, 30_000);
+
   test("an invalid pattern is a validation error, not a raw SyntaxError", async () => {
     const { ctx } = createTestContext();
     const err = (await dispatchOp(ctx, "grep", { pattern: "(", path: "/" }).catch(

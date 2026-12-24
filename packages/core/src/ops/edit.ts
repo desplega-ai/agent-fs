@@ -12,6 +12,28 @@ import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
 
+/**
+ * Count `search` in `text`, and replace it when it is there exactly once.
+ *
+ * It searches bytes, because `Buffer.indexOf` is linear. `split`, `replace` and
+ * `indexOf` of a string compare the whole `search` at every position where its
+ * ends match: 1.4 s for a search of 50 KB in 100 KB of repeated text.
+ */
+export function replaceOnce(text: string, search: string, replacement: string): { occurrences: number; replaced: string } {
+  const bytes = Buffer.from(text);
+  const needle = Buffer.from(search);
+  // Half an emoji is never in a UTF-8 file, but it is encoded as U+FFFD, which can be.
+  if (search === "" || needle.toString() !== search) return { occurrences: 0, replaced: text };
+  let occurrences = 0;
+  let start = -1;
+  for (let i = bytes.indexOf(needle); i !== -1; i = bytes.indexOf(needle, i + needle.length)) {
+    if (occurrences++ === 0) start = i;
+  }
+  if (occurrences !== 1) return { occurrences, replaced: text };
+  const replaced = bytes.toString("utf8", 0, start) + replacement + bytes.toString("utf8", start + needle.length);
+  return { occurrences, replaced };
+}
+
 export async function edit(
   ctx: OpContext,
   params: EditParams
@@ -43,7 +65,7 @@ export async function edit(
     const content = new TextDecoder().decode(body);
 
     // 2. Verify old_string exists exactly once
-    const occurrences = content.split(params.old_string).length - 1;
+    const { occurrences, replaced: newContent } = replaceOnce(content, params.old_string, params.new_string);
     if (occurrences === 0) {
       throw new EditConflictError(
         `old_string not found in ${path}`,
@@ -64,8 +86,6 @@ export async function edit(
     }
 
     // 3. Replace and write back
-    // A function replacer stops replace() from expanding $$, $&, $` and $' in new_string.
-    const newContent = content.replace(params.old_string, () => params.new_string);
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
