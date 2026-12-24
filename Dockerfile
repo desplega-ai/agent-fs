@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.4.4 AS builder
+FROM oven/bun:1.5.0 AS builder
 
 WORKDIR /app
 COPY package.json bun.lock ./
@@ -25,7 +25,7 @@ COPY skills/agent-fs/SKILL.md skills/agent-fs/
 COPY packages/ packages/
 RUN bun run build
 
-FROM oven/bun:1.4.4-slim AS runtime
+FROM oven/bun:1.5.0-slim AS runtime
 
 WORKDIR /app
 COPY --from=builder /app/package.json /app/bun.lock ./

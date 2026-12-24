@@ -5860,6 +5860,24 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 3b. Truncate: no old bytes stay behind the new ones, with and without a file handle.
+  await fuseTest("overwrite with shorter content, shrink and grow a file", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const file = "/mnt/agent-fs/current/truncate.md";
+    const stored = (change: string) => {
+      runFuseCmd(`echo aaaaaaaaaa > ${file}; ${change}`);
+      return inFs(`download /truncate.md | od -An -c | tr -s ' '`).trim();
+    };
+    assert(stored(`echo b > ${file}`), "b \\n");
+    assert(stored(`truncate -s 0 ${file}`), "");
+    assert(stored(`truncate -s 2 ${file}`), "a a");
+    assert(stored(`perl -e 'truncate("${file}", 2) or die $!'`), "a a");
+    assert(stored(`perl -e 'truncate("${file}", 12) or die $!'`), "a a a a a a a a a a \\n \\0");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
   await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);

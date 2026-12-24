@@ -1,10 +1,73 @@
 import { eq, and } from "drizzle-orm";
-import { structuredPatch } from "diff";
+import { diffArrays } from "diff";
 import { schema } from "../db/index.js";
 import type { OpContext, DiffParams, DiffResult, DiffChange } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { NotFoundError } from "../errors.js";
 import { normalizePath } from "./paths.js";
+
+/** Unchanged lines kept before and after each change. */
+const CONTEXT_LINES = 4;
+
+/** Lines with their "\n"; only the last one can lack it. */
+const splitLines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+/** The shortest line diff: every changed line, and the unchanged ones around it. */
+function lineChanges(text1: string, text2: string): DiffChange[] {
+  const before = splitLines(text1);
+  const after = splitLines(text2);
+  // The search blocks the event loop and its cost grows with the square of the
+  // differences. A line that only one version has can match nothing, so it stays
+  // out of the search: the result is as short, and a rewritten file is cheap.
+  const inBefore = new Set(before);
+  const inAfter = new Set(after);
+  const sharedBefore = [...before.keys()].filter((i) => inAfter.has(before[i]));
+  const sharedAfter = [...after.keys()].filter((i) => inBefore.has(after[i]));
+  const parts = diffArrays(sharedBefore.map((i) => before[i]), sharedAfter.map((i) => after[i]));
+
+  const matches: Array<[number, number]> = [];
+  let b = 0;
+  let a = 0;
+  for (const part of parts) {
+    if (part.removed) b += part.value.length;
+    else if (part.added) a += part.value.length;
+    else for (const _ of part.value) matches.push([sharedBefore[b++], sharedAfter[a++]]);
+  }
+  matches.push([before.length, after.length]);
+
+  const changes: DiffChange[] = [];
+  const push = (type: DiffChange["type"], line: string, at: Pick<DiffChange, "oldLine" | "newLine">) => {
+    changes.push({ type, content: line.endsWith("\n") ? line.slice(0, -1) : line, ...at });
+    // Not a content line, so it has no line numbers.
+    if (!line.endsWith("\n")) changes.push({ type: "context", content: " No newline at end of file" });
+  };
+  let oldLine = 1;
+  let newLine = 1;
+  let changed = false;
+  let same: number[] = []; // old line numbers since the last change
+  const pushContext = (keep: (index: number) => boolean) => {
+    const shift = newLine - oldLine;
+    same.forEach((n, index) => {
+      if (keep(index)) push("context", before[n - 1], { oldLine: n, newLine: n + shift });
+    });
+    same = [];
+  };
+  for (const [oldIndex, newIndex] of matches) {
+    if (oldLine <= oldIndex || newLine <= newIndex) {
+      const last = same.length - CONTEXT_LINES;
+      pushContext((index) => index >= last || (changed && index < CONTEXT_LINES));
+      changed = true;
+      while (oldLine <= oldIndex) push("remove", before[oldLine - 1], { oldLine: oldLine++ });
+      while (newLine <= newIndex) push("add", after[newLine - 1], { newLine: newLine++ });
+    }
+    if (oldIndex < before.length) {
+      same.push(oldLine++);
+      newLine++;
+    }
+  }
+  if (changed) pushContext((index) => index < CONTEXT_LINES);
+  return changes;
+}
 
 export async function diff(
   ctx: OpContext,
@@ -60,33 +123,7 @@ export async function diff(
       const text1 = new TextDecoder().decode(content1.body);
       const text2 = new TextDecoder().decode(content2.body);
 
-      const patch = structuredPatch(
-        path,
-        path,
-        text1,
-        text2
-      );
-
-      const changes: DiffChange[] = [];
-      for (const hunk of patch.hunks) {
-        let oldLine = hunk.oldStart;
-        let newLine = hunk.newStart;
-        for (const line of hunk.lines) {
-          if (line.startsWith("\\")) {
-            // "\ No newline at end of file" marker: not a content line, so no
-            // line numbers (kept in `changes` as before).
-            changes.push({ type: "context", content: line.slice(1) });
-          } else if (line.startsWith("+")) {
-            changes.push({ type: "add", content: line.slice(1), newLine: newLine++ });
-          } else if (line.startsWith("-")) {
-            changes.push({ type: "remove", content: line.slice(1), oldLine: oldLine++ });
-          } else {
-            changes.push({ type: "context", content: line.slice(1), oldLine: oldLine++, newLine: newLine++ });
-          }
-        }
-      }
-
-      return { changes, source: "content" };
+      return { changes: lineChanges(text1, text2), source: "content" };
     } catch (err) {
       console.warn(`[diff] S3 content fetch failed for ${path}, falling back to diffSummary:`, err);
     }

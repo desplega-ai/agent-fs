@@ -1,4 +1,4 @@
-import { eq, and, gte, lt } from "drizzle-orm";
+import { eq, and, gte, lt, sql, type SQL } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, FindParams, FindResult, FindMatch } from "./types.js";
 import { normalizePrefix } from "./paths.js";
@@ -33,23 +33,27 @@ export function queryWords(query: string): string[] {
 
 interface Segment {
   text: string;
-  /** True where a word starts: after punctuation or at a camelCase hump. */
-  starts: boolean[];
+  /** `text` before lowercasing, so camelCase humps stay visible. */
+  plain: string;
 }
 
 function segmentOf(raw: string): Segment {
-  // `plain` keeps its case, so camelCase humps stay visible. After NFD,
-  // lowercasing keeps every index in place, so `plain` and `text` line up.
+  // After NFD, lowercasing keeps every index in place, so `plain` and `text`
+  // line up.
   const plain = raw.normalize("NFD").replace(MARKS, "");
-  const text = foldText(plain);
-  const starts = new Array<boolean>(text.length);
-  for (let i = 0; i < text.length; i++) {
-    starts[i] =
-      i === 0 ||
-      !WORD_CHAR.test(text[i - 1]) ||
-      (plain[i] !== plain[i].toLowerCase() && plain[i - 1] !== plain[i - 1].toUpperCase());
-  }
-  return { text, starts };
+  return { text: foldText(plain), plain };
+}
+
+/**
+ * True where a word starts: after punctuation or at a camelCase hump. Checked
+ * only at a hit, because scoring never looks at most letters.
+ */
+function startsWord({ text, plain }: Segment, i: number): boolean {
+  return (
+    i === 0 ||
+    !WORD_CHAR.test(text[i - 1]) ||
+    (plain[i] !== plain[i].toLowerCase() && plain[i - 1] !== plain[i - 1].toUpperCase())
+  );
 }
 
 function isSubsequence(word: string, text: string): boolean {
@@ -59,6 +63,17 @@ function isSubsequence(word: string, text: string): boolean {
     if (pos === -1) return false;
   }
   return true;
+}
+
+/**
+ * SQL form of {@link isSubsequence}, so SQLite drops most paths from the index
+ * alone, before a JS string exists. It may keep too much, never too little:
+ * LIKE folds ASCII case only, so a path with other characters always passes.
+ * Words hold letters and digits, so no LIKE wildcard needs escaping.
+ */
+function mayMatch(word: string): SQL {
+  const { path } = schema.files;
+  return sql`(${path} LIKE ${`%${[...word].join("%")}%`} OR length(${path}) <> octet_length(${path}))`;
 }
 
 /**
@@ -74,7 +89,7 @@ function subsequenceScore(word: string, seg: Segment): number {
   const tail = new Array<number>(n + 1).fill(0);
   let best = 0;
   for (let start = seg.text.indexOf(word[0]); start !== -1; start = seg.text.indexOf(word[0], start + 1)) {
-    if (!seg.starts[start]) continue;
+    if (!startsWord(seg, start)) continue;
     // A later start never matches a letter before the last match does. Once it
     // reaches a spot before chain[k], it continues along chain[k..], so only
     // the new head is scanned and the total work stays linear.
@@ -88,7 +103,7 @@ function subsequenceScore(word: string, seg: Segment): number {
     }
     chain.splice(0, k, ...head);
     for (let j = Math.min(k, n - 1); j >= 0; j--) {
-      tail[j] = (seg.starts[chain[j]] ? 1 : 0) + (j > 0 && chain[j] === chain[j - 1] + 1 ? 1 : 0) + tail[j + 1];
+      tail[j] = (startsWord(seg, chain[j]) ? 1 : 0) + (j > 0 && chain[j] === chain[j - 1] + 1 ? 1 : 0) + tail[j + 1];
     }
     best = Math.max(best, 1 + (4 * tail[0]) / n);
   }
@@ -103,10 +118,10 @@ function wordScore(word: string, seg: Segment): number {
   let best = 0;
   for (let at = seg.text.indexOf(word); at !== -1; at = seg.text.indexOf(word, at + 1)) {
     let score = SUBSTRING;
-    if (seg.starts[at]) {
+    if (startsWord(seg, at)) {
       score += WORD_START;
       const end = at + word.length;
-      if (end === seg.text.length || seg.starts[end] || !WORD_CHAR.test(seg.text[end])) {
+      if (end === seg.text.length || startsWord(seg, end) || !WORD_CHAR.test(seg.text[end])) {
         score += WHOLE_WORD;
       }
     }
@@ -174,7 +189,8 @@ export async function find(
         // The normalized prefix ends in "/". The next character, "0",
         // gives the exclusive upper bound for the (drive_id, path) index.
         prefix === "/" ? undefined : gte(schema.files.path, prefix),
-        prefix === "/" ? undefined : lt(schema.files.path, prefix.slice(0, -1) + "0")
+        prefix === "/" ? undefined : lt(schema.files.path, prefix.slice(0, -1) + "0"),
+        ...words.map(mayMatch)
       )
     )
     .all();

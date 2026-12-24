@@ -1,14 +1,14 @@
 {
   "name": "agent-fs",
   "version": "0.18.58",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "private": true,
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "typecheck": "tsc --build",
-    "test": "bun test packages/*/src/ live/src/lib/",
+    "test": "bun test packages/*/src/ live/src/lib/ scripts/bench/",
     "test:coverage": "bun test --coverage packages/*/src/ live/src/lib/",
     "build": "cd packages/cli && bun run build:npm",
     "install-local": "bun run build && cd packages/cli && bun link",

@@ -35,6 +35,7 @@ A red **PR Body** check fails the required `ci` job and blocks the merge. Editin
 | `bun run test` | Run tests (manual and integration tests skip themselves without env) |
 | `bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --"` | CLI E2E tests (needs Docker for MinIO) |
 | `bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only` | Local-filesystem E2E mode, no credentials. CI uses it |
+| `bun run scripts/bench/run.ts compare origin/main .` | Which ops your change made slower or faster ([scripts/bench/README.md](./scripts/bench/README.md)). Add `--transports http` for a quick look |
 
 </important>
 

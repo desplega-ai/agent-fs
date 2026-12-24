@@ -1,3 +1,4 @@
+import type { RefObject } from "react"
 import { Folder } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { MiddleEllipsis } from "@/lib/middle-ellipsis"
@@ -5,28 +6,32 @@ import { glyphFor } from "@/lib/file-glyphs"
 import type { LsEntry } from "@/api/types"
 import { FavoriteToggle } from "@/components/FavoriteToggle"
 import { useFavorites } from "@/hooks/use-favorites"
+import { RENDER_ALL_ENTRIES, remToPx, VirtualEntries } from "./VirtualEntries"
 
 interface ListViewProps {
   entries: LsEntry[]
+  scrollRef: RefObject<HTMLElement | null>
   /** The folder path the entries live in (no trailing slash). */
   currentPath: string
   onEntryClick: (entry: LsEntry) => void
 }
 
-export function ListView({ entries, currentPath, onEntryClick }: ListViewProps) {
+export function ListView({ entries, scrollRef, currentPath, onEntryClick }: ListViewProps) {
   const favorites = useFavorites()
+  const row = (entry: LsEntry) => (
+    <ListRow
+      key={entry.name}
+      entry={entry}
+      currentPath={currentPath}
+      onClick={() => onEntryClick(entry)}
+      favorites={favorites}
+    />
+  )
+  if (entries.length <= RENDER_ALL_ENTRIES) return <div className="flex flex-col">{entries.map(row)}</div>
   return (
-    <div className="flex flex-col">
-      {entries.map((entry) => (
-        <ListRow
-          key={entry.name}
-          entry={entry}
-          currentPath={currentPath}
-          onClick={() => onEntryClick(entry)}
-          favorites={favorites}
-        />
-      ))}
-    </div>
+    <VirtualEntries entries={entries} rowHeight={remToPx(2)} scrollRef={scrollRef}>
+      {row}
+    </VirtualEntries>
   )
 }
 

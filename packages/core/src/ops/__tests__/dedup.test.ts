@@ -1,8 +1,11 @@
 import { describe, test, expect } from "bun:test";
 import { eq, and } from "drizzle-orm";
+import { cat } from "../cat.js";
+import { rm } from "../rm.js";
+import { reconcileStorageIntents } from "../storage-intent.js";
 import { write } from "../write.js";
 import { schema } from "../../db/index.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, type MockS3Client } from "../../test-utils.js";
 
 describe("write op — content-hash dedup short-circuit", () => {
   test("identical content with matching expectedVersion → deduped, no new version", async () => {
@@ -89,5 +92,58 @@ describe("write op — content-hash dedup short-circuit", () => {
 
     expect(second.version).toBe(2);
     expect(second.deduped).toBe(false);
+  });
+});
+
+/** Runs `op` while the storage call `method` lands but its answer is lost, as on a reset connection. */
+async function loseAnswer(s3: MockS3Client, method: "putObject" | "deleteObject", op: () => Promise<unknown>) {
+  const real = (s3 as any)[method].bind(s3);
+  (s3 as any)[method] = async (...args: unknown[]) => {
+    await real(...args);
+    throw new Error("socket hang up");
+  };
+  try {
+    await expect(op()).rejects.toThrow("socket hang up");
+  } finally {
+    (s3 as any)[method] = real;
+  }
+}
+
+describe("dedup short-circuit while an earlier op on the path is unsettled", () => {
+  const cases = [
+    ["a write", "putObject", (ctx: any) => write(ctx, { path: "/f.txt", content: "B" })],
+    ["an rm", "deleteObject", (ctx: any) => rm(ctx, { path: "/f.txt" })],
+  ] as const;
+  for (const [name, method, op] of cases) {
+    test(`a rewrite of the head's content is stored after ${name} whose answer was lost`, async () => {
+      const { ctx, db, s3 } = createTestContext();
+      const versions = () => db.select().from(schema.fileVersions).where(eq(schema.fileVersions.path, "/f.txt")).all();
+      await write(ctx, { path: "/f.txt", content: "A" });
+      await loseAnswer(s3, method, () => op(ctx));
+      // Storage changed, the head row still says A, and the intent row waits for the sweep.
+      expect(db.select().from(schema.storageIntents).all()).toHaveLength(1);
+
+      const again = await write(ctx, { path: "/f.txt", content: "A", expectedVersion: 1 });
+      expect(again).toMatchObject({ version: 2, deduped: false });
+
+      expect(await reconcileStorageIntents({ db, s3 })).toBe(1);
+      expect((await cat(ctx, { path: "/f.txt" })).content).toBe("A");
+      expect(versions().map((v) => [v.version, v.contentHash])).toEqual([[1, again.contentHash!], [2, again.contentHash!]]);
+      expect(db.select().from(schema.storageIntents).all()).toHaveLength(0);
+    });
+  }
+
+  test("an unsettled op on another path or drive does not stop the short-circuit", async () => {
+    const { ctx, db, s3 } = createTestContext();
+    await write(ctx, { path: "/f.txt", content: "A" });
+    await loseAnswer(s3, "putObject", () => write(ctx, { path: "/other.txt", content: "B" }));
+    db.insert(schema.storageIntents).values({
+      orgId: ctx.orgId, driveId: "another-drive", path: "/f.txt", op: "write", author: ctx.userId, createdAt: new Date(),
+    }).run();
+    let puts = 0;
+    const put = s3.putObject.bind(s3);
+    s3.putObject = (...args) => { puts++; return put(...args); };
+    expect(await write(ctx, { path: "/f.txt", content: "A", expectedVersion: 1 })).toMatchObject({ version: 1, deduped: true });
+    expect(puts).toBe(0);
   });
 });

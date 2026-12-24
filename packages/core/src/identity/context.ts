@@ -1,9 +1,9 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError } from "../errors.js";
 import type { Role } from "./rbac.js";
-import { getUserDriveRole } from "./rbac.js";
+import { driveById, getUserDriveRole, perConnection } from "./rbac.js";
 import { getPersonalOrgId } from "./orgs.js";
 
 export interface ResolvedContext {
@@ -12,17 +12,26 @@ export interface ResolvedContext {
   role: Role;
 }
 
+const defaultDrive = perConnection((db) =>
+  db
+    .select()
+    .from(schema.drives)
+    .where(
+      and(
+        eq(schema.drives.orgId, sql.placeholder("orgId")),
+        eq(schema.drives.isDefault, true)
+      )
+    )
+    .prepare()
+);
+
 export function resolveContext(
   db: DB,
   params: { userId: string; orgId?: string; driveId?: string }
 ): ResolvedContext {
   // If driveId is explicit, use it
   if (params.driveId) {
-    const drive = db
-      .select()
-      .from(schema.drives)
-      .where(eq(schema.drives.id, params.driveId))
-      .get();
+    const drive = driveById(db).get({ driveId: params.driveId });
 
     // When the caller also pinned an org (e.g. route /orgs/:orgId/ops),
     // the drive MUST belong to that org. Reject mismatches with the same
@@ -52,16 +61,7 @@ export function resolveContext(
 
   // If orgId is specified, use its default drive
   if (params.orgId) {
-    const drive = db
-      .select()
-      .from(schema.drives)
-      .where(
-        and(
-          eq(schema.drives.orgId, params.orgId),
-          eq(schema.drives.isDefault, true)
-        )
-      )
-      .get();
+    const drive = defaultDrive(db).get({ orgId: params.orgId });
 
     if (!drive)
       throw new NotFoundError(`No default drive for org: ${params.orgId}`);
@@ -81,16 +81,7 @@ export function resolveContext(
   const personalOrgId = getPersonalOrgId(db, params.userId);
   if (!personalOrgId) throw new Error("No personal org found for user");
 
-  const drive = db
-    .select()
-    .from(schema.drives)
-    .where(
-      and(
-        eq(schema.drives.orgId, personalOrgId),
-        eq(schema.drives.isDefault, true)
-      )
-    )
-    .get();
+  const drive = defaultDrive(db).get({ orgId: personalOrgId });
 
   if (!drive) throw new Error("No default drive found");
 
