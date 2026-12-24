@@ -516,6 +516,8 @@ struct StatResponse {
     current_version: Option<u64>,
     #[serde(default, rename = "modifiedAt")]
     modified_at: Option<String>,
+    #[serde(default, rename = "contentHash")]
+    content_hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -830,7 +832,7 @@ impl HttpIpcClient {
             size: stat.size,
             mtime_unix,
             version: stat.current_version,
-            content_hash: None,
+            content_hash: stat.content_hash,
         }))
     }
 

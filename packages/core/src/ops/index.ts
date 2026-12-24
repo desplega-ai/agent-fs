@@ -113,7 +113,7 @@ const opRegistry: Record<string, OpDefinition> = {
     schema: z.object({ path: z.string().optional() }),
   },
   stat: {
-    description: "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality). Embedding status is pending, indexed, failed, or skipped.",
+    description: "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality), contentHash (sha256 of the current bytes, absent when unknown). Embedding status is pending, indexed, failed, or skipped.",
     handler: stat,
     schema: z.object({ path: z.string() }),
   },

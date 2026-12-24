@@ -92,12 +92,14 @@ describe("GET /raw of a large file on S3", () => {
     const client = new AbortController();
     const res = await app.raw("/v.mp4", { signal: client.signal });
     expect(res.status).toBe(200);
-    await res.body!.getReader().read();
+    const reader = res.body!.getReader();
+    await reader.read();
     await Bun.sleep(300);
     expect(sent).toBeLessThan(FILE.length);
     expect(open).toBe(1);
 
     client.abort();
+    reader.releaseLock(); // Used here, so garbage collection cannot end the download earlier.
     await until(() => open === 0);
     expect(sent).toBeLessThan(FILE.length);
   });

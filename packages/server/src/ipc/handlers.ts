@@ -24,6 +24,7 @@ import {
   getHeadVersionRow,
   getUserByApiKey,
   getS3Key,
+  NotFoundError,
 } from "@/core";
 import { liveFolderPrefixes } from "@/core/ops/path-kind.js";
 import { normalizePrefix } from "@/core/ops/paths.js";
@@ -59,35 +60,29 @@ function err(http_status: number, code: string | null, message: string): ErrorRe
   return { error: { http_status, code, message } };
 }
 
+/** By `code`, never by class name: the published bundle is minified, and that renames the classes. */
 function classifyError(e: any): ErrorResponse {
-  const name = String(e?.name ?? "");
   const msg = String(e?.message ?? e ?? "unknown error");
-  if (name === "EditConflictError") {
-    return err(409, "EDIT_CONFLICT", msg);
+  switch (e?.code) {
+    case "EDIT_CONFLICT":
+      return err(409, "EDIT_CONFLICT", msg);
+    case "NOT_FOUND":
+      return err(404, "NOT_FOUND", msg);
+    case "PERMISSION_DENIED":
+      return err(403, "PERMISSION_DENIED", msg);
+    case "VALIDATION_ERROR":
+      return err(415, "VALIDATION", msg);
+    case "QUOTA_EXCEEDED":
+      return err(413, "QUOTA_EXCEEDED", msg);
+    case "STORAGE_UNAVAILABLE":
+      return err(503, "STORAGE_UNAVAILABLE", msg);
+    case "INDEXING_IN_PROGRESS":
+      return err(503, "INDEXING_IN_PROGRESS", msg);
+    case "EMBEDDING_PROVIDER_ERROR":
+      return err(502, "EMBEDDING_PROVIDER_ERROR", msg);
   }
-  if (name === "NotFoundError") {
-    return err(404, "NOT_FOUND", msg);
-  }
-  if (name === "PermissionDeniedError") {
-    return err(403, "PERMISSION_DENIED", msg);
-  }
-  if (name === "ValidationError") {
-    return err(415, "VALIDATION", msg);
-  }
-  if (e?.code === "QUOTA_EXCEEDED") {
-    return err(413, "QUOTA_EXCEEDED", msg);
-  }
-  if (name === "StorageUnavailableError") {
-    return err(503, "STORAGE_UNAVAILABLE", msg);
-  }
-  if (name === "IndexingInProgressError") {
-    return err(503, "INDEXING_IN_PROGRESS", msg);
-  }
-  if (name === "EmbeddingProviderError") {
-    return err(502, "EMBEDDING_PROVIDER_ERROR", msg);
-  }
-  // Unknown user/auth issue from the resolver
-  if (name === "AuthError" || /no.*api.*key|no.*user/i.test(msg)) {
+  // Unknown user/auth issue from the resolver, which writes this name itself
+  if (e?.name === "AuthError" || /no.*api.*key|no.*user/i.test(msg)) {
     return err(401, "AUTH_MISSING", msg);
   }
   return err(500, "INTERNAL", msg);
@@ -203,9 +198,7 @@ async function resolveDrive(
   if (match) {
     return { orgId: match.orgId, driveId: match.id };
   }
-  const e: any = new Error(`Drive not found: ${driveRef}`);
-  e.name = "NotFoundError";
-  throw e;
+  throw new NotFoundError(`Drive not found: ${driveRef}`);
 }
 
 function buildOpCtx(
@@ -281,11 +274,11 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
             size: stat.size,
             mtime_unix: Math.floor(new Date(stat.modifiedAt).getTime() / 1000),
             version: stat.currentVersion ?? null,
-            content_hash: null,
+            content_hash: stat.contentHash ?? null,
           },
         };
       } catch (e: any) {
-        if (String(e?.name) === "NotFoundError") {
+        if (e?.code === "NOT_FOUND") {
           try {
             // The rule `ls` has for a subfolder. A listing would tell the same, at the cost of every entry.
             const prefix = getS3Key(orgId, driveId, normalizePrefix(path));
