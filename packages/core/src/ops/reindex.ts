@@ -4,10 +4,10 @@ import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { indexFileEmbeddings, readCurrentVersion } from "../search/pipeline.js";
 import { indexFile } from "../search/fts.js";
+import { readForSearch } from "./read-for-search.js";
 import { clearSearchData } from "./search-index.js";
 import { readHtmlUnderUploadCap } from "../search/embedding-migration.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "./mime.js";
-import { readForSearch } from "./read-for-search.js";
 import { likePrefix, normalizePrefix } from "./paths.js";
 import { queueImageEmbeddings } from "../search/image-embedding.js";
 
