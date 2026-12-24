@@ -10,7 +10,7 @@ import {
 import { indexFile, indexedContent, removeFromIndex } from "../search/fts.js";
 import { readCurrentVersion } from "../search/pipeline.js";
 import { schema } from "../db/index.js";
-import { extractIndexableText, copiedMimeType, isHtmlMimeType } from "./mime.js";
+import { extractIndexableText, copiedMimeType, htmlPageText, isHtmlMimeType } from "./mime.js";
 import { clearSearchData, indexTextForSearch } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
@@ -72,6 +72,7 @@ export async function mv(
       // existing search metadata should move with it.
       const obj = await ctx.s3.getObject(toKey);
       const contentHash = createHash("sha256").update(obj.body).digest("hex");
+      const page = await htmlPageText(obj.body, contentType);
       const preserveImages = imageEligible(ctx.embeddingProvider, contentType, pdfPageImages, ctx.driveId);
       const pdfText = contentType === "application/pdf"
         ? indexedContent(ctx.db, { path: from, driveId: ctx.driveId })
@@ -110,7 +111,9 @@ export async function mv(
       const textPending = !!ctx.embeddingProvider && sourceFile?.textStatus === "pending";
       removeFromIndex(ctx.db, { path: from, driveId: ctx.driveId });
       const preserveText = contentType === "application/pdf" || preserveImages;
-      const extracted = preserveText && !textPending ? null : await extractIndexableText(obj.body, contentType);
+      const extracted = preserveText && !textPending
+        ? null
+        : page === undefined ? await extractIndexableText(obj.body, contentType) : page;
       // Not dead under the path lock: it still guards a writer in another process (the lock is per-process).
       if (readCurrentVersion(ctx.db, { path: to, driveId: ctx.driveId }) === targetVersion) {
         clearSearchData(ctx, to, "all");

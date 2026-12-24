@@ -3,11 +3,12 @@ import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
 import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
 import { prepareEmbeddingMigration, prepareHtmlTextRefresh, runPendingEmbeddings } from "../../search/embedding-migration.js";
-import { indexFile } from "../../search/fts.js";
+import { indexFile, indexedContent } from "../../search/fts.js";
 import { createTestContext } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
 import type { OpContext } from "../types.js";
 import { getS3Key } from "../versioning.js";
+import { writeRaw } from "../write.js";
 
 // An HTML page is indexed as the text a reader sees, and a page that declares
 // `noindex` stays out of search.
@@ -125,37 +126,48 @@ describe("HTML pages in search", () => {
     expect(await ftsPaths(ctx, "walrus")).toEqual([]);
   });
 
-  test("a page changed while its text is read leaves no old text in search", async () => {
-    const { ctx } = createTestContext();
-    const long = page("<b>pontoon</b> ".repeat(60_000));
-    const started = async (path: string) => {
-      const write = dispatchOp(ctx, "write", { path, content: long });
-      // The version row is there and the text is not: extraction is under way.
-      while (!raw(ctx.db).query("SELECT 1 FROM files WHERE path = ?").get(path)) await Bun.sleep(0);
-      expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
-      return write;
-    };
+  // A long page is read in slices, and other requests run between them.
+  const LONG = page("<b>jetty</b> ".repeat(20_000));
+  const changes: Record<string, (ctx: OpContext) => Promise<unknown>> = {
+    write: (ctx) => dispatchOp(ctx, "write", { path: "/a.html", content: LONG }),
+    "raw write": (ctx) => writeRaw(ctx, { path: "/a.html", bytes: new TextEncoder().encode(LONG) }),
+    edit: (ctx) => dispatchOp(ctx, "edit", { path: "/a.html", old_string: "pontoon", new_string: LONG }),
+    append: (ctx) => dispatchOp(ctx, "append", { path: "/a.html", content: LONG }),
+    revert: (ctx) => dispatchOp(ctx, "revert", { path: "/a.html", version: 1 }),
+    cp: (ctx) => dispatchOp(ctx, "cp", { from: "/long.html", to: "/a.html" }),
+    mv: (ctx) => dispatchOp(ctx, "mv", { from: "/long.html", to: "/a.html" }),
+  };
+  test.each(Object.keys(changes))("%s of a long page: others see its version and its text at the same time", async (name) => {
+    const { ctx } = createTestContext({ versioningEnabled: true });
+    for (const path of ["/a.html", "/long.html"]) await dispatchOp(ctx, "write", { path, content: LONG });
+    await dispatchOp(ctx, "write", { path: "/a.html", content: page("pontoon") });
 
-    await Promise.all([started("/over.html"), dispatchOp(ctx, "write", { path: "/over.html", content: page("jetty") })]);
-    expect(await ftsPaths(ctx, "jetty")).toEqual(["/over.html"]);
-    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
-
-    const write = started("/gone.html");
-    await Bun.sleep(20);
-    await Promise.all([write, dispatchOp(ctx, "rm", { path: "/gone.html" })]);
-    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+    const versions = raw(ctx.db).query("SELECT count(*) AS n FROM file_versions WHERE path = '/a.html'");
+    const seen = new Set<string>();
+    let turns = 0;
+    let done = false;
+    const change = changes[name](ctx).finally(() => { done = true; });
+    for (; !done; turns++) {
+      const text = indexedContent(ctx.db, { path: "/a.html", driveId: ctx.driveId }) ?? "";
+      seen.add(`${(versions.get() as { n: number }).n} versions, ${text.includes("jetty") ? "new" : "old"} text`);
+      await Bun.sleep(0);
+    }
+    await change;
+    expect(turns).toBeGreaterThan(3);
+    seen.delete("3 versions, new text");
+    expect([...seen]).toEqual(["2 versions, old text"]);
+    expect(await ftsPaths(ctx, "jetty")).toContain("/a.html");
   });
 
-  test("a write by another process while the text is read keeps its own text", async () => {
+  test("a page changed while its text is read leaves no old text in search", async () => {
     const { ctx } = createTestContext();
-    const write = dispatchOp(ctx, "write", { path: "/r.html", content: page("<b>pontoon</b> ".repeat(60_000)) });
-    while (!raw(ctx.db).query("SELECT 1 FROM files WHERE path = '/r.html'").get()) await Bun.sleep(0);
-    // The path lock is per process, so the other writer is played by its rows.
-    raw(ctx.db).exec("UPDATE files SET current_version_id = 'other' WHERE path = '/r.html'");
-    indexFile(ctx.db, { path: "/r.html", driveId: ctx.driveId, content: "jetty" });
-    await write;
-    expect(await ftsPaths(ctx, "jetty")).toEqual(["/r.html"]);
-    expect(await ftsPaths(ctx, "pontoon")).toEqual([]);
+    const first = (path: string) => dispatchOp(ctx, "write", { path, content: LONG });
+    await Promise.all([first("/over.html"), dispatchOp(ctx, "write", { path: "/over.html", content: page("pontoon") })]);
+    expect(await ftsPaths(ctx, "pontoon")).toEqual(["/over.html"]);
+    expect(await ftsPaths(ctx, "jetty")).toEqual([]);
+
+    await Promise.all([first("/gone.html"), dispatchOp(ctx, "rm", { path: "/gone.html" })]);
+    expect(await ftsPaths(ctx, "jetty")).toEqual([]);
   });
 
   test("an HTML page with no text stays searchable by nothing", async () => {

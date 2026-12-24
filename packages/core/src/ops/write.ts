@@ -8,7 +8,7 @@ import {
   createVersion,
   assertDriveBudget,
 } from "./versioning.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText, indexableTextOf } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
@@ -118,11 +118,13 @@ async function writeInternal(
       }
     }
 
+    const contentType = detectMimeType(path);
+    const text = params.indexableText === undefined ? undefined : await indexableTextOf(params.indexableText, contentType);
+    const page = text === undefined ? await htmlPageText(bytes, contentType) : undefined;
     assertDriveBudget(ctx, size, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async () => {
       // 1. Write to S3
-      const contentType = detectMimeType(path);
       const s3Result = await ctx.s3.putObject(s3Key, bytes, undefined, contentType);
 
       // 2. Create version record
@@ -137,10 +139,10 @@ async function writeInternal(
         contentHash,
       });
 
-      if (params.indexableText !== undefined) {
-        await indexContentForSearch(ctx, path, params.indexableText, contentType);
+      if (text !== undefined) {
+        await indexContentForSearch(ctx, path, text);
       } else {
-        await indexBytesForSearch(ctx, path, bytes, contentType);
+        await indexBytesForSearch(ctx, path, bytes, contentType, page);
       }
 
       return withLinkWarnings(ctx, params, { version, path, size, contentHash, deduped: false });

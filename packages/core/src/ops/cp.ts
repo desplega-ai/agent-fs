@@ -6,7 +6,7 @@ import {
   assertExpectedVersion,
   assertDriveBudget,
 } from "./versioning.js";
-import { copiedMimeType } from "./mime.js";
+import { copiedMimeType, htmlPageText } from "./mime.js";
 import { indexBytesForSearch } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
@@ -60,6 +60,7 @@ export async function cp(
       // Fetch destination bytes once for both content hash + FTS5 indexing.
       const obj = await ctx.s3.getObject(toKey);
       const contentHash = createHash("sha256").update(obj.body).digest("hex");
+      const page = await htmlPageText(obj.body, contentType);
 
       // 3. Create version on new path
       const version = await createVersion(ctx, {
@@ -73,7 +74,7 @@ export async function cp(
         contentHash,
       });
 
-      await indexBytesForSearch(ctx, to, obj.body, contentType);
+      await indexBytesForSearch(ctx, to, obj.body, contentType, page);
 
       return { from, to, version };
     });

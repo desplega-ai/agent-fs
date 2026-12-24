@@ -6,7 +6,7 @@ import { canRenderPdfPages } from "../search/pdf.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
 import { schedulePendingEmbeddings } from "../search/embedding-migration.js";
 import type { OpContext } from "./types.js";
-import { detectMimeType, extractIndexableText, indexableTextOf } from "./mime.js";
+import { detectMimeType, extractIndexableText, type IndexableText } from "./mime.js";
 
 export function clearSearchData(ctx: OpContext, path: string, kind: ChunkDeleteScope): void {
   if (kind !== "image") removeFromIndex(ctx.db, { path, driveId: ctx.driveId });
@@ -52,33 +52,26 @@ export async function indexTextForSearch(
 }
 
 /**
- * Indexes a text file from the content a write, edit or append already holds.
- * An HTML page goes in as its text, and one that opts out leaves the index.
+ * Indexes the `indexableTextOf` a write, edit or append. The caller reads it before
+ * it records the version. An HTML page that opts out (`null`) leaves the index.
  */
-export async function indexContentForSearch(
-  ctx: OpContext,
-  path: string,
-  content: string,
-  contentType: string
-): Promise<void> {
-  const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
-  const text = await indexableTextOf(content, contentType);
-  // The path lock is per process: another process can write while a long page is read.
-  if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return;
+export async function indexContentForSearch(ctx: OpContext, path: string, text: string | null): Promise<void> {
   if (text === null) clearSearchData(ctx, path, "all");
   else await indexTextForSearch(ctx, path, text);
 }
 
+/** `page` is the `htmlPageText` of the bytes, when the caller read it before it recorded the version. */
 export async function indexBytesForSearch(
   ctx: OpContext,
   path: string,
   bytes: Uint8Array,
-  contentType: string
+  contentType: string,
+  page?: IndexableText | null
 ): Promise<string | null> {
   const provider = ctx.embeddingProvider;
   const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
   const pdfPageImages = await canRenderPdfPages(provider);
-  const extracted = await extractIndexableText(bytes, contentType);
+  const extracted = page === undefined ? await extractIndexableText(bytes, contentType) : page;
   if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return null;
   clearSearchData(ctx, path, "image");
   const imagePending = imageEligible(provider, contentType, pdfPageImages, ctx.driveId);

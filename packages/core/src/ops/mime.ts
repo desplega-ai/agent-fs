@@ -187,10 +187,24 @@ export async function indexableTextOf(content: string, contentType: string): Pro
   return html.noindex ? null : html.text;
 }
 
+/**
+ * What search indexes for an HTML page, `undefined` for any other type. Other
+ * requests run while a long page is read. Read it before its version is recorded,
+ * so that they never see the new version with the old text in search.
+ */
+export async function htmlPageText(bytes: Uint8Array, contentType: string): Promise<IndexableText | null | undefined> {
+  return isHtmlMimeType(contentType) ? extractIndexableText(bytes, contentType) : undefined;
+}
+
+export interface IndexableText {
+  text: string;
+  pageStarts?: number[];
+}
+
 export async function extractIndexableText(
   bytes: Uint8Array,
   contentType: string
-): Promise<{ text: string; pageStarts?: number[] } | null> {
+): Promise<IndexableText | null> {
   if (contentType.split(";")[0]?.trim().toLowerCase() === "application/pdf") {
     return extractPdfText(bytes);
   }

@@ -10,7 +10,7 @@ import {
 } from "./versioning.js";
 import { NotFoundError, AgentFSError } from "../errors.js";
 import { assertCapability } from "../storage/capabilities.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { indexBytesForSearch } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
@@ -66,6 +66,7 @@ export async function revert(
     const s3Key = getS3Key(ctx.orgId, ctx.driveId, path);
     const oldContent = await ctx.s3.getObject(s3Key, targetVersion.s3VersionId);
     const contentType = detectMimeType(path);
+    const page = await htmlPageText(oldContent.body, contentType);
     assertDriveBudget(ctx, oldContent.body.length, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "revert", message: `Reverted to version ${params.version}` }], async () => {
@@ -86,7 +87,7 @@ export async function revert(
         contentHash,
       });
 
-      await indexBytesForSearch(ctx, path, oldContent.body, contentType);
+      await indexBytesForSearch(ctx, path, oldContent.body, contentType, page);
 
       return { version, revertedTo: params.version };
     });

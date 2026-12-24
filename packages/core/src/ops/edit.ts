@@ -7,7 +7,7 @@ import {
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError, EditConflictError } from "../errors.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, indexableTextOf } from "./mime.js";
 import { indexContentForSearch } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
@@ -70,6 +70,7 @@ export async function edit(
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
+    const text = await indexableTextOf(newContent, contentType);
 
     assertDriveBudget(ctx, size, [path]);
     return withStorageIntent(ctx, [{ path, op: "edit", message: params.message }], async () => {
@@ -93,7 +94,7 @@ export async function edit(
         contentHash,
       });
 
-      await indexContentForSearch(ctx, path, newContent, contentType);
+      await indexContentForSearch(ctx, path, text);
 
       return { version, path, changes: 1 };
     });
