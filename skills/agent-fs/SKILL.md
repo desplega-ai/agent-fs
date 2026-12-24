@@ -181,12 +181,12 @@ Every `diff` result carries `source`: `content` (both versions compared), `summa
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `grep` | `agent-fs grep <pattern> <path>` | Regex search in indexed file content (the extracted text for PDF and HTML) |
+| `grep` | `agent-fs grep <pattern> <path>` | Regex search in the indexed content of one file or a folder (the extracted text for PDF and HTML) |
 | `fts` | `agent-fs fts <pattern> [--path <prefix>]` | Full-text search with FTS5 query syntax in the active drive. The path prefix is case-sensitive |
 | `search` | `agent-fs search <query> [--limit <n>]` | Hybrid search (semantic + keyword, best for general queries) |
 | `vec-search` | `agent-fs vec-search <query> [--limit <n>]` | Semantic search over distinct files in the active drive |
 | `recent` | `agent-fs recent [path] [--since <duration>] [--limit <n>]` | Recent activity. `--since` accepts `<integer><s\|m\|h\|d\|w>` (`90m`, `24h`, `2w`) or an ISO-8601 date; malformed or out-of-range values fail locally. |
-| `reindex` | `agent-fs reindex [path]` | Re-index files with failed/missing embeddings. Skip `indexed` and `skipped` files |
+| `reindex` | `agent-fs reindex [--path <path>]` | Re-index files with failed/missing embeddings, in the whole drive, one folder or one file. Skip `indexed` and `skipped` files |
 
 **When to use which:**
 - `find`: you know roughly what the file is called (`agent-fs find "zephyr deck"`)

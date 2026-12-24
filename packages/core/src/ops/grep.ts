@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { OpContext } from "./types.js";
-import { likePrefix, normalizePrefix } from "./paths.js";
+import { likePrefix, normalizePath, normalizePrefix } from "./paths.js";
 import { hasLegacyFts, LEGACY_FTS_TABLE } from "../db/fts-migration.js";
 import { legacyRowIsCurrent } from "../search/fts.js";
 import { ValidationError } from "../errors.js";
@@ -116,8 +116,9 @@ export async function grep(
 
   // Read content from the local search index instead of fetching each file
   // from S3. files_fts_docs holds the full text and is indexed by (drive, path).
-  const sql = "SELECT path, content FROM files_fts_docs WHERE drive_id = ? AND path LIKE ? ESCAPE '\\'";
-  const binds = [ctx.driveId, pathPattern];
+  const sql = "SELECT path, content FROM files_fts_docs WHERE drive_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')";
+  // The path can name one file or a folder.
+  const binds = [ctx.driveId, normalizePath(params.path), pathPattern];
   const legacyIndex = hasLegacyFts(raw);
 
   // The worker cannot open an in-memory database, and the legacy table can go
@@ -135,7 +136,7 @@ export async function grep(
     const legacy = raw
       .prepare(
         `SELECT path, content FROM ${LEGACY_FTS_TABLE}
-         WHERE drive_id = ? AND path LIKE ? ESCAPE '\\'${legacyRowIsCurrent(LEGACY_FTS_TABLE)}`
+         WHERE drive_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')${legacyRowIsCurrent(LEGACY_FTS_TABLE)}`
       )
       .all(...binds) as Array<{ path: string; content: string }>;
     files.push(...legacy);

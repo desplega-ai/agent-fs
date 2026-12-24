@@ -1733,9 +1733,12 @@ async function runStandardTests(daemonUrl: string) {
   // -- grep --
 
   await test("grep", () => {
-    // grep's path is a directory prefix, not a file path
     const result = runJson("grep Hello /");
     assert(result.matches.length > 0, true, "Expected grep matches");
+    const { path } = result.matches[0];
+    const paths = runJson(`grep Hello ${path}`).matches.map((match: any) => match.path);
+    assert(new Set(paths).size, 1, "Expected matches from the named file only");
+    assert(paths[0], path);
   });
 
   // -- fts --

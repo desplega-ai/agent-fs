@@ -158,7 +158,7 @@ const OP_COMMANDS: OpCommandDef[] = [
   { name: "fts", args: [{ name: "pattern", required: true }], options: [{ flag: "--path <prefix>", description: "Path prefix filter" }] },
   { name: "search", args: [{ name: "query", required: true }], options: [{ flag: "--limit <n>", description: "Max results" }] },
   { name: "vec-search", args: [{ name: "query", required: true }], options: [{ flag: "--limit <n>", description: "Max results" }] },
-  { name: "reindex", args: [], options: [{ flag: "--path <prefix>", description: "Path prefix filter" }] },
+  { name: "reindex", args: [], options: [{ flag: "--path <path>", description: "Only this file or folder" }] },
   { name: "tree", args: [{ name: "path", required: false }], options: [{ flag: "--depth <n>", description: "Max recursion depth" }] },
   { name: "glob", args: [{ name: "pattern", required: true }], options: [{ flag: "--path <prefix>", description: "Path prefix filter" }] },
   { name: "find", args: [{ name: "query", required: true }], options: [{ flag: "--path <prefix>", description: "Path prefix filter" }, { flag: "--limit <n>", description: "Max results (default: 50)" }] },
