@@ -454,7 +454,7 @@ fn saved(version: u64) -> Response {
 /// its bytes must stay on this machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_save_fails_the_close_and_keeps_the_bytes() {
-    let (fs, tmp, _ipc) = build_fs(|req| match req {
+    let (fs, tmp, ipc) = build_fs(|req| match req {
         Request::OpenWrite { .. } => Response::Error {
             http_status: 409,
             code: Some("EDIT_CONFLICT".into()),
@@ -469,6 +469,9 @@ async fn a_refused_save_fails_the_close_and_keeps_the_bytes() {
     fs.write_local(fh, 0, b"mine").await.unwrap();
     assert_eq!(fs.flush_close(fh, Some(7)).await.unwrap_err(), libc::EIO);
     assert_eq!(fs.release_close(fh).await.unwrap_err(), libc::EIO);
+    let is_write = |r: &&Request| matches!(r, Request::OpenWrite { .. });
+    let writes = ipc.log.lock().await.iter().filter(is_write).count();
+    assert_eq!(writes, 1, "the refused bytes are sent once");
     let kept: Vec<_> = std::fs::read_dir(tmp.path().join("unsaved"))
         .unwrap()
         .map(|e| e.unwrap().path())

@@ -49,6 +49,8 @@ pub struct OpenFile {
     pub path: String,
     /// The process that opened the file.
     pub opener: Option<u32>,
+    /// The error of the last `close`, while the bytes are still the same.
+    pub failed: Option<i32>,
 }
 
 /// FUSE filesystem state.
@@ -171,6 +173,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             drive: drive.to_string(),
             path: path.to_string(),
             opener: None,
+            failed: None,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -272,6 +275,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                 continue;
             }
             set_len(&f.tmp_path, size)?;
+            f.failed = None;
             // Only a copy of the version that this replaced moves on to the new
             // one. Any other copy still has to end as a conflict.
             if let Some((old, (version, hash))) = &saved {
@@ -300,6 +304,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             drive: drive.to_string(),
             path: path.to_string(),
             opener: None,
+            failed: None,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -336,6 +341,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             let mut map = self.open_files.lock().await;
             let of = map.get_mut(&fh).ok_or(libc::EBADF)?;
             of.dirty = true;
+            of.failed = None;
             of.tmp_path.clone()
         };
         let mut f = std::fs::OpenOptions::new()
@@ -353,6 +359,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             let mut map = self.open_files.lock().await;
             let of = map.get_mut(&fh).ok_or(libc::EBADF)?;
             of.dirty = true;
+            of.failed = None;
             of.tmp_path.clone()
         };
         set_len(&path, size)
@@ -380,7 +387,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         };
         match caller {
             Some(pid) if caller == opener && !writes_to(pid, &file) => {
-                self.save(fh, false).await.map(drop)
+                let saved = self.save(fh, false).await;
+                if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
+                    of.failed = saved.as_ref().err().copied();
+                }
+                saved.map(drop)
             }
             _ => Ok(()),
         }
@@ -393,7 +404,12 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// Returns `Ok(None)` if there was nothing to save (clean or hash-dedup),
     /// `Ok(Some((version, hash)))` if a PUT happened, or `Err(errno)`.
     pub async fn release_close(&self, fh: u64) -> std::result::Result<Option<(u64, String)>, i32> {
-        let saved = self.save(fh, true).await;
+        // `close` reported this error already: the same bytes are not sent again.
+        let failed = self.open_files.lock().await.get(&fh).and_then(|f| f.failed);
+        let saved = match failed {
+            Some(errno) => Err(errno),
+            None => self.save(fh, true).await,
+        };
         let open = self.open_files.lock().await.remove(&fh);
         if let Some(open) = open {
             match saved {
