@@ -166,7 +166,7 @@ Server-side knobs (environment variables on the daemon/server):
 | `AGENT_FS_SQL_MAX_FILE_BYTES` | `268435456` (256 MB) | Per-document size cap |
 | `AGENT_FS_SQL_MAX_TOTAL_BYTES` | `536870912` (512 MB) | Total size cap for all documents one query reads, every glob match included |
 | `AGENT_FS_SQL_MAX_GLOB_FILES` | `200` | Files one glob can match; a glob over more fails with a `VALIDATION_ERROR` |
-| `AGENT_FS_SQL_MEMORY_LIMIT` | `512MB` | DuckDB memory limit |
+| `AGENT_FS_SQL_MEMORY_LIMIT` | `512MB` | DuckDB memory limit for one query, the documents it loads included. A load or a query over the limit fails with a `VALIDATION_ERROR` |
 | `AGENT_FS_SQL_MAX_RESULT_BYTES` | `16777216` (16 MB) | Approximate JSON size cap for the returned rows |
 | `AGENT_FS_SQL_MAX_CONCURRENT` | `4` | SQL queries the server runs at once; extra queries are rejected |
 

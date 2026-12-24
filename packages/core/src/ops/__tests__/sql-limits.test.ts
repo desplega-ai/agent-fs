@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createTestContext } from "../../test-utils.js";
 import { sql } from "../sql.js";
 import { ValidationError } from "../../errors.js";
@@ -129,4 +132,35 @@ describe("sql op total input size", () => {
     });
     expect(ok.rows).toEqual([{ n: 100 }]);
   });
+});
+
+describe("sql op memory limit", () => {
+  test("loads and queries over the limit fail cleanly and the process lives on", async () => {
+    // A child process, because the failure this guards against aborts the whole process.
+    const cwd = mkdtempSync(join(tmpdir(), "agent-fs-sql-memory-"));
+    try {
+      const child = Bun.spawn(["bun", join(import.meta.dir, "fixtures", "sql-memory-child.ts")], {
+        cwd,
+        env: { ...process.env, AGENT_FS_SQL_MEMORY_LIMIT: "32MB" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode, stderr).toBe(0);
+      const [load, query, small] = stdout.trim().split("\n").map((line) => JSON.parse(line));
+      expect(load.error).toBe("VALIDATION_ERROR");
+      expect(load.message).toMatch(/^Failed to load \/big\.parquet as parquet: Out of Memory Error: .+$/);
+      expect(load.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
+      expect(query.error).toBe("VALIDATION_ERROR");
+      expect(query.message).toMatch(/^Out of Memory Error: .+$/);
+      expect(query.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
+      expect(small).toEqual([{ n: 1 }]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

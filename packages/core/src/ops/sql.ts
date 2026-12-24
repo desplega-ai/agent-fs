@@ -528,6 +528,16 @@ function jsonSize(v: unknown): number {
 // number in flight is what bounds the process total.
 let activeQueries = 0;
 
+/** The error for a load or query over the memory limit, or null for any other DuckDB error. */
+function outOfMemoryError(message: string, prefix = ""): ValidationError | null {
+  if (!message.startsWith("Out of Memory Error")) return null;
+  // The other lines advise SET statements that the locked configuration refuses.
+  return new ValidationError(prefix + message.split("\n")[0], {
+    suggestion:
+      "Use a smaller file or fewer columns and rows, or raise AGENT_FS_SQL_MEMORY_LIMIT on the server",
+  });
+}
+
 function wrapDuckDbError(err: unknown, timedOut: boolean, timeoutMs: number): ValidationError {
   if (timedOut) {
     return new ValidationError(`Query timed out after ${timeoutMs}ms`, {
@@ -535,6 +545,8 @@ function wrapDuckDbError(err: unknown, timedOut: boolean, timeoutMs: number): Va
     });
   }
   const message = err instanceof Error ? err.message : String(err);
+  const outOfMemory = outOfMemoryError(message);
+  if (outOfMemory) return outOfMemory;
   if (/disabled by configuration|has been locked|external access/i.test(message)) {
     return new ValidationError(message, {
       suggestion:
@@ -690,6 +702,8 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     instance = await DuckDBInstance.create(":memory:");
     conn = await instance.connect();
     await conn.run(`SET memory_limit=${lit(memoryLimit())}`);
+    // No spill files: closing an instance that has some throws after the lockdown and aborts the process.
+    await conn.run("SET temp_directory=''");
 
     if (bindings.some((b) => b.format === "xlsx")) {
       await conn.run("INSTALL excel");
@@ -751,7 +765,8 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
           b,
           tempDir
         );
-        throw new ValidationError(`Failed to load ${b.path} as ${b.format}: ${message}`);
+        const prefix = `Failed to load ${b.path} as ${b.format}: `;
+        throw outOfMemoryError(message, prefix) ?? new ValidationError(prefix + message);
       }
     }
     checkTimeout();
