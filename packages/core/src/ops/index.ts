@@ -225,7 +225,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   reindex: {
-    description: "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a path prefix. Use after bulk writes or provider changes.",
+    description: "Re-index files with failed or missing FTS5/embedding entries. Skip files with indexed or skipped status. Optionally scope to a file or folder. Use after bulk writes or provider changes.",
     handler: reindex,
     schema: z.object({
       path: z.string().optional(),
