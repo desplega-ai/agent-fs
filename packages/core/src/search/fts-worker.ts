@@ -147,12 +147,14 @@ function runQuery(msg) {
 function rankAndSnippet(msg) {
   // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
-  const top = prepare(msg.sql).all(...msg.binds);
+  // Each step builds one snippet, so a cancelled search stops between rows.
   const out = [];
-  for (const row of top) {
+  for (const row of prepare(msg.sql).iterate(...msg.binds)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
     let snippet = "";
-    if (row.bytes <= snippetMaxBytes) {
+    if (row.snippet !== null) {
+      snippet = markedToHtml(row.snippet);
+    } else if (row.bytes <= snippetMaxBytes) {
       const hit = prepare(snippetSql).get(msg.pattern, row.id);
       snippet = markedToHtml(hit ? hit.snippet : "");
     } else {

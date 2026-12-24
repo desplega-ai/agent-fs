@@ -237,10 +237,11 @@ describe("fts search worker", () => {
     indexDocs(db, driveId, docs);
     startFtsSearchWorker(raw(db), path, { log: () => {} });
 
+    // The parentheses keep the snippet lookup per row (see NESTED_PATTERN).
     let empty = 0;
     for (let round = 0; round < 20; round++) {
       let done = false;
-      const search = runFts(db, { pattern: "target", driveId }).finally(() => {
+      const search = runFts(db, { pattern: "(target)", driveId }).finally(() => {
         done = true;
       });
       while (!done) {
