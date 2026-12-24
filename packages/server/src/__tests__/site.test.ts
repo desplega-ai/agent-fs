@@ -813,6 +813,39 @@ for (const { label, make } of backends) {
       expect(edge.headers.get("content-length")).toBe(String(SITE_MAX_OBJECT_BYTES));
     });
 
+    test("a small file is one storage read, and its row never overrules the 25 MB cap", async () => {
+      const s3 = h.s3 as any;
+      const head = s3.headObject;
+      let heads = 0;
+      s3.headObject = (...args: unknown[]) => (heads++, head.apply(s3, args));
+      try {
+        const res = await get(h, `/site/${site.token}/data.json`);
+        expect(await res.text()).toBe('{"ok":true}');
+        expect(heads).toBe(0);
+        // A range needs the size of the object it is cut from.
+        const range = await get(h, `/site/${site.token}/data.json`, { headers: { Range: "bytes=1-4" } });
+        expect(range.status).toBe(206);
+        expect(heads).toBe(1);
+      } finally {
+        s3.headObject = head;
+      }
+      await write(h, "/site/grown.txt", "small");
+      await h.s3.putObject(`${h.orgId}/drives/${h.driveId}/site/grown.txt`, new Uint8Array(SITE_MAX_OBJECT_BYTES + 1000));
+      const read = s3.getObject;
+      let largest = 0;
+      s3.getObject = async (...args: unknown[]) => {
+        const result = await read.apply(s3, args);
+        largest = Math.max(largest, result.body.length);
+        return result;
+      };
+      try {
+        expect((await get(h, `/site/${site.token}/grown.txt`)).status).toBe(413);
+        expect(largest).toBe(SITE_MAX_OBJECT_BYTES + 1);
+      } finally {
+        s3.getObject = read;
+      }
+    });
+
     test("a drive-root site serves the root index.html", async () => {
       await write(h, "/index.html", "<p>root</p>");
       const root = await share(h, "/");

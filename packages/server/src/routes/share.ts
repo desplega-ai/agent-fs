@@ -16,6 +16,7 @@ import {
 } from "@/core";
 import type { DB, StorageAdapter, ShareByteAccess, ShareRecord } from "@/core";
 import { decodeIndexableText, encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
+import { readSmallFile } from "../http-range.js";
 import { clientIp, ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { resolveApiUrl } from "../public-url.js";
 import { UnlockLimiter } from "../share/unlock-limit.js";
@@ -43,6 +44,7 @@ import { renderMarkdownDocument } from "../share/markdown.js";
 
 /** Largest text/markdown file rendered into the page; bigger ones are download-only. */
 const MAX_PREVIEW_BYTES = 1024 * 1024;
+const isTextPreview = ({ kind }: ShareFileType) => kind === "markdown" || kind === "text" || kind === "sniff";
 /** Longest a /raw or /download redirect's presigned URL lives. */
 const DOWNLOAD_URL_TTL_SECONDS = 300;
 
@@ -152,9 +154,15 @@ export function shareRoutes(
     const filename = filenameOf(share);
     const type = classifyShareFile(share.path);
 
-    let head;
+    // The page of a small text file needs its bytes, so read those at once: they
+    // tell the size too, and are held back until the checks below have passed.
+    let size: number;
+    let bytes: Uint8Array | null = null;
     try {
-      head = await s3.headObject(key);
+      if (isTextPreview(type)) {
+        bytes = await readSmallFile(db, s3, { driveId: share.driveId, path: share.path, key }, MAX_PREVIEW_BYTES);
+      }
+      size = bytes ? bytes.length : (await s3.headObject(key)).size;
     } catch (err: any) {
       if (isNotFound(err)) return html(404, renderUnavailablePage());
       throw err;
@@ -181,7 +189,7 @@ export function shareRoutes(
     let body: ShareBody;
     let embedSource: string | null = null;
     try {
-      const built = await buildBody({ s3, key, share: spent, type, size: head.size, token, grant });
+      const built = await buildBody({ s3, key, share: spent, type, size, bytes, token, grant });
       // No time left to issue an embed URL for: the link is over.
       if (!built) return expired(spent);
       body = built.body;
@@ -202,7 +210,7 @@ export function shareRoutes(
       renderSharePage({
         token,
         filename,
-        size: head.size,
+        size,
         mime: type.mime,
         expiresAt: spent.neverExpires ? null : spent.expiresAt,
         now: releasedAt,
@@ -296,14 +304,17 @@ export function shareRoutes(
       // Always proxied, never presigned: storage cannot send the sandbox CSP
       // that gives the page an opaque origin. Refuse an oversized page from
       // its size alone, before reading a byte of it.
+      let bytes: Uint8Array | null;
       try {
-        if ((await s3.headObject(key)).size > SHARE_HTML_MAX_BYTES) return htmlTooLarge();
+        bytes = await readSmallFile(db, s3, { driveId: share.driveId, path: share.path, key }, SHARE_HTML_MAX_BYTES);
+        if (!bytes && (await s3.headObject(key)).size > SHARE_HTML_MAX_BYTES) return htmlTooLarge();
       } catch (err: any) {
         if (isNotFound(err)) return plain(404, "This file is no longer available");
         throw err;
       }
       return streamObject(s3, key, withUtf8Charset("text/html"), contentDisposition("inline", filename), {
         embed: { csp: HTML_RAW_CSP },
+        bytes,
         maxBytes: SHARE_HTML_MAX_BYTES,
         stillAllowed: () => authorizeBytes(c).ok,
       });
@@ -417,13 +428,19 @@ async function streamObject(
   key: string,
   contentType: string,
   disposition: string,
-  opts: { embed?: { pdf?: boolean; csp?: string }; maxBytes?: number; stillAllowed: () => boolean }
+  opts: {
+    embed?: { pdf?: boolean; csp?: string };
+    /** The object, when the caller already read it. */
+    bytes?: Uint8Array | null;
+    maxBytes?: number;
+    stillAllowed: () => boolean;
+  }
 ): Promise<Response> {
   const { embed } = opts;
   try {
-    const result = await s3.getObject(key);
+    const body = opts.bytes ?? (await s3.getObject(key)).body;
     // The object may have grown since its size was checked.
-    if (opts.maxBytes !== undefined && result.body.length > opts.maxBytes) return htmlTooLarge();
+    if (opts.maxBytes !== undefined && body.length > opts.maxBytes) return htmlTooLarge();
     if (!opts.stillAllowed()) return plain(410, "This link has expired");
     const csp = !embed
       ? "default-src 'none'; sandbox"
@@ -432,11 +449,11 @@ async function streamObject(
         : embed.pdf
           ? "frame-ancestors 'self'"
           : "default-src 'none'; frame-ancestors 'self'; sandbox";
-    return new Response(result.body.slice(), {
+    return new Response(body.slice(), {
       status: 200,
       headers: shareSecurityHeaders({
         "Content-Type": contentType,
-        "Content-Length": String(result.body.length),
+        "Content-Length": String(body.length),
         "Content-Disposition": disposition,
         "Content-Security-Policy": csp,
         "Cross-Origin-Resource-Policy": "same-origin",
@@ -455,6 +472,8 @@ async function buildBody(args: {
   share: ShareRecord;
   type: ShareFileType;
   size: number;
+  /** The file, when the caller already read it. */
+  bytes: Uint8Array | null;
   token: string;
   grant: string | null;
 }): Promise<{ body: ShareBody; embedSource: string | null } | null> {
@@ -493,14 +512,14 @@ async function buildBody(args: {
     return { body: embed, embedSource: "'self'" };
   }
 
-  if (type.kind === "markdown" || type.kind === "text" || type.kind === "sniff") {
+  if (isTextPreview(type)) {
     if (size > MAX_PREVIEW_BYTES) {
       return {
         body: { kind: "none", reason: "This file is too large to preview. Use Download to get it." },
         embedSource: null,
       };
     }
-    const { body: bytes } = await s3.getObject(key);
+    const bytes = args.bytes ?? (await s3.getObject(key)).body;
     let text: string | null;
     if (type.kind === "sniff") {
       text = decodeIndexableText(bytes, "application/octet-stream");
