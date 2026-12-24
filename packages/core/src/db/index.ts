@@ -11,6 +11,8 @@ import * as schema from "./schema.js";
 import { CREATE_TABLES_SQL, VEC_TABLE_SQL, FTS_SCHEMA_SQL } from "./raw.js";
 import { runMigrations } from "./migrate.js";
 import { isLegacyFtsTable } from "./fts-migration.js";
+import { traceSql } from "./trace-sql.js";
+import { isOtelEnabled } from "../otel.js";
 
 export type DB = ReturnType<typeof createDatabase>;
 
@@ -61,6 +63,7 @@ export function createDatabase(dbPath?: string): ReturnType<typeof drizzle> {
   // Run additive migrations for older DBs (idempotent)
   runMigrations(sqlite);
 
+  if (isOtelEnabled()) traceSql(sqlite);
   const db = drizzle(sqlite, { schema });
   return db;
 }

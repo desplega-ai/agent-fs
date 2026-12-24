@@ -1,4 +1,5 @@
-import { workerSearch } from "./cancellation.js";
+import { workerSearch, workerTimes } from "./cancellation.js";
+import { withSpan, type OtelSpan } from "../otel.js";
 import type { Database } from "bun:sqlite";
 import type { DB } from "../db/index.js";
 import { hasLegacyFts } from "../db/fts-migration.js";
@@ -189,7 +190,9 @@ self.onmessage = (event) => {
   }
   try {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return;
-    postMessage({ id: msg.id, rows: runQuery(msg) });
+    const startedAt = performance.timeOrigin + performance.now();
+    const rows = runQuery(msg);
+    postMessage({ id: msg.id, rows, startedAt, ranMs: performance.timeOrigin + performance.now() - startedAt });
   } catch (err) {
     postMessage({ id: msg.id, error: String((err && err.message) || err) });
   }
@@ -205,6 +208,8 @@ type Pending = {
   db: DB;
   params: FtsWorkerParams;
   signal?: AbortSignal;
+  span: OtelSpan;
+  sentAt: number;
 };
 
 interface FtsWorker {
@@ -242,8 +247,9 @@ export function startFtsSearchWorker(
     const pending = state.pending.get(msg.id);
     if (!pending) return;
     state.pending.delete(msg.id);
-    if (msg.error) pending.reject(new Error(msg.error));
-    else pending.resolve(msg.rows);
+    if (msg.error) return pending.reject(new Error(msg.error));
+    pending.span.setAttributes(workerTimes(pending.sentAt, msg));
+    pending.resolve(msg.rows);
   };
   state.worker.onerror = (event: ErrorEvent) => fail(event.message || "error");
   // Do not keep the process alive for the worker alone.
@@ -301,16 +307,28 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
  * inline on the caller's connection. Resolves to the same rows either way.
  */
 export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
+  return withSpan("search fts", (span) => queryFts(db, params, span, signal), {
+    kind: "client",
+    metric: "agentfs.search.duration",
+    childOnly: true,
+    attributes: { "agentfs.search.kind": "fts" },
+  });
+}
+
+async function queryFts(db: DB, params: FtsWorkerParams, span: OtelSpan, signal?: AbortSignal): Promise<FtsMatch[]> {
   signal?.throwIfAborted();
   const raw = (db as unknown as { $client: Database }).$client;
   const state = workers.get(raw);
-  if (!state || state.broken || hasLegacyFts(raw)) {
+  const inline = !state || state.broken || hasLegacyFts(raw);
+  span.setAttributes({ "agentfs.search.worker": !inline });
+  if (inline) {
     return Promise.resolve(ftsQuery(db, params));
   }
   const id = state.nextId++;
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject, db, params, signal });
+    const sentAt = performance.timeOrigin + performance.now();
+    state.pending.set(id, { resolve, reject, db, params, signal, span, sentAt });
     state.worker.postMessage({ id, sql, binds, cancelled, ...params });
   }), () => state.pending.delete(id));
 }

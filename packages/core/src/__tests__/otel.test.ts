@@ -1,7 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
-import { fetchWithTrace, runDetached, withSpan } from "../otel.js";
+import { createDatabase } from "../db/index.js";
+import { fetchWithTrace, runDetached, traceMethods, withSpan } from "../otel.js";
 import { scrubSecrets } from "../secret-scrubber.js";
 
 const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
@@ -89,6 +90,14 @@ test("without telemetry withSpan just runs the work", async () => {
     return 42;
   })).toBe(42);
   await expect(withSpan("x", async () => { throw new Error("kept"); })).rejects.toThrow("kept");
+});
+
+test("without telemetry storage and the database are not wrapped", () => {
+  const target = { read: async () => 1 };
+  expect(traceMethods(target, "x", "agentfs.storage.call.duration", { read: () => ({}) }, {})).toBe(target);
+  const sqlite = createDatabase(":memory:").$client;
+  expect(Object.hasOwn(sqlite, "prepare")).toBe(false);
+  sqlite.close();
 });
 
 test("runDetached leaves the caller's async context", () => {

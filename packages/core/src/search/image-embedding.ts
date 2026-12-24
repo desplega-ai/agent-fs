@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { getEmbeddingExcludeDrives } from "../config.js";
+import { runDetached } from "../otel.js";
 import type { OpContext } from "../ops/types.js";
 import type { DB } from "../db/index.js";
 import type { StorageAdapter } from "../storage/adapter.js";
@@ -19,10 +20,11 @@ export function imageEligible(provider: EmbeddingProvider | null | undefined, mi
 
 export function queueImageEmbeddings(ctx: OpContext): void {
   if (!ctx.embeddingProvider) return;
-  void scheduleImageEmbeddings(ctx.db, ctx.s3, ctx.embeddingProvider, {
+  const provider = ctx.embeddingProvider;
+  void runDetached(() => scheduleImageEmbeddings(ctx.db, ctx.s3, provider, {
     cpuShare: migrationCpuShare(process.env.AGENT_FS_EMBEDDING_MIGRATION_CPU_SHARE),
     log: (msg) => console.log(msg),
-  });
+  }));
 }
 
 export interface ImageEmbeddingOptions {

@@ -545,6 +545,7 @@ export async function dispatchOp(
   // call names the op on the request's own span: /ops and /mcp serve them all.
   setActiveSpanAttributes({ "agentfs.op": opName });
   return withSpan(`op ${opName}`, () => runOp(ctx, op, opName, params, opts), {
+    metric: "agentfs.op.duration",
     attributes: { "agentfs.op": opName },
   });
 }

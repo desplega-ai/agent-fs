@@ -1,7 +1,8 @@
-import type { Span, Tracer } from "@opentelemetry/api";
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import type { BatchObservableResult, Histogram, Meter, ProxyTracerProvider, Span, Tracer } from "@opentelemetry/api";
 import type { NodeSDK } from "@opentelemetry/sdk-node";
 import { AgentFSError } from "./errors.js";
-import type { Attributes, OtelSpan, SpanOptions } from "./otel.js";
+import type { Attributes, DurationMetric, OtelSpan, SpanOptions } from "./otel.js";
 import { loadSecrets, scrubSecrets } from "./secret-scrubber.js";
 import { VERSION } from "./version.js";
 
@@ -11,10 +12,35 @@ import { VERSION } from "./version.js";
 
 let api: typeof import("@opentelemetry/api");
 let tracer: Tracer;
+let meter: Meter;
 let sdk: NodeSDK | undefined;
+let stopEventLoopDelay: (() => void) | undefined;
+let histograms = new Map<DurationMetric, Histogram>();
+let traceStatements = false;
 
 /** Errors the server or its backends caused. Other AgentFSErrors are the caller's, so the span is not failed. */
 const FAULT_CODES = new Set(["STORAGE_UNAVAILABLE", "EMBEDDING_PROVIDER_ERROR", "INDEXING_IN_PROGRESS"]);
+/** Answers a caller handles: a missing object, a cancelled read. */
+const EXPECTED_ERRORS = new Set(["NotFound", "NoSuchKey", "AbortError"]);
+
+const DURATIONS: Record<DurationMetric, string> = {
+  "http.server.request.duration": "Time until the response starts",
+  "agentfs.op.duration": "Duration of one operation",
+  "agentfs.storage.call.duration": "Duration of one call to the storage backend",
+  "agentfs.embedding.call.duration": "Duration of one call to the embedding provider",
+  "agentfs.search.duration": "Duration of one index query, the wait for the worker included",
+  "agentfs.db.statement.duration": "Duration of one SQL statement",
+};
+/** Most local reads and statements finish well under a millisecond. */
+const MS_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+/** From the semantic conventions for http.server.request.duration. */
+const SECOND_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10];
+/** The attributes with few distinct values. Every other one stays on the span. */
+const METRIC_LABELS = [
+  "http.request.method", "http.route", "http.response.status_code", "error.type",
+  "agentfs.op", "agentfs.operation", "agentfs.storage.provider", "agentfs.embedding.provider", "agentfs.search.kind",
+  "db.operation", "db.sql.table",
+];
 
 function parseResourceAttributes(value = process.env.OTEL_RESOURCE_ATTRIBUTES): Record<string, string> {
   const attributes: Record<string, string> = {};
@@ -39,13 +65,21 @@ export function resolveServiceName(role: "api" | "cli"): string {
 }
 
 export async function boot(role: "api" | "cli"): Promise<void> {
-  const [otelApi, { OTLPTraceExporter }, { hostDetector, osDetector, resourceFromAttributes }, { NodeSDK }] =
-    await Promise.all([
-      import("@opentelemetry/api"),
-      import("@opentelemetry/exporter-trace-otlp-http"),
-      import("@opentelemetry/resources"),
-      import("@opentelemetry/sdk-node"),
-    ]);
+  const [
+    otelApi,
+    { OTLPTraceExporter },
+    { OTLPMetricExporter },
+    { hostDetector, osDetector, resourceFromAttributes },
+    { PeriodicExportingMetricReader },
+    { NodeSDK },
+  ] = await Promise.all([
+    import("@opentelemetry/api"),
+    import("@opentelemetry/exporter-trace-otlp-http"),
+    import("@opentelemetry/exporter-metrics-otlp-http"),
+    import("@opentelemetry/resources"),
+    import("@opentelemetry/sdk-metrics"),
+    import("@opentelemetry/sdk-node"),
+  ]);
   api = otelApi;
   // Here, not on the first span: a config it cannot read turns telemetry off, not a request into a 500.
   loadSecrets();
@@ -67,16 +101,43 @@ export async function boot(role: "api" | "cli"): Promise<void> {
     // file content (`write --content`) and keys.
     resourceDetectors: [hostDetector, osDetector],
     traceExporter: new OTLPTraceExporter(),
-    metricReaders: [],
+    // A command is over before a metric says anything.
+    metricReaders:
+      role === "cli" || process.env.OTEL_METRICS_EXPORTER === "none"
+        ? []
+        : [
+            new PeriodicExportingMetricReader({
+              exporter: new OTLPMetricExporter(),
+              exportIntervalMillis: Number(process.env.OTEL_METRIC_EXPORT_INTERVAL) || 60_000,
+            }),
+          ],
   });
   sdk.start();
   tracer = api.trace.getTracer("agent-fs", VERSION);
+  meter = api.metrics.getMeter("agent-fs", VERSION);
+  histograms = new Map();
+  parsedSql.clear();
+  traceStatements = /^(1|true|yes|on)$/i.test(process.env.OTEL_TRACE_DB_STATEMENTS?.trim() ?? "");
+  if (role === "api") startEventLoopDelayGauges();
 }
 
 export async function shutdown(): Promise<void> {
+  // First, so the final flush still reads the gauges.
   await sdk?.shutdown();
   sdk = undefined;
+  stopEventLoopDelay?.();
   for (const global of [api.trace, api.context, api.propagation, api.metrics, api.logs]) global.disable();
+}
+
+export async function flush(): Promise<void> {
+  const proxy = api.trace.getTracerProvider() as ProxyTracerProvider;
+  await (proxy.getDelegate() as { forceFlush?: () => Promise<void> }).forceFlush?.();
+}
+
+export function activeTraceHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  api.propagation.inject(api.context.active(), headers);
+  return headers;
 }
 
 const MAX_ATTRIBUTE_CHARS = 1024;
@@ -101,11 +162,15 @@ function stackFrames({ stack, message }: Error): string | undefined {
   return frames.filter((line) => /^\s+at /.test(line)).join("\n");
 }
 
-function recordError(span: Span, error: unknown): void {
+function errorType(error: unknown): string {
   const { name, code } = (error ?? {}) as { name?: string; code?: unknown };
-  const type = typeof code === "string" && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : (name ?? "Error");
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : (name ?? "Error");
+}
+
+function recordError(span: Span, error: unknown): void {
+  const type = errorType(error);
   span.setAttribute("error.type", type);
-  if (error instanceof AgentFSError && !FAULT_CODES.has(error.code)) return;
+  if (EXPECTED_ERRORS.has(type) || (error instanceof AgentFSError && !FAULT_CODES.has(error.code))) return;
   span.setStatus({ code: api.SpanStatusCode.ERROR });
   if (!(error instanceof Error)) return;
   // The message stays in the server log.
@@ -115,7 +180,7 @@ function recordError(span: Span, error: unknown): void {
 export async function withSpan<T>(
   name: string,
   fn: (span: OtelSpan) => Promise<T>,
-  { kind, attributes, startTime, parent }: SpanOptions = {},
+  { kind, attributes, startTime = performance.now(), parent, metric, childOnly }: SpanOptions = {},
 ): Promise<T> {
   const context =
     parent === undefined
@@ -126,31 +191,137 @@ export async function withSpan<T>(
             traceparent: parent.get("traceparent") ?? undefined,
             tracestate: parent.get("tracestate") ?? undefined,
           });
-  const span = tracer.startSpan(
-    name,
-    {
-      kind: kind && api.SpanKind[kind === "server" ? "SERVER" : "CLIENT"],
-      attributes: cleanAttributes(attributes),
-      startTime,
+  const labels: Attributes = { ...attributes };
+  const span =
+    childOnly && !api.trace.getSpan(context)
+      ? undefined
+      : tracer.startSpan(
+          name,
+          {
+            kind: kind && api.SpanKind[kind === "server" ? "SERVER" : "CLIENT"],
+            attributes: cleanAttributes(attributes),
+            startTime,
+          },
+          context,
+        );
+  const fail = (error: unknown) => {
+    labels["error.type"] = errorType(error);
+    if (span) recordError(span, error);
+  };
+  const handle: OtelSpan = {
+    setAttributes(more) {
+      Object.assign(labels, more);
+      span?.setAttributes(cleanAttributes(more));
     },
-    context,
-  );
+    recordError: fail,
+  };
   try {
-    return await api.context.with(api.trace.setSpan(context, span), () =>
-      fn({
-        setAttributes: (more) => void span.setAttributes(cleanAttributes(more)),
-        recordError: (error) => recordError(span, error),
-      }),
-    );
+    return await (span ? api.context.with(api.trace.setSpan(context, span), () => fn(handle)) : fn(handle));
   } catch (error) {
-    recordError(span, error);
+    fail(error);
     throw error;
   } finally {
+    const end = performance.now();
     // Explicit, because the SDK falls back to whole milliseconds when a start time was given.
-    span.end(performance.now());
+    span?.end(end);
+    if (metric) recordDuration(metric, end - startTime, labels);
   }
 }
 
 export function setActiveSpanAttributes(attributes: Attributes): void {
   api.trace.getActiveSpan()?.setAttributes(cleanAttributes(attributes));
+}
+
+function recordDuration(name: DurationMetric, ms: number, attributes: Attributes): void {
+  const seconds = name.startsWith("http.");
+  let histogram = histograms.get(name);
+  if (!histogram) {
+    histogram = meter.createHistogram(name, {
+      description: DURATIONS[name],
+      unit: seconds ? "s" : "ms",
+      advice: { explicitBucketBoundaries: seconds ? SECOND_BUCKETS : MS_BUCKETS },
+    });
+    histograms.set(name, histogram);
+  }
+  const labels = Object.fromEntries(METRIC_LABELS.filter((k) => attributes[k] !== undefined).map((k) => [k, attributes[k]]));
+  histogram.record(seconds ? ms / 1000 : ms, labels);
+}
+
+// shortcut: the first FROM, INTO, UPDATE or JOIN target counts as the table, wrong for
+// `EXTRACT(x FROM y)`; use a SQL parser when a dashboard shows such a label.
+const MAIN_TABLE = /\b(?:from|into|update|join)\s+"?([a-z_]\w*)/i;
+/** The texts are literals in the code with a varying number of `?`, so this rarely fills up. */
+const MAX_PARSED_SQL = 2_000;
+const parsedSql = new Map<string, Attributes>();
+
+function sqlLabels(sql: string): Attributes {
+  let labels = parsedSql.get(sql);
+  if (!labels) {
+    labels = {
+      "db.system": "sqlite",
+      "db.operation": /^\s*([a-z]+)/i.exec(sql)?.[1]?.toUpperCase() ?? "OTHER",
+      "db.sql.table": MAIN_TABLE.exec(sql)?.[1]?.toLowerCase(),
+    };
+    if (parsedSql.size >= MAX_PARSED_SQL) parsedSql.clear();
+    parsedSql.set(sql, labels);
+  }
+  return labels;
+}
+
+export function recordSql(sql: string, start: number, error?: unknown): void {
+  const end = performance.now();
+  const labels = sqlLabels(sql);
+  recordDuration("agentfs.db.statement.duration", end - start, error ? { ...labels, "error.type": errorType(error) } : labels);
+  // Only inside a request or a job: the background loops would start a trace per statement.
+  if (!traceStatements || !api.trace.getActiveSpan()) return;
+  const table = labels["db.sql.table"];
+  const span = tracer.startSpan(`${labels["db.operation"]}${table ? ` ${table}` : ""}`, {
+    kind: api.SpanKind.CLIENT,
+    startTime: start,
+    attributes: cleanAttributes({ ...labels, "db.statement": sql.replace(/\s+/g, " ").trim() }),
+  });
+  if (error) recordError(span, error);
+  span.end(end);
+}
+
+export function observeGauge(name: string, description: string, read: () => number): void {
+  meter.createObservableGauge(name, { description }).addCallback((result) => result.observe(read()));
+}
+
+/**
+ * How late the event loop runs, as `nodejs.eventloop.delay.*` in seconds since
+ * the last export. A request span opens only once the loop is free, so a stall
+ * shows here and not in the span of the request that waited for it.
+ */
+function startEventLoopDelayGauges(): void {
+  const delay = monitorEventLoopDelay({ resolution: 10 });
+  delay.enable();
+  const readings = {
+    min: () => delay.min,
+    max: () => delay.max,
+    mean: () => delay.mean,
+    p50: () => delay.percentile(50),
+    p90: () => delay.percentile(90),
+    p99: () => delay.percentile(99),
+  };
+  const gauges = Object.entries(readings).map(([stat, read]) => ({
+    read,
+    gauge: meter.createObservableGauge(`nodejs.eventloop.delay.${stat}`, {
+      description: `Event loop delay since the last export: ${stat}`,
+      unit: "s",
+    }),
+  }));
+  const collect = (result: BatchObservableResult) => {
+    // Before the first sample the values are sentinels.
+    if (delay.count === 0) return;
+    for (const { gauge, read } of gauges) result.observe(gauge, read() / 1e9);
+    delay.reset();
+  };
+  const observables = gauges.map(({ gauge }) => gauge);
+  meter.addBatchObservableCallback(collect, observables);
+  stopEventLoopDelay = () => {
+    meter.removeBatchObservableCallback(collect, observables);
+    delay.disable();
+    stopEventLoopDelay = undefined;
+  };
 }

@@ -2,7 +2,8 @@ import type { AgentFSConfig } from "../config.js";
 import { isLocalStorageConfig } from "../config.js";
 import { AgentS3Client } from "../s3/client.js";
 import { LocalStorageAdapter } from "./local-adapter.js";
-import type { StorageAdapter, StorageCapabilities } from "./adapter.js";
+import type { MultipartUploadAdapter, StorageAdapter, StorageCapabilities } from "./adapter.js";
+import { traceMethods } from "../otel.js";
 
 /**
  * TEST-ONLY capability overlay. When `AGENT_FS_CAPABILITY_OVERRIDE` is set to a
@@ -51,5 +52,21 @@ export function createStorageAdapter(cfg: AgentFSConfig["s3"]): StorageAdapter {
     adapter = new AgentS3Client(cfg);
   }
   applyCapabilityOverride(adapter);
-  return adapter;
+  // Sizes and counts only: an object key holds the file's path.
+  const none = () => ({});
+  // A backend without multipart uploads has none of those methods, and nothing calls them.
+  return traceMethods(adapter as StorageAdapter & MultipartUploadAdapter, "storage", "agentfs.storage.call.duration", {
+    putObject: ([, body]) => ({ "agentfs.storage.bytes": Buffer.byteLength(body) }),
+    getObject: (_, result) => ({ "agentfs.storage.bytes": result.body.length }),
+    listObjects: (_, result) => ({ "agentfs.storage.objects": result.objects.length }),
+    headObject: none,
+    deleteObject: none,
+    copyObject: none,
+    listObjectVersions: none,
+    createMultipartUpload: none,
+    listUploadedParts: none,
+    completeMultipartUpload: none,
+    abortMultipartUpload: none,
+    hashObject: none,
+  }, { "agentfs.storage.provider": cfg.provider });
 }

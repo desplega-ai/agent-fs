@@ -218,6 +218,7 @@ export {
   fetchWithTrace,
   initOtel,
   isOtelEnabled,
+  observeGauge,
   runDetached,
   setActiveSpanAttributes,
   shutdownOtel,
@@ -227,7 +228,13 @@ export type { OtelSpan, SpanOptions } from "./otel.js";
 export { publishDriveEvent, subscribeDrive } from "./events/bus.js";
 export type { DriveEvent } from "./events/bus.js";
 export { loadTransformers } from "./search/embeddings/embeddinggemma.js";
-export { createEmbeddingProviderFromEnv, NOMIC_MODEL, EMBEDDINGGEMMA_MODEL } from "./search/embeddings/index.js";
+export {
+  createEmbeddingProviderFromEnv,
+  traceEmbeddingProvider,
+  NOMIC_MODEL,
+  EMBEDDINGGEMMA_MODEL,
+} from "./search/embeddings/index.js";
+export { embeddingQueueDepth } from "./search/pipeline.js";
 export {
   runEmbeddingMigration,
   prepareHtmlTextRefresh,

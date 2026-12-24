@@ -4,24 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, createStorageAdapter, initOtel, isOtelEnabled, shutdownOtel } from "@/core";
 import { createApp } from "../app.js";
+import { ERROR, SERVER, startOtlpCollector } from "./otlp-collector.js";
 
 // Every request runs once in beforeAll against a real SDK that exports to the
 // loopback OTLP collector below, then each test reads what arrived there.
 
-type Span = {
-  traceId: string;
-  spanId: string;
-  parentSpanId?: string;
-  traceState?: string;
-  name: string;
-  kind: number;
-  status: { code?: number; message?: string };
-  attributes: Record<string, unknown>;
-  events: Array<{ name: string; attributes: Record<string, unknown> }>;
-};
-
-const SERVER = 2; // SPAN_KIND_SERVER in OTLP
-const ERROR = 2; // STATUS_CODE_ERROR in OTLP
 const CONTENT = "the quick brown fox signed the merger";
 const ENV = {
   OTEL_SERVICE_NAME: "files",
@@ -37,43 +24,17 @@ const caller = (n: number) => ({
 });
 
 const savedEnv = { ...process.env };
-let collector: ReturnType<typeof Bun.serve>;
+const collector = startOtlpCollector();
+const { spans } = collector;
 let home: string;
 let apiKey: string;
 let shareToken: string;
-let payload = "";
-let resource: Record<string, unknown> = {};
-const spans: Span[] = [];
-
-const attributes = (list: Array<{ key: string; value: Record<string, unknown> }> = []) =>
-  Object.fromEntries(list.map(({ key, value }) => [key, Object.values(value)[0]]));
 
 beforeAll(async () => {
-  collector = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req) {
-      const text = await req.text();
-      payload += text;
-      for (const { resource: r, scopeSpans } of JSON.parse(text).resourceSpans ?? []) {
-        resource = attributes(r.attributes);
-        for (const scope of scopeSpans) {
-          for (const s of scope.spans) {
-            spans.push({
-              ...s,
-              attributes: attributes(s.attributes),
-              events: (s.events ?? []).map((e: any) => ({ name: e.name, attributes: attributes(e.attributes) })),
-            });
-          }
-        }
-      }
-      return Response.json({});
-    },
-  });
   home = mkdtempSync(join(tmpdir(), "agent-fs-otel-"));
   Object.assign(process.env, ENV, {
     AGENT_FS_HOME: home,
-    OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin,
+    OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint,
   });
 
   await initOtel("api");
@@ -153,7 +114,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await shutdownOtel();
-  collector.stop(true);
+  collector.stop();
   for (const name of [...Object.keys(ENV), "AGENT_FS_HOME", "OTEL_EXPORTER_OTLP_ENDPOINT"]) {
     if (savedEnv[name] === undefined) delete process.env[name];
     else process.env[name] = savedEnv[name];
@@ -166,7 +127,7 @@ const byRoute = (route: string) => spans.filter((s) => s.attributes["http.route"
 
 describe("trusted callers", () => {
   test("the server joins the caller's trace: caller, request, op", () => {
-    const [server, op, ...rest] = inTrace(2).sort((a, b) => b.kind - a.kind);
+    const server = inTrace(2).find((s) => s.kind === SERVER);
     expect(server).toMatchObject({
       name: "POST /orgs/{orgId}/ops",
       kind: SERVER,
@@ -179,8 +140,7 @@ describe("trusted callers", () => {
         "agentfs.op": "write",
       },
     });
-    expect(op).toMatchObject({ name: "op write", parentSpanId: server!.spanId });
-    expect(rest).toEqual([]);
+    expect(inTrace(2).filter((s) => s.parentSpanId === server!.spanId).map((s) => s.name)).toEqual(["op write"]);
   });
 
   test("a raw upload and an MCP tool call get an op span too", () => {
@@ -241,7 +201,7 @@ describe("errors", () => {
   });
 
   test("an unexpected error fails the span with its type and frames, not its message", () => {
-    const [server] = inTrace(14);
+    const server = inTrace(14).find((s) => s.kind === SERVER);
     expect(server!.status.code).toBe(ERROR);
     expect(server!.attributes).toMatchObject({ "http.response.status_code": 500, "error.type": "TypeError" });
     expect(server!.events).toHaveLength(1);
@@ -250,21 +210,21 @@ describe("errors", () => {
 });
 
 test("nothing exported holds content, keys, tokens or a query string", () => {
-  expect(payload).toContain("/share/<token>/download");
+  expect(collector.payload()).toContain("/share/<token>/download");
   for (const secret of ["quick brown", apiKey, apiKey.slice(0, 12), "af_wrong", shareToken, "iiiiiiii", "hunter2", "collector-secret", "otel@example.com"]) {
-    expect(payload).not.toContain(secret);
+    expect(collector.payload()).not.toContain(secret);
   }
 });
 
 test("the resource names the server process and keeps the configured attributes", () => {
-  expect(resource).toMatchObject({
+  expect(collector.resource()).toMatchObject({
     "service.name": "files-api",
     "service.namespace": "acme",
     "agentfs.service.role": "api",
     team: "a b",
   });
   // The command line can hold file content and keys (`write --content`).
-  expect(Object.keys(resource).filter((key) => key.startsWith("process."))).toEqual([]);
+  expect(Object.keys(collector.resource()).filter((key) => key.startsWith("process."))).toEqual([]);
 });
 
 test("without an endpoint, or with OTEL_SDK_DISABLED, initOtel does nothing", async () => {

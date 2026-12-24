@@ -25,7 +25,10 @@ import {
   countEnabledWebhookSubscriptions,
   reconcileStorageIntents,
   drainStorageIntents,
+  embeddingQueueDepth,
   initOtel,
+  observeGauge,
+  traceEmbeddingProvider,
   shutdownOtel,
 } from "@/core";
 import type { Database } from "bun:sqlite";
@@ -40,6 +43,7 @@ const config = getConfig();
 
 // OpenTelemetry, only with OTEL_EXPORTER_OTLP_ENDPOINT set (docs/observability.md).
 await initOtel("api");
+observeGauge("agentfs.embedding.queue.depth", "On-write embedding jobs that wait for a slot or run now", embeddingQueueDepth);
 
 // Initialize database
 const db = createDatabase();
@@ -84,11 +88,12 @@ try {
 // Initialize embedding provider (graceful failure — semantic search unavailable if this fails)
 let embeddingProvider: EmbeddingProvider | null = null;
 try {
-  embeddingProvider = await createEmbeddingProviderFromEnv(config.embedding, {
+  const created = await createEmbeddingProviderFromEnv(config.embedding, {
     storedFormat: storedFormat(sqlite),
     hasChunks: hasChunks(sqlite),
     log: (message) => console.log(message),
   });
+  embeddingProvider = created && traceEmbeddingProvider(created);
 } catch (err) {
   console.warn("Embedding provider unavailable, semantic search disabled:", err);
 }

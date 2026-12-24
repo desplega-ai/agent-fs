@@ -10,6 +10,7 @@ import { stripBase64 } from "./strip-base64.js";
 import { toUnitVector } from "./vectors.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes } from "../config.js";
 import { EmbeddingProviderError } from "../errors.js";
+import { withSpan } from "../otel.js";
 
 function getRawDb(db: DB): Database {
   return (db as any).$client as Database;
@@ -363,6 +364,12 @@ export async function indexFileEmbeddings(
 /** Text the on-write jobs may hold in memory while they wait for or use a slot. */
 export const MAX_QUEUED_EMBED_CHARS = 8_000_000;
 let queuedChars = 0;
+let queuedJobs = 0;
+
+/** On-write embedding jobs that wait for a slot or run now. */
+export function embeddingQueueDepth(): number {
+  return queuedJobs;
+}
 
 /**
  * Marks the file `pending` and queues an embedding job that holds `content`.
@@ -394,11 +401,17 @@ export function scheduleEmbedding(
   const chars = params.content.length;
   if (queuedChars + chars > MAX_QUEUED_EMBED_CHARS) return false;
   queuedChars += chars;
+  queuedJobs++;
 
   void withEmbeddingSlot({ driveId: params.driveId, chars }, (yieldSlot) =>
-    indexFileEmbeddings(db, provider, { ...params, version, yieldSlot })
+    withSpan("embedding index", () => indexFileEmbeddings(db, provider, { ...params, version, yieldSlot }), {
+      attributes: { "agentfs.embedding.chars": chars },
+    })
   )
     .catch((e) => console.error("Embedding failed", { path: params.path, error: e }))
-    .finally(() => { queuedChars -= chars; });
+    .finally(() => {
+      queuedChars -= chars;
+      queuedJobs--;
+    });
   return true;
 }

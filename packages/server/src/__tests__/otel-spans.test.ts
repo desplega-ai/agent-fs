@@ -1,0 +1,256 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDatabase, createStorageAdapter, initOtel, observeGauge, shutdownOtel, startFtsSearchWorker, traceEmbeddingProvider, withSpan } from "@/core";
+import type { EmbeddingProvider } from "@/core";
+import { stopFtsSearchWorker } from "@/core/search/fts-worker.js";
+import { processDueWebhooks } from "@/core/webhooks/worker.js";
+import { createApp } from "../app.js";
+import { dispatchIpc } from "../ipc/handlers.js";
+import { CLIENT, ERROR, SERVER, startOtlpCollector, type Span } from "./otlp-collector.js";
+
+// What happens below a request: storage, SQL, search, embeddings, webhooks and
+// the mount socket. Set up like otel.test.ts: act once, then read the export.
+
+const CONTENT = "the quick brown fox signed the merger";
+const RECEIVER = "https://hooks.example.com/receiver-secret-path";
+const ENV = {
+  OTEL_TRACE_DB_STATEMENTS: "true",
+  AGENT_FS_SECRETS_KEY: Buffer.alloc(32, 9).toString("base64"),
+  // No DNS lookup, so the test runs without a network.
+  AGENT_FS_WEBHOOK_ALLOWED_HOSTS: "hooks.example.com",
+};
+
+const trace = (n: number) => n.toString(16).padStart(32, "b");
+const savedEnv = { ...process.env };
+const collector = startOtlpCollector();
+const { spans } = collector;
+const delivered: Headers[] = [];
+let home: string;
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "agent-fs-otel-spans-"));
+  Object.assign(process.env, ENV, { AGENT_FS_HOME: home, OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint });
+  await initOtel("api");
+
+  const dbPath = join(home, "test.db");
+  const db = createDatabase(dbPath);
+  const sqlite = (db as unknown as { $client: Database }).$client;
+  const s3 = createStorageAdapter({ provider: "local", root: join(home, "files") });
+  let embedded = () => {};
+  const indexed = new Promise<void>((resolve) => (embedded = resolve));
+  const vector = Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0));
+  const provider = traceEmbeddingProvider({
+    name: "fake",
+    dimensions: 768,
+    embedQuery: async () => vector,
+    async embedDocuments(texts) {
+      embedded();
+      return texts.map(() => vector);
+    },
+  } satisfies EmbeddingProvider);
+  startFtsSearchWorker(sqlite, dbPath, { log() {} });
+  observeGauge("agentfs.embedding.queue.depth", "test", () => 3);
+
+  const app = createApp(db, s3, provider);
+  let apiKey = "";
+  const post = async (path: string, n: number, body: unknown) => {
+    const res = await app.request(path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        traceparent: `00-${trace(n)}-00f067aa0ba902b7-01`,
+      },
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as any;
+  };
+  const register = await app.request("/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email: "otel@example.com" }),
+    headers: { "Content-Type": "application/json" },
+  });
+  const user = (await register.json()) as any;
+  apiKey = user.apiKey;
+  const ops = `/orgs/${user.orgId}/ops`;
+
+  await post(ops, 1, { op: "write", path: "/dir/secret-name.md", content: CONTENT });
+  await indexed;
+  await post(ops, 2, { op: "fts", pattern: "brown" });
+  await post(ops, 3, { op: "search", query: "who signed" });
+
+  await post(ops, 4, { op: "webhook-create", url: RECEIVER, eventTypes: ["comment.created"] });
+  await post(ops, 5, { op: "comment-add", path: "/dir/secret-name.md", body: "a comment body" });
+  const statuses = [500, 200];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    delivered.push(new Headers(init.headers));
+    return new Response("answer", { status: statuses.shift() });
+  }) as unknown as typeof fetch;
+  await processDueWebhooks(db, { fetchImpl });
+  await processDueWebhooks(db, { fetchImpl, now: () => Date.now() + 3_600_000 });
+
+  const ipc = { db, s3, embeddingProvider: null, resolveApiKey: () => apiKey };
+  const { drives: [mounted] } = (await dispatchIpc(ipc, { op: "list_drives" })) as any;
+  await dispatchIpc(ipc, { op: "read_dir", drive: mounted.slug, path: "/dir" });
+  await dispatchIpc(ipc, { op: "made-up op" });
+  await dispatchIpc(ipc, { op: "ping" });
+
+  await withSpan("sql failure", async () => {
+    expect(() => sqlite.run("INSERT INTO meta SELECT value, ? FROM no_such_table", ["bound-secret"])).toThrow();
+  });
+  await withSpan("missing object", async () => {
+    await s3.headObject("no/such/key").catch(() => {});
+  });
+  // Outside a span: a background loop. Only the metric counts it.
+  sqlite.query("SELECT 'background' AS loop").get();
+
+  await shutdownOtel();
+  // Off again: neither may reach the collector or fail.
+  sqlite.query("SELECT 'after shutdown' AS loop").get();
+  stopFtsSearchWorker(sqlite);
+  sqlite.close();
+}, 30_000);
+
+afterAll(async () => {
+  await shutdownOtel();
+  collector.stop();
+  for (const name of [...Object.keys(ENV), "AGENT_FS_HOME", "OTEL_EXPORTER_OTLP_ENDPOINT"]) {
+    if (savedEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedEnv[name];
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+
+const find = (name: string, traceId?: string): Span => {
+  const span = spans.find((s) => s.name === name && (!traceId || s.traceId === traceId));
+  if (!span) throw new Error(`no span "${name}" in ${JSON.stringify(spans.map((s) => s.name))}`);
+  return span;
+};
+const childrenOf = (parent: Span) => spans.filter((s) => s.parentSpanId === parent.spanId);
+const isSql = (s: Span) => s.attributes["db.system"] === "sqlite";
+
+describe("storage", () => {
+  test("a call is a CLIENT span under its op, with a size and no key", () => {
+    const op = find("op write", trace(1));
+    const put = childrenOf(op).find((s) => s.name === "storage putObject");
+    expect(put).toMatchObject({
+      kind: CLIENT,
+      attributes: { "agentfs.storage.provider": "local", "agentfs.operation": "putObject", "agentfs.storage.bytes": CONTENT.length },
+    });
+  });
+
+  test("a missing object is an answer, not a failure", () => {
+    const [head] = childrenOf(find("missing object"));
+    expect(head!.attributes["error.type"]).toBeString();
+    expect(head!.status.code ?? 0).toBe(0);
+  });
+});
+
+describe("search", () => {
+  test("a full-text query reports the wait for the worker and the scan apart", () => {
+    const [query] = childrenOf(find("op fts", trace(2))).filter((s) => !isSql(s));
+    expect(query).toMatchObject({ name: "search fts", kind: CLIENT, attributes: { "agentfs.search.kind": "fts", "agentfs.search.worker": true } });
+    const { "agentfs.search.queue_ms": queue, "agentfs.search.scan_ms": scan } = query!.attributes as Record<string, number>;
+    expect(queue).toBeGreaterThanOrEqual(0);
+    expect(scan).toBeGreaterThan(0);
+  });
+
+  test("a hybrid search shows its embedding call and both index queries", () => {
+    const names = spans.filter((s) => s.traceId === trace(3) && !isSql(s)).map((s) => s.name);
+    expect(names).toEqual(expect.arrayContaining(["embedding embedQuery", "search fts", "search vector"]));
+  });
+});
+
+describe("work that outlives its request opens its own trace", () => {
+  test("embedding a written file", () => {
+    const job = find("embedding index");
+    expect(job.traceId).not.toBe(trace(1));
+    expect(job.parentSpanId ?? "").toBe("");
+    expect(childrenOf(job).find((s) => s.name === "embedding embedDocuments")?.attributes).toMatchObject({
+      "agentfs.embedding.provider": "fake",
+      "agentfs.embedding.inputs": 1,
+    });
+  });
+
+  test("a webhook delivery, which sends no trace header and exports no address", () => {
+    const [failed, sent] = spans.filter((s) => s.name === "webhook deliver");
+    expect(failed).toMatchObject({ kind: CLIENT, status: { code: ERROR }, attributes: { "http.response.status_code": 500 } });
+    expect(sent!.attributes["http.response.status_code"]).toBe(200);
+    expect(sent!.parentSpanId ?? "").toBe("");
+    expect(delivered).toHaveLength(2);
+    for (const headers of delivered) {
+      expect(headers.has("traceparent")).toBe(false);
+      expect(headers.has("tracestate")).toBe(false);
+    }
+  });
+});
+
+test("a mount call is a SERVER span with a bounded name, and a ping has none", () => {
+  const names = spans.filter((s) => s.name.startsWith("ipc ")).map((s) => [s.name, s.kind]);
+  expect(names).toEqual([["ipc list_drives", SERVER], ["ipc read_dir", SERVER], ["ipc _OTHER", SERVER]]);
+});
+
+describe("SQL", () => {
+  test("statements are children of the op, in order, with placeholders", () => {
+    const statements = childrenOf(find("op write", trace(1))).filter(isSql);
+    const names = statements.map((s) => s.name);
+    // query() and transaction() use a private Bun method: these three prove it is still covered.
+    expect(names.some((n) => n.startsWith("BEGIN"))).toBe(true);
+    expect(names).toContain("INSERT files");
+    expect(names).toContain("COMMIT");
+    const insert = statements.find((s) => s.name === "INSERT files")!;
+    expect(insert.attributes).toMatchObject({ "db.operation": "INSERT", "db.sql.table": "files" });
+    expect(insert.attributes["db.statement"]).toMatch(/^insert into "files" .*\?/);
+  });
+
+  test("a failed statement names its code, not its message", () => {
+    const [failed] = childrenOf(find("sql failure"));
+    expect(failed).toMatchObject({ name: "INSERT meta", status: { code: ERROR }, attributes: { "error.type": "SQLITE_ERROR" } });
+  });
+
+  test("a statement outside a span opens no trace", () => {
+    expect(spans.filter((s) => isSql(s) && !s.parentSpanId)).toEqual([]);
+    expect(collector.payload()).not.toContain("AS loop");
+  });
+});
+
+test("metrics carry durations with bounded labels", () => {
+  expect(collector.metrics()).toEqual(expect.arrayContaining([
+    "agentfs.db.statement.duration",
+    "agentfs.embedding.call.duration",
+    "agentfs.embedding.queue.depth",
+    "agentfs.op.duration",
+    "agentfs.search.duration",
+    "agentfs.storage.call.duration",
+    "http.server.request.duration",
+    "nodejs.eventloop.delay.max",
+    "nodejs.eventloop.delay.p99",
+  ]));
+  const write = collector.points("agentfs.op.duration").find((p) => p.attributes["agentfs.op"] === "write");
+  expect(write).toMatchObject({ count: 1, attributes: { "agentfs.op": "write" } });
+  const request = collector.points("http.server.request.duration").find((p) => p.attributes["http.route"] === "/orgs/{orgId}/ops");
+  // Seconds, as the convention asks; five requests in well under a minute each.
+  expect(request!.count).toBe(5);
+  expect(request!.sum).toBeLessThan(60);
+  expect(collector.points("agentfs.embedding.queue.depth")).toMatchObject([{ asDouble: 3 }]);
+
+  const allowed = new Set([
+    "http.request.method", "http.route", "http.response.status_code", "error.type", "agentfs.op", "agentfs.operation",
+    "agentfs.storage.provider", "agentfs.embedding.provider", "agentfs.search.kind", "db.operation", "db.sql.table",
+  ]);
+  for (const name of collector.metrics()) {
+    for (const point of collector.points(name)) {
+      expect(Object.keys(point.attributes).filter((key) => !allowed.has(key))).toEqual([]);
+    }
+  }
+});
+
+test("nothing exported holds content, a file name, a query, a parameter or an address", () => {
+  for (const secret of ["quick brown", "secret-name", "who signed", "a comment body", "receiver-secret-path", "bound-secret", "no such table", "otel@example.com"]) {
+    expect(collector.payload()).not.toContain(secret);
+  }
+});

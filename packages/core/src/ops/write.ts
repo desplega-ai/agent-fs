@@ -58,7 +58,7 @@ export async function writeRaw(
   const result = await withSpan(
     "op write-raw",
     () => answerWithin(writeInternal(ctx, params, { maxSize: getMaxUploadBytes() }), params.bytes.byteLength),
-    { attributes: { "agentfs.op": "write-raw" } }
+    { metric: "agentfs.op.duration", attributes: { "agentfs.op": "write-raw" } }
   );
   recordOp("write-raw");
   return result;
