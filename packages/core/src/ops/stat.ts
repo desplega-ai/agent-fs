@@ -1,9 +1,10 @@
 import { eq, and } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, StatParams, StatResult } from "./types.js";
-import { getS3Key } from "./versioning.js";
+import { getHeadVersionRow, getS3Key } from "./versioning.js";
 import { NotFoundError } from "../errors.js";
 import { normalizePath } from "./paths.js";
+import { hasStorageIntent } from "./storage-intent.js";
 
 export async function stat(
   ctx: OpContext,
@@ -44,6 +45,8 @@ export async function stat(
       )
     )
     .get();
+  // An open storage intent means that an unfinished write may have replaced the stored bytes.
+  const contentHash = hasStorageIntent(ctx, path) ? null : getHeadVersionRow(ctx, path)?.contentHash;
 
   return {
     path,
@@ -58,5 +61,6 @@ export async function stat(
     isDeleted: dbFile?.isDeleted ?? false,
     embeddingStatus: dbFile?.embeddingStatus ?? undefined,
     etag: s3Head.etag,
+    contentHash: contentHash ?? undefined,
   };
 }

@@ -281,7 +281,7 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
             size: stat.size,
             mtime_unix: Math.floor(new Date(stat.modifiedAt).getTime() / 1000),
             version: stat.currentVersion ?? null,
-            content_hash: null,
+            content_hash: stat.contentHash ?? null,
           },
         };
       } catch (e: any) {
