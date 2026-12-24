@@ -109,6 +109,10 @@ export const FTS_SNIPPET_FOR_ROW_SQL =
 
 export const FTS_CONTENT_FOR_ROW_SQL = `SELECT content FROM files_fts_docs WHERE id = ?`;
 
+/** Finds a document by path: a reindex between ranking and this lookup gives it a new rowid. */
+export const FTS_ROW_FOR_PATH_SQL =
+  `SELECT id, octet_length(content) AS bytes FROM files_fts_docs WHERE drive_id = ? AND path = ?`;
+
 /** A row from step 1: the rank candidates, plus what step 2 needs to build the snippet. */
 interface FtsCandidateRow {
   id: number;
@@ -190,6 +194,18 @@ function ftsQueryTable(
     snippet: row.snippet === null ? snippetFor(raw, params.pattern, row.id, row.bytes) : markedToHtml(row.snippet),
     rank: row.rank,
   }));
+}
+
+/** Snippets for documents ranked earlier, in the order of `paths`; empty when the document or its match is gone. */
+export function ftsSnippetsForPaths(
+  db: DB,
+  params: { pattern: string; driveId: string; paths: string[] }
+): string[] {
+  const raw = getRawDb(db);
+  return params.paths.map((path) => {
+    const row = raw.query(FTS_ROW_FOR_PATH_SQL).get(params.driveId, path) as { id: number; bytes: number } | null;
+    return row ? snippetFor(raw, params.pattern, row.id, row.bytes) : "";
+  });
 }
 
 function snippetFor(raw: Database, pattern: string, id: number, bytes: number): string {

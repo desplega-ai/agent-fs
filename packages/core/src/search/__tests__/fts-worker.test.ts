@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,11 +7,15 @@ import { createDatabase } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
 import { listDrives } from "../../identity/drives.js";
-import { indexFile } from "../fts.js";
+import { search } from "../../ops/search.js";
+import type { OpContext } from "../../ops/types.js";
+import { indexFile, removeFromIndex } from "../fts.js";
 import { LEGACY_FTS_TABLE } from "../../db/fts-migration.js";
 import {
   ftsWorkerRunning,
   runFts,
+  runFtsRanking,
+  runFtsSnippets,
   startFtsSearchWorker,
   stopFtsSearchWorker,
 } from "../fts-worker.js";
@@ -297,5 +301,48 @@ describe("fts search worker", () => {
 
     const merged = await runFts(db, { pattern: "brown", driveId });
     expect(merged.map((r) => r.path)).toEqual(["/a.md"]);
+  });
+});
+describe("keyword snippets of hybrid search", () => {
+  test("builds snippets for the returned files only, with the same results as inline", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, Array.from({ length: 40 }, (_, i) => [`/n${i}.md`, "needle ".repeat(i + 1) + "straw ".repeat(60)]));
+    const ctx = { db, driveId } as OpContext;
+    const inline = await search(ctx, { query: "needle haystack", limit: 3 });
+
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    forbidInlineFts(db);
+    const post = spyOn(Worker.prototype, "postMessage");
+    try {
+      const viaWorker = await search(ctx, { query: "needle haystack", limit: 3 });
+      expect(viaWorker.results).toEqual(inline.results);
+      expect(viaWorker.results.every((r) => r.snippet.includes("<b>needle</b>"))).toBe(true);
+      // Workers of other test files can post at the same time.
+      const requests = post.mock.calls
+        .map(([msg]) => msg as { driveId?: string; rankOnly?: boolean; paths?: string[] })
+        .filter((m) => m.driveId === driveId);
+      expect(requests.map((m) => m.rankOnly ?? m.paths)).toEqual([true, viaWorker.results.map((r) => r.path)]);
+    } finally {
+      post.mockRestore();
+      stopFtsSearchWorker(raw(db));
+    }
+  });
+
+  test("finds a file reindexed after the ranking and skips a removed one", async () => {
+    const { db, path, driveId } = setup();
+    indexDocs(db, driveId, [["/kept.md", "needle one"], ["/gone.md", "needle two"]]);
+    startFtsSearchWorker(raw(db), path, { log: () => {} });
+    const ranked = await runFtsRanking(db, { pattern: "needle", driveId });
+    expect(ranked.every((r) => r.snippet === undefined)).toBe(true);
+
+    indexFile(db, { path: "/kept.md", driveId, content: "needle three" });
+    removeFromIndex(db, { path: "/gone.md", driveId });
+    const params = { pattern: "needle", driveId, paths: ["/gone.md", "/kept.md"] };
+    const expected = ["", "<b>needle</b> three"];
+    expect(await runFtsSnippets(db, params)).toEqual(expected);
+
+    const queued = runFtsSnippets(db, params);
+    stopFtsSearchWorker(raw(db));
+    expect(await queued).toEqual(expected);
   });
 });

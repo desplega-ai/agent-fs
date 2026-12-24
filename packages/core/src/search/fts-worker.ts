@@ -4,10 +4,12 @@ import type { DB } from "../db/index.js";
 import { hasLegacyFts } from "../db/fts-migration.js";
 import {
   FTS_CONTENT_FOR_ROW_SQL,
+  FTS_ROW_FOR_PATH_SQL,
   FTS_SNIPPET_FOR_ROW_SQL,
   FTS_SNIPPET_MAX_BYTES,
   ftsCandidateQuery,
   ftsQuery,
+  ftsSnippetsForPaths,
   HTML_ESCAPES,
   MARK_CLOSE,
   MARK_OPEN,
@@ -46,6 +48,9 @@ export interface FtsWorkerParams {
   pathPrefix?: string;
 }
 
+/** `snippet` is absent on rows the worker only ranked. */
+export type RankedFtsMatch = Omit<FtsMatch, "snippet"> & { snippet?: string };
+
 // The worker is plain JavaScript in a string so it survives bundling into the
 // single-file CLI: it needs only bun:sqlite.
 //
@@ -69,6 +74,7 @@ let maxSnippetTerms = 32;
 let snippetMaxBytes = 32768;
 let snippetSql = "";
 let contentSql = "";
+let rowForPathSql = "";
 
 function markedToHtml(marked) {
   return marked
@@ -142,27 +148,38 @@ function prepare(sql) {
 let readSnapshot = null;
 
 function runQuery(msg) {
-  if (!readSnapshot) readSnapshot = db.transaction(rankAndSnippet).deferred;
+  if (!readSnapshot) {
+    readSnapshot = db.transaction((m) => (m.paths ? snippetsForPaths(m) : rankAndSnippet(m))).deferred;
+  }
   return readSnapshot(msg);
+}
+
+function snippetFor(pattern, id, bytes) {
+  if (bytes <= snippetMaxBytes) {
+    const hit = prepare(snippetSql).get(pattern, id);
+    return markedToHtml(hit ? hit.snippet : "");
+  }
+  const doc = prepare(contentSql).get(id);
+  return doc ? plainSnippet(doc.content, pattern) : "";
+}
+
+function snippetsForPaths(msg) {
+  return msg.paths.map((path) => {
+    if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return "";
+    const row = prepare(rowForPathSql).get(msg.driveId, path);
+    return row ? snippetFor(msg.pattern, row.id, row.bytes) : "";
+  });
 }
 
 function rankAndSnippet(msg) {
   // The SQL text varies with pathPrefix (the prefix filter is baked in), so the
   // statement is cached per SQL string rather than prepared once at open.
+  if (msg.rankOnly) return prepare(msg.sql).all(...msg.binds).map((row) => ({ path: row.path, rank: row.rank }));
   // Each step builds one snippet, so a cancelled search stops between rows.
   const out = [];
   for (const row of prepare(msg.sql).iterate(...msg.binds)) {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) break;
-    let snippet = "";
-    if (row.snippet !== null) {
-      snippet = markedToHtml(row.snippet);
-    } else if (row.bytes <= snippetMaxBytes) {
-      const hit = prepare(snippetSql).get(msg.pattern, row.id);
-      snippet = markedToHtml(hit ? hit.snippet : "");
-    } else {
-      const doc = prepare(contentSql).get(row.id);
-      snippet = doc ? plainSnippet(doc.content, msg.pattern) : "";
-    }
+    const snippet = row.snippet === null ? snippetFor(msg.pattern, row.id, row.bytes) : markedToHtml(row.snippet);
     out.push({ path: row.path, snippet, rank: row.rank });
   }
   return out;
@@ -183,6 +200,7 @@ self.onmessage = (event) => {
       snippetMaxBytes = cfg.snippetMaxBytes;
       snippetSql = cfg.snippetSql;
       contentSql = cfg.contentSql;
+      rowForPathSql = cfg.rowForPathSql;
       db = new Database(msg.dbPath, { readonly: true });
       db.exec("PRAGMA busy_timeout = 5000");
       postMessage({ type: "ready" });
@@ -203,11 +221,10 @@ self.onmessage = (event) => {
 export type { FtsMatch } from "./fts.js";
 
 type Pending = {
-  resolve: (rows: FtsMatch[]) => void;
+  resolve: (rows: any) => void;
   reject: (err: Error) => void;
-  // Kept so a search queued when the worker dies can still run inline.
-  db: DB;
-  params: FtsWorkerParams;
+  // Kept so a request queued when the worker dies can still run inline.
+  inline: () => unknown;
   signal?: AbortSignal;
 };
 
@@ -266,6 +283,7 @@ export function startFtsSearchWorker(
       snippetMaxBytes: FTS_SNIPPET_MAX_BYTES,
       snippetSql: FTS_SNIPPET_FOR_ROW_SQL,
       contentSql: FTS_CONTENT_FOR_ROW_SQL,
+      rowForPathSql: FTS_ROW_FOR_PATH_SQL,
     },
   });
   workers.set(sqlite, state);
@@ -278,7 +296,7 @@ function stopAndRunPendingInline(state: FtsWorker): void {
   for (const p of state.pending.values()) {
     try {
       p.signal?.throwIfAborted();
-      p.resolve(ftsQuery(p.db, p.params));
+      p.resolve(p.inline());
     } catch (err) {
       p.reject(err as Error);
     }
@@ -304,17 +322,38 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
  * The keyword half of search: on the worker when one runs for `sqlite`, else
  * inline on the caller's connection. Resolves to the same rows either way.
  */
-export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
+export function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
+  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
+  return onWorker(db, () => ftsQuery(db, params), { sql, binds, ...params }, signal);
+}
+
+/**
+ * Like `runFts`, but the worker skips the snippets, which can cost more than
+ * the ranking. Get them for the rows you return with `runFtsSnippets`. Inline
+ * the rows arrive complete: only that path can merge the legacy table.
+ */
+export function runFtsRanking(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<RankedFtsMatch[]> {
+  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
+  return onWorker<RankedFtsMatch[]>(db, () => ftsQuery(db, params), { sql, binds, rankOnly: true, ...params }, signal);
+}
+
+/** Snippets for paths that `runFtsRanking` returned, in the same order. */
+export function runFtsSnippets(
+  db: DB,
+  params: { pattern: string; driveId: string; paths: string[] },
+  signal?: AbortSignal
+): Promise<string[]> {
+  return onWorker(db, () => ftsSnippetsForPaths(db, params), params, signal);
+}
+
+async function onWorker<T>(db: DB, inline: () => T, request: object, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
   const raw = (db as unknown as { $client: Database }).$client;
   const state = workers.get(raw);
-  if (!state || state.broken || hasLegacyFts(raw)) {
-    return Promise.resolve(ftsQuery(db, params));
-  }
+  if (!state || state.broken || hasLegacyFts(raw)) return inline();
   const id = state.nextId++;
-  const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
-  return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject, db, params, signal });
-    state.worker.postMessage({ id, sql, binds, cancelled, ...params });
+  return workerSearch(signal, (cancelled) => new Promise<T>((resolve, reject) => {
+    state.pending.set(id, { resolve, reject, inline, signal });
+    state.worker.postMessage({ id, cancelled, ...request });
   }), () => state.pending.delete(id));
 }

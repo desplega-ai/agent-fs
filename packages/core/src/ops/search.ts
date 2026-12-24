@@ -1,5 +1,5 @@
 import type { OpContext } from "./types.js";
-import { runFts } from "../search/fts-worker.js";
+import { runFtsRanking, runFtsSnippets, type RankedFtsMatch } from "../search/fts-worker.js";
 import { findVectorCandidates } from "../search/vector-candidates.js";
 import { queryVector } from "../search/query-vector.js";
 import { similarityFromDistance } from "../search/vectors.js";
@@ -104,7 +104,7 @@ export async function search(
     } else {
       merged.set(item.path, {
         score: rrfScore,
-        snippet: item.snippet,
+        snippet: item.snippet ?? "",
         kind: "text",
         ftsHit: true,
       });
@@ -122,9 +122,12 @@ export async function search(
   // lists / (K + 1), about 0.033, so it is scaled to 0..1: 1 means first in
   // every list that can match the file.
   const maxScore = (provider ? 2 : 1) / (K + 1);
-  const results: SearchResultItem[] = Array.from(merged.entries())
+  const top = Array.from(merged.entries())
     .sort(([, a], [, b]) => b.score - a.score)
-    .slice(0, limit)
+    .slice(0, limit);
+  await addKeywordSnippets(ctx, params.query, ftsResults, new Map(top));
+
+  const results: SearchResultItem[] = top
     .map(([path, data]) => ({
       path,
       score: data.score / maxScore,
@@ -180,33 +183,51 @@ async function vectorSearch(
   );
 }
 
-async function keywordSearch(
-  ctx: OpContext,
-  query: string,
-  limit: number
-): Promise<RankedItem[]> {
-  // Convert natural language query to FTS5 OR'd quoted terms
-  const ftsPattern = query
+/** Convert natural language query to FTS5 OR'd quoted terms. */
+function keywordPattern(query: string): string {
+  return query
     .split(/\s+/)
     .filter(Boolean)
     .map((term) => `"${term.replaceAll('"', '""')}"`)
     .join(" OR ");
+}
 
-  if (!ftsPattern) return [];
+async function keywordSearch(
+  ctx: OpContext,
+  query: string,
+  limit: number
+): Promise<RankedFtsMatch[]> {
+  const pattern = keywordPattern(query);
+  if (!pattern) return [];
 
   try {
-    const results = await runFts(ctx.db, {
-      pattern: ftsPattern,
-      driveId: ctx.driveId,
-    }, ctx.signal);
-
-    return results.slice(0, limit).map((r) => ({
-      path: r.path,
-      snippet: r.snippet,
-    }));
+    return (await runFtsRanking(ctx.db, { pattern, driveId: ctx.driveId }, ctx.signal)).slice(0, limit);
   } catch {
     ctx.signal?.throwIfAborted();
     // FTS5 MATCH can fail with certain query syntax; fall back to empty
     return [];
+  }
+}
+
+/** Fills in the keyword snippet of each returned file that the worker only ranked. */
+async function addKeywordSnippets(
+  ctx: OpContext,
+  query: string,
+  matches: RankedFtsMatch[],
+  returned: Map<string, { snippet: string; kind?: ChunkKind }>
+): Promise<void> {
+  const paths = matches
+    .filter((m) => m.snippet === undefined && returned.has(m.path) && returned.get(m.path)!.kind !== "image")
+    .map((m) => m.path);
+  if (paths.length === 0) return;
+  try {
+    const snippets = await runFtsSnippets(ctx.db, { pattern: keywordPattern(query), driveId: ctx.driveId, paths }, ctx.signal);
+    paths.forEach((path, i) => {
+      // Prefer FTS snippet (has keyword highlighting)
+      if (snippets[i]) returned.get(path)!.snippet = snippets[i];
+    });
+  } catch {
+    ctx.signal?.throwIfAborted();
+    // The results still stand with the vector snippet.
   }
 }
