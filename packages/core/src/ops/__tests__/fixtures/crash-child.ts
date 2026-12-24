@@ -46,7 +46,8 @@ if (scenario.endsWith("-tombstoned")) {
 
 const hang = () => {
   console.log("STORED");
-  return new Promise<never>(() => {});
+  // The timer keeps the child alive for the SIGKILL: Bun 1.5 exits with code 13 on a top-level await nothing can settle.
+  return new Promise<never>(() => { setInterval(() => {}, 60_000); });
 };
 const put = s3.putObject.bind(s3);
 const del = s3.deleteObject.bind(s3);
