@@ -434,7 +434,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
 
   async listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number }
+    options?: { delimiter?: string; maxKeys?: number; abortSignal?: AbortSignal }
   ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
     assertKeyInsideDrive(prefix);
     const objects: S3Object[] = [];
@@ -450,7 +450,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         ...(options?.delimiter !== undefined && { Delimiter: options.delimiter }),
         ...(options?.maxKeys !== undefined && { MaxKeys: options.maxKeys }),
         ...(continuationToken !== undefined && { ContinuationToken: continuationToken }),
-      }, abortSignal));
+      }, abortSignal), options?.abortSignal);
 
       objects.push(...page.objects);
       for (const commonPrefix of page.prefixes) {

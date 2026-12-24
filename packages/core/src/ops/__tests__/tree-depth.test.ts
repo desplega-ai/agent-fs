@@ -34,7 +34,7 @@ describe("tree depth and metadata", () => {
       { name: "z", type: "directory", children: [] },
     ]);
     // A small path costs one request: its flat listing.
-    expect(requests).toEqual([undefined]);
+    expect(requests).toEqual([{}]);
   });
 
   test("reads only returned file metadata and keeps deleted or untracked storage objects", async () => {

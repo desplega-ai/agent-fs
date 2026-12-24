@@ -114,4 +114,26 @@ describe("bounded local listing", () => {
       }
     }
   });
+
+  test.each([
+    { folders: "with a file", delimiter: undefined },
+    { folders: "emptied", delimiter: "/" },
+  ])("an abort stops the walk over folders that are $folders", async ({ folders, delimiter }) => {
+    for (let i = 0; i < 20; i++) {
+      if (folders === "emptied") await filesystem.mkdir(join(root, prefix, `d${i}`), { recursive: true });
+      else await stored(prefix + `d${i}/file.txt`);
+    }
+    const controller = new AbortController();
+    const readdir = filesystem.readdir;
+    const read = spyOn(filesystem, "readdir").mockImplementation(((...args: Parameters<typeof readdir>) => {
+      if (read.mock.calls.length === 3) controller.abort();
+      return readdir(...args);
+    }) as typeof readdir);
+    try {
+      await expect(adapter.listObjects(prefix, { delimiter, abortSignal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+      expect(read.mock.calls.length).toBe(3);
+    } finally {
+      read.mockRestore();
+    }
+  });
 });

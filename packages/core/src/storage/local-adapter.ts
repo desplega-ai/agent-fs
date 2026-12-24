@@ -267,7 +267,7 @@ export class LocalStorageAdapter implements StorageAdapter {
 
   async listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number },
+    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number; abortSignal?: AbortSignal },
   ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
     assertKeyInsideDrive(prefix);
     return listLocalObjects(this.root, prefix, options);
