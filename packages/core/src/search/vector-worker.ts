@@ -61,13 +61,12 @@ WHERE c.drive_id = ?
 ORDER BY distance, c.id
 LIMIT ?`;
 
-// vec0 stores 1,024 vectors per block and scans whole blocks. One lookup costs
-// as much as scanning about 35 vectors when SQLite maps the file, and about 220
-// when it reads pages (past 2 GiB, or without usearch). Up to 4 lookups per
-// block are cheaper both ways. The last block can be nearly empty.
+// vec0 stores 1,024 vectors per block and scans every block. A lookup reads its
+// block from the start, half of it on average, so 2 lookups per block read about
+// as much as the scan. The last block can be nearly empty.
 const IS_SMALL_DRIVE_SQL = `SELECT NOT EXISTS (
   SELECT 1 FROM content_chunks WHERE drive_id = ?
-  LIMIT 1 OFFSET (SELECT 4 * (count(*) - 1) FROM chunk_vectors_chunks)
+  LIMIT 1 OFFSET (SELECT 2 * (count(*) - 1) FROM chunk_vectors_chunks)
 ) AS small`;
 
 // The worker is plain JavaScript in a string so it survives bundling into the
@@ -138,6 +137,8 @@ self.onmessage = (event) => {
       const db = new Database(msg.dbPath, { readonly: true });
       db.loadExtension(msg.extensionPath);
       db.exec("PRAGMA busy_timeout = 5000");
+      // Holds one 3 MB vec0 block, so that lookups in the same block read it once.
+      db.exec("PRAGMA cache_size = -8000");
       knn = db.prepare(msg.sql);
       smallDriveKnn = db.prepare(msg.smallDriveSql);
       isSmallDrive = db.prepare(msg.isSmallDriveSql);

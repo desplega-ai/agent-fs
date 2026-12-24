@@ -193,15 +193,18 @@ describe("vector search worker", () => {
     sqlite.run("UPDATE files SET drive_id = ? WHERE path IN ('/f1.md', '/f2.md')", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f1.md'", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f2.md' AND chunk_index = 0", [small]);
-    // Fill a second vec0 block, so that a drive with up to 4 chunks is small.
+    // Fill 2 vec0 blocks and start a third, so that a drive with up to 4 chunks is small.
     sqlite.transaction(() => {
-      for (let id = 100; id < 1200; id++) sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
+      for (let id = 100; id < 2200; id++) sqlite.run("INSERT INTO chunk_vectors VALUES (?, ?)", [id, query]);
     })();
+    // Nearest to the last chunk of the small drive, so that id order is not distance order.
+    const far = query.slice();
+    far[1] = 2;
     const cases = [
-      { driveId: small, query, k: 3, excludedPaths: [] },
-      { driveId: small, query, k: 9, excludedPaths: [] },
-      { driveId: small, query, k: 9, excludedPaths: ["/f1.md"] },
-      { driveId, query, k: 9, excludedPaths: [] },
+      { driveId: small, query: far, k: 3, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: [] },
+      { driveId: small, query: far, k: 9, excludedPaths: ["/f1.md"] },
+      { driveId, query: far, k: 9, excludedPaths: [] },
     ];
     const exact = await Promise.all(cases.map((params) => runKnn(sqlite, params)));
     expect(exact.map((rows) => rows.length)).toEqual([3, 4, 1, 6]);
