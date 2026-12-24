@@ -5,7 +5,15 @@ import { getS3Key } from "./versioning.js";
 import { listFolderSuggestion, normalizePrefix } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 
-const FOLDER_CHECK_CONCURRENCY = 8;
+/**
+ * Folder checks at one time, over all calls in this process. The S3 client opens
+ * at most 50 connections, and the rest stay free for other requests.
+ */
+const FOLDER_CHECK_CONCURRENCY = 32;
+let freeChecks = FOLDER_CHECK_CONCURRENCY;
+const waitingChecks: Array<() => void> = [];
+/** A listing can bring 1,000 keys, and parsing them blocks the server. */
+const FOLDER_LIST_CONCURRENCY = 8;
 
 /**
  * What a normalized path names in storage right now: `file`, `directory`, or
@@ -73,11 +81,22 @@ export async function liveFolderPrefixes(
   prefixes: string[],
   unproven = foldersWithoutLiveRow(ctx, prefixes)
 ): Promise<string[]> {
-  const found = await readFolders(unproven, async (s3Prefix) =>
-    (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0
-  );
+  const found = await readFolders(unproven, (s3Prefix) => hasObject(ctx, s3Prefix), FOLDER_CHECK_CONCURRENCY);
   const empty = new Set(unproven.filter((_, i) => !found[i]));
   return prefixes.filter((s3Prefix) => !empty.has(s3Prefix));
+}
+
+/** Whether storage holds an object under the prefix. */
+async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
+  if (freeChecks > 0) freeChecks--;
+  else await new Promise<void>((resolve) => waitingChecks.push(resolve));
+  try {
+    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0;
+  } finally {
+    const next = waitingChecks.shift();
+    if (next) next();
+    else freeChecks++;
+  }
 }
 
 /** The folder prefixes no live `files` row proves. Each one costs `liveFolderPrefixes` a storage read. */
@@ -86,14 +105,15 @@ export function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): strin
   return prefixes.filter((s3Prefix) => !hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)));
 }
 
-/** One storage read per folder, at most `FOLDER_CHECK_CONCURRENCY` at a time. Results keep the input order. */
+/** One storage read per folder, at most `concurrency` at a time. Results keep the input order. */
 export async function readFolders<T>(
   prefixes: string[],
-  read: (s3Prefix: string) => Promise<T>
+  read: (s3Prefix: string) => Promise<T>,
+  concurrency = FOLDER_LIST_CONCURRENCY
 ): Promise<T[]> {
   const results: T[] = [];
-  for (let offset = 0; offset < prefixes.length; offset += FOLDER_CHECK_CONCURRENCY) {
-    results.push(...await Promise.all(prefixes.slice(offset, offset + FOLDER_CHECK_CONCURRENCY).map(read)));
+  for (let offset = 0; offset < prefixes.length; offset += concurrency) {
+    results.push(...await Promise.all(prefixes.slice(offset, offset + concurrency).map(read)));
   }
   return results;
 }
