@@ -101,4 +101,19 @@ describe("grep reads the index inside its worker", () => {
     indexFile(file.db, { path: "/later.md", driveId: file.driveId, content: "later" });
     expect(sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
   }, 15_000);
+
+  // Aborted before the worker reports that it read the index, and while its pattern runs.
+  test.each([0, 150])("a caller that leaves after %d ms gets its answer at once and leaves no read open", async (ms) => {
+    const { file, sqlite } = setup([["/endless/one.txt", "a".repeat(40) + "!"]]);
+    const controller = new AbortController();
+    const left = Bun.sleep(ms).then(() => { controller.abort(); return performance.now(); });
+    const err = await grep({ ...file, signal: controller.signal }, { path: "/", pattern: "^(a+)+$" }).catch((e) => e);
+    expect(err).toBe(controller.signal.reason);
+    expect(performance.now() - await left).toBeLessThan(1_000);
+
+    await Bun.sleep(300);
+    sqlite.exec("PRAGMA busy_timeout = 0");
+    indexFile(file.db, { path: "/later.md", driveId: file.driveId, content: "later" });
+    expect(sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+  });
 });

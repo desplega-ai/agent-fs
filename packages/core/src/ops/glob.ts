@@ -70,7 +70,8 @@ export async function glob(
     ctx.orgId,
     ctx.driveId,
     prefix,
-    () => ctx.s3.listObjects(s3Prefix),
+    (abortSignal) => ctx.s3.listObjects(s3Prefix, { abortSignal }),
+    ctx.signal,
   );
 
   const isMatch = globToMatcher(params.pattern);

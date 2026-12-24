@@ -58,13 +58,13 @@ async function listToDepth(
   let level = [s3Prefix];
   while (level.length > 0) {
     listings += level.length;
-    if (listings > budget) return (await ctx.s3.listObjects(s3Prefix)).objects;
-    const results = await readFolders(level, (folder) => ctx.s3.listObjects(folder, { delimiter: "/" }));
+    if (listings > budget) return (await ctx.s3.listObjects(s3Prefix, { abortSignal: ctx.signal })).objects;
+    const results = await readFolders(level, (folder) => ctx.s3.listObjects(folder, { delimiter: "/", abortSignal: ctx.signal }));
 
     const prefixes = results.flatMap((result) => result.prefixes);
     const unproven = foldersWithoutLiveRow(ctx, prefixes);
     listings += unproven.length;
-    if (listings > budget) return (await ctx.s3.listObjects(s3Prefix)).objects;
+    if (listings > budget) return (await ctx.s3.listObjects(s3Prefix, { abortSignal: ctx.signal })).objects;
     const folders = await liveFolderPrefixes(ctx, prefixes, unproven);
 
     for (const { objects } of results) for (const object of objects) found.push(object);
@@ -87,7 +87,7 @@ export async function tree(
   const depth = params.depth ?? Infinity;
 
   const objects = params.depth === undefined
-    ? (await ctx.s3.listObjects(s3Prefix)).objects
+    ? (await ctx.s3.listObjects(s3Prefix, { abortSignal: ctx.signal })).objects
     : await listToDepth(ctx, prefix, s3Prefix, depth);
 
   // Fetch only metadata for files that the tree returns.

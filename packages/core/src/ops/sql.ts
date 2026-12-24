@@ -626,10 +626,7 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
 
   try {
     // --- Binding phase: resolve paths and list globs, bounded by the deadline ---
-    // shortcut: the glob op takes no abort signal, so a listing still running
-    // at the deadline is abandoned (its result ignored), not cancelled; thread
-    // an AbortSignal through glob -> listObjects if abandoned listings pile up.
-    const listing = collectBindings(ctx, params);
+    const listing = collectBindings({ ...ctx, signal: downloadAbort.signal }, params);
     listing.catch(() => {});
     const bindings = await Promise.race([listing, deadline]);
     let totalBytes = 0;

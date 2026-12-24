@@ -18,6 +18,7 @@ export async function ls(
   // List from S3 with delimiter for efficient immediate-children-only listing
   const { objects, prefixes } = await ctx.s3.listObjects(s3Prefix, {
     delimiter: "/",
+    abortSignal: ctx.signal,
   });
 
   // Read metadata only for the file objects in this listing, using exact indexed paths.
