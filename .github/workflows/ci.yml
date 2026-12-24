@@ -122,10 +122,25 @@ jobs:
           # Runs the image with fuse3 + /dev/fuse and mounts the helper against
           # a stub socket. Linux-only.
           bash packages/fuse-helper/docker/run-mount-test.sh
-
-  # Phase 5 will extend this with `bun run scripts/e2e.ts ... --fuse-only`
-  # once the e2e harness gains a --fuse-only flag. For Phase 4 the Docker
-  # smoke above is the single FUSE regression check.
+      # The same helper on a kernel mount, with a real daemon and MinIO behind it.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: scripts/docker/Dockerfile.e2e-fuse
+          target: runtime
+          load: true
+          tags: agent-fs-e2e-fuse:ci
+          cache-from: type=gha,scope=fuse-e2e
+          cache-to: ${{ github.event_name != 'merge_group' && 'type=gha,scope=fuse-e2e,mode=min,ignore-error=true' || '' }}
+      - name: Run FUSE E2E suite
+        env:
+          AGENT_FS_E2E_FUSE_IMAGE: agent-fs-e2e-fuse:ci
+          AGENT_FS_E2E_FUSE_BIN: /work/target/release/agent-fs-fuse
+        run: bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --fuse-only
 
   # Live UI image: build it and check what nginx serves. On PRs it runs only when
   # its inputs change.
