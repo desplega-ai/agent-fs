@@ -224,6 +224,29 @@ describe("GET /raw — byte ranges", () => {
   });
 });
 
+describe("GET /raw — a write during the read", () => {
+  const url = () => `/orgs/${orgId}/drives/${driveId}/files/race.txt/raw`;
+  const put = (body: string, headers: Record<string, string> = {}) =>
+    authedFetch(url(), { method: "PUT", headers: { "Content-Type": "application/octet-stream", ...headers }, body });
+
+  test.each<Record<string, string>>([{}, { Range: "bytes=0-99" }])("cannot be overwritten with the ETag of that read (%j)", async (headers) => {
+    const before = (await put("one")).headers.get("ETag")!;
+    const original = s3.getObject;
+    s3.getObject = async (...args: Parameters<typeof original>) => {
+      s3.getObject = original;
+      const result = await original.apply(s3, args);
+      expect((await put("two")).status).toBe(200);
+      return result;
+    };
+    const read = await authedFetch(url(), { headers });
+    expect(await read.text()).toBe("one");
+    expect(read.headers.get("ETag")).toBe(before);
+
+    expect((await put("edit of one", { "If-Match": before })).status).toBe(409);
+    expect(await (await authedFetch(url())).text()).toBe("two");
+  });
+});
+
 describe("PUT /raw — binary write path", () => {
   test("preserves arbitrary non-UTF-8 bytes", async () => {
     const bytes = new Uint8Array([
