@@ -61,7 +61,7 @@ See [`fuse-compat.md`](../fuse-compat.md) for the full sandbox matrix (gVisor / 
 agent-fs mount <mountpoint> [--remote] [--api-url <url>] [--api-key <key>] [--allow-other]
 ```
 
-- Without `--remote`: requires `agent-fs daemon start` first; the helper talks to the local daemon on a Unix socket.
+- Without `--remote`: requires `agent-fs daemon start` first; the helper talks to the local daemon on a Unix socket. `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` do not change that: they count only with `--remote`.
 - With `--remote`: skips the local daemon entirely; the helper talks to the remote HTTP API.
 
 ## Auth (remote mode)

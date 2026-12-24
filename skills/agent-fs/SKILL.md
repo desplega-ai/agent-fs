@@ -417,7 +417,7 @@ FUSE writes require the `editor` role or better on the drive — on drives where
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `mount` | `agent-fs mount <path> [--allow-other] [--foreground]` | Mount drives at `<path>` via local daemon (e.g. `/mnt/agent-fs/<drive>/`). |
+| `mount` | `agent-fs mount <path> [--allow-other] [--foreground]` | Mount drives at `<path>` via local daemon (e.g. `/mnt/agent-fs/<drive>/`), also when `AGENT_FS_API_URL` is set. |
 | `mount --remote` | `agent-fs mount <path> --remote [--api-url <url>] [--api-key <key>]` | Mount against a remote agent-fs HTTP API. Reads `apiUrl`/`apiKey` from `~/.agent-fs/config.json` or `AGENT_FS_API_URL`/`AGENT_FS_API_KEY` env if flags omitted. Prefer env over `--api-key` (the latter exposes the key in `ps`). |
 | `umount` | `agent-fs umount <path>` | Unmount the FUSE mountpoint. |
 | `mount status` | `agent-fs mount status` | Show whether a mount is active and where. |
