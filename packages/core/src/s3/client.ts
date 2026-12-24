@@ -310,12 +310,12 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     }, opts?.abortSignal);
   }
 
-  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+  async getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult> {
     assertKeyInsideDrive(key);
     const stop = new AbortController();
     return this.call(this.deadlineMs, async (deadline, rearm) => {
       const signal = AbortSignal.any([deadline, stop.signal]);
-      const { body, ...info } = await this.openObject(this.streamClient, signal, key, undefined, range);
+      const { body, ...info } = await this.openObject(opts?.prompt ? this.client : this.streamClient, signal, key, undefined, range);
       const deadlineMs = this.bodyDeadlineMs(info.size ?? 0);
       if (info.size === undefined || info.size > STREAM_ABOVE_BYTES) {
         return { ...info, body: this.paced(body.transformToWebStream(), info.size, deadlineMs, () => stop.abort()) };

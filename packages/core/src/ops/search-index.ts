@@ -69,13 +69,13 @@ export async function indexContentForSearch(
 export async function indexBytesForSearch(
   ctx: OpContext,
   path: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array | null,
   contentType: string
 ): Promise<string | null> {
   const provider = ctx.embeddingProvider;
   const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
   const pdfPageImages = await canRenderPdfPages(provider);
-  const extracted = await extractIndexableText(bytes, contentType);
+  const extracted = bytes && await extractIndexableText(bytes, contentType);
   if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return null;
   clearSearchData(ctx, path, "image");
   const imagePending = imageEligible(provider, contentType, pdfPageImages, ctx.driveId);

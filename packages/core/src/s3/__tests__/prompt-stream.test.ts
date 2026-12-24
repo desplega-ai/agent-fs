@@ -1,0 +1,33 @@
+import { expect, test } from "bun:test";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { AgentS3Client } from "../client.js";
+import { STREAM_ABOVE_BYTES } from "../../storage/adapter.js";
+
+test("downloads that nobody reads leave storage connections for the ops", async () => {
+  const big = Buffer.alloc(8 * STREAM_ABOVE_BYTES);
+  const server = http.createServer((req, res) => {
+    const body = req.url!.includes("small") ? Buffer.from("small") : big;
+    res.writeHead(200, { "content-length": body.length });
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = Object.assign(new AgentS3Client({
+    provider: "minio",
+    bucket: "b",
+    region: "us-east-1",
+    endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    accessKeyId: "k",
+    secretAccessKey: "s",
+  }), { deadlineMs: 1000 });
+  try {
+    // More than the 50 sockets of one pool: the last ones wait and time out.
+    const open = await Promise.allSettled(Array.from({ length: 55 }, () => client.getObjectStream("o/drives/d/big")));
+    expect(open.filter((o) => o.status === "rejected").length).toBeGreaterThan(0);
+    const { body } = await client.getObjectStream("o/drives/d/small", undefined, { prompt: true });
+    expect(new TextDecoder().decode(body as Uint8Array)).toBe("small");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
