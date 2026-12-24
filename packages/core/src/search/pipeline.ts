@@ -45,7 +45,38 @@ class Semaphore {
   }
 }
 
-const embeddingSemaphore = new Semaphore(2);
+type Waiting = { driveId: string; charsLeft: number; arrival: number; start: () => void };
+
+/** Every Nth slot goes to the file that arrived first, so a long file always finishes. */
+const OLDEST_FIRST_EVERY = 8;
+let freeSlots = 2;
+let grants = 0;
+let arrivals = 0;
+const waiting: Waiting[] = [];
+const lastGrant = new Map<string, number>();
+
+/**
+ * Drives take turns, and within a drive the file with the least text left goes
+ * first. So a bulk upload does not hold up another user's note, and neither does
+ * a long file when the provider has a `batchSize`.
+ */
+function grantSlots(): void {
+  while (freeSlots > 0 && waiting.length > 0) {
+    const oldestFirst = ++grants % OLDEST_FIRST_EVERY === 0;
+    const served = (job: Waiting) => lastGrant.get(job.driveId) ?? 0;
+    const next = waiting.reduce((best, job) => {
+      const order = oldestFirst
+        ? job.arrival - best.arrival
+        : served(job) - served(best) || job.charsLeft - best.charsLeft;
+      return order < 0 ? job : best;
+    });
+    waiting.splice(waiting.indexOf(next), 1);
+    lastGrant.set(next.driveId, grants);
+    freeSlots--;
+    next.start();
+  }
+}
+
 const migrationSemaphores = new WeakMap<DB, Semaphore>();
 
 /** Serialize text migrations and image jobs for this database. */
@@ -63,11 +94,32 @@ export async function withEmbeddingMigrationSlot<T>(db: DB, fn: () => Promise<T>
   }
 }
 
-/** Run `fn` in one of the embedding slots shared with on-write embedding. */
-export async function withEmbeddingSlot<T>(fn: () => Promise<T>): Promise<T> {
-  const release = await embeddingSemaphore.acquire();
+/**
+ * Run `fn` in one of the embedding slots shared with on-write embedding.
+ * A long `fn` calls `yieldSlot` with the text it has left between two batches,
+ * and gets a slot back when its turn comes.
+ */
+export async function withEmbeddingSlot<T>(
+  job: { driveId: string; chars: number },
+  fn: (yieldSlot: (charsLeft: number) => Promise<void>) => Promise<T>
+): Promise<T> {
+  const arrival = ++arrivals;
+  const wait = (charsLeft: number) =>
+    new Promise<void>((start) => { waiting.push({ driveId: job.driveId, charsLeft, arrival, start }); });
+  const release = () => {
+    freeSlots++;
+    grantSlots();
+  };
+  const first = wait(job.chars);
+  grantSlots();
+  await first;
   try {
-    return await fn();
+    return await fn((charsLeft) => {
+      // Wait before the release, so this job is compared with the others.
+      const turn = wait(charsLeft);
+      release();
+      return turn;
+    });
   } finally {
     release();
   }
@@ -201,6 +253,8 @@ export async function indexFileEmbeddings(
      */
     pageStarts?: number[];
     refreshFts?: boolean;
+    /** From `withEmbeddingSlot`, when the caller holds a slot. */
+    yieldSlot?: (charsLeft: number) => Promise<void>;
   }
 ): Promise<"indexed" | "skipped" | "superseded"> {
   const raw = getRawDb(db);
@@ -223,13 +277,22 @@ export async function indexFileEmbeddings(
 
     // 2. Generate and validate embeddings FIRST (before any DB writes)
     const texts = chunks.map((c) => c.content);
-    const embeddings = chunks.length === 0
-      ? []
-      : await provider.embedDocuments(texts, { title: basename(params.path) });
-    if (embeddings.length !== chunks.length) {
-      throw new EmbeddingProviderError(
-        `Embedding provider returned ${embeddings.length} vectors for ${chunks.length} chunks`
-      );
+    const embeddings: number[][] = [];
+    const batchSize = provider.batchSize ?? texts.length;
+    for (let i = 0; i < texts.length; i += batchSize) {
+      if (i > 0) {
+        await params.yieldSlot?.(content.length - chunks[i].charOffset);
+        // A newer write landed: do not embed the rest of the old text.
+        if (!isCurrent()) return "superseded";
+      }
+      const batch = texts.slice(i, i + batchSize);
+      const embedded = await provider.embedDocuments(batch, { title: basename(params.path) });
+      if (embedded.length !== batch.length) {
+        throw new EmbeddingProviderError(
+          `Embedding provider returned ${embedded.length} vectors for ${batch.length} chunks`
+        );
+      }
+      embeddings.push(...embedded);
     }
     const vectors = embeddings.map((values) => toUnitVector(values, provider.dimensions));
     const pages = params.pageStarts === undefined ? undefined : chunkPages(chunks, params.pageStarts);
@@ -332,15 +395,10 @@ export function scheduleEmbedding(
   if (queuedChars + chars > MAX_QUEUED_EMBED_CHARS) return false;
   queuedChars += chars;
 
-  embeddingSemaphore.acquire().then(async (release) => {
-    try {
-      await indexFileEmbeddings(db, provider, { ...params, version });
-    } catch (e) {
-      console.error("Embedding failed", { path: params.path, error: e });
-    } finally {
-      queuedChars -= chars;
-      release();
-    }
-  });
+  void withEmbeddingSlot({ driveId: params.driveId, chars }, (yieldSlot) =>
+    indexFileEmbeddings(db, provider, { ...params, version, yieldSlot })
+  )
+    .catch((e) => console.error("Embedding failed", { path: params.path, error: e }))
+    .finally(() => { queuedChars -= chars; });
   return true;
 }

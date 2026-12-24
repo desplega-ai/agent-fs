@@ -15,6 +15,8 @@ export interface EmbeddingProvider {
   readonly name: string;
   readonly dimensions: number; // always 768
   embedQuery(text: string, signal?: AbortSignal): Promise<number[]>;
+  /** Chunks per `embedDocuments` call. Unset: a whole file at once, which costs a remote provider the fewest requests. */
+  readonly batchSize?: number;
   /** `title` is the file basename. Providers that add no text prefix ignore it. */
   embedDocuments(texts: string[], opts: { title: string }): Promise<number[][]>;
   supportsMime?(mime: string): boolean;

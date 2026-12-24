@@ -9,6 +9,8 @@ const MODEL_URI = "hf:nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0";
 export class LocalEmbeddingProvider implements EmbeddingProvider {
   readonly name = "local";
   readonly dimensions = 768;
+  /** The model embeds one text at a time, so a small batch costs nothing. */
+  readonly batchSize = 1;
 
   private llama: any = null;
   private model: any = null;
