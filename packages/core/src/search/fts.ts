@@ -77,13 +77,26 @@ const FTS5_SNIPPET_SQL = (table: string) =>
   `snippet(${table}, 1, char(2), char(3), '...', 32)`;
 
 /**
+ * With a group, NEAR() or ^ in the pattern, FTS5 can give a ranked row the match
+ * positions of another row: wrong highlights, or "database disk image is malformed".
+ */
+const NESTED_PATTERN = /[(^]/;
+
+/**
  * Step-1 SQL, shared by the main-thread and worker paths so the two cannot
  * answer a different query. Filter by literal, case-sensitive prefix before
  * ranking fills the result limit with matches from a sibling folder.
+ *
+ * FTS5 sorts by rank itself, so snippet() runs only for the rows returned, and
+ * costs far less than a lookup by rowid, which runs the whole MATCH again.
+ * `snippet` is NULL when step 2 must build it.
  */
-function ftsTopRowsSql(pathPrefix?: string): string {
+function ftsTopRowsSql(pattern: string, pathPrefix?: string): string {
   const pathFilter = pathPrefix ? " AND instr(d.path, ?) = 1" : "";
-  return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes
+  const snippet = NESTED_PATTERN.test(pattern)
+    ? "NULL"
+    : `CASE WHEN octet_length(d.content) <= ${FTS_SNIPPET_MAX_BYTES} THEN ${FTS5_SNIPPET_SQL("files_fts")} END`;
+  return `SELECT f.rowid AS id, d.path AS path, f.rank AS rank, octet_length(d.content) AS bytes, ${snippet} AS snippet
        FROM files_fts AS f
        JOIN files_fts_docs AS d ON d.id = f.rowid
        WHERE f.content MATCH ? AND d.drive_id = ?${pathFilter}
@@ -102,6 +115,7 @@ interface FtsCandidateRow {
   path: string;
   rank: number;
   bytes: number;
+  snippet: string | null;
 }
 
 export function ftsCandidateQuery(
@@ -109,9 +123,9 @@ export function ftsCandidateQuery(
   driveId: string,
   pathPrefix?: string
 ): { sql: string; binds: unknown[] } {
-  if (!pathPrefix) return { sql: ftsTopRowsSql(), binds: [pattern, driveId] };
+  if (!pathPrefix) return { sql: ftsTopRowsSql(pattern), binds: [pattern, driveId] };
   return {
-    sql: ftsTopRowsSql(pathPrefix),
+    sql: ftsTopRowsSql(pattern, pathPrefix),
     binds: [pattern, driveId, pathPrefix],
   };
 }
@@ -164,16 +178,16 @@ function ftsQueryTable(
 ): FtsMatch[] {
   if (table === LEGACY_FTS_TABLE) return legacyFtsQuery(raw, params);
 
-  // Step 1: the top rows by rank, with no snippet. drive_id and path come from
-  // the content table by rowid: reading them through the FTS table would load
-  // each matching document in full. octet_length() reads only the row header.
+  // Step 1: the top rows by rank. drive_id and path come from the content table
+  // by rowid: reading them through the FTS table would load each matching
+  // document in full. octet_length() reads only the row header.
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   const top = raw.prepare(sql).all(...(binds as any[])) as FtsCandidateRow[];
 
-  // Step 2: snippets for those rows only.
+  // Step 2: the snippets that step 1 left out.
   return top.map((row) => ({
     path: row.path,
-    snippet: snippetFor(raw, params.pattern, row.id, row.bytes),
+    snippet: row.snippet === null ? snippetFor(raw, params.pattern, row.id, row.bytes) : markedToHtml(row.snippet),
     rank: row.rank,
   }));
 }
