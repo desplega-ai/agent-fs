@@ -4,6 +4,7 @@ import type { EmbeddingProvider } from "../../search/embeddings/provider.js";
 import { prepareEmbeddingMigration, prepareHtmlTextRefresh, runPendingEmbeddings } from "../../search/embedding-migration.js";
 import { createTestContext, onPostgres, rawDb, type MockS3Client } from "../../test-utils.js";
 import { dispatchOp } from "../index.js";
+import { pathLockSize } from "../path-lock.js";
 import type { OpContext } from "../types.js";
 import { getS3Key } from "../versioning.js";
 import { writeRaw } from "../write.js";
@@ -175,12 +176,19 @@ describe("HTML pages in search", () => {
 
   test("a page changed while its text is read leaves no old text in search", async () => {
     const { ctx } = await createTestContext();
-    const first = (path: string) => dispatchOp(ctx, "write", { path, content: LONG });
-    await Promise.all([first("/over.html"), dispatchOp(ctx, "write", { path: "/over.html", content: page("pontoon") })]);
+    // Two ops that start together have no order, so the second one starts once the first holds the path.
+    const first = async (path: string) => {
+      const written = dispatchOp(ctx, "write", { path, content: LONG });
+      await waitFor(() => pathLockSize() > 0);
+      return { written };
+    };
+    const over = await first("/over.html");
+    await Promise.all([over.written, dispatchOp(ctx, "write", { path: "/over.html", content: page("pontoon") })]);
     expect(await ftsPaths(ctx, "pontoon")).toEqual(["/over.html"]);
     expect(await ftsPaths(ctx, "jetty")).toEqual([]);
 
-    await Promise.all([first("/gone.html"), dispatchOp(ctx, "rm", { path: "/gone.html" })]);
+    const gone = await first("/gone.html");
+    await Promise.all([gone.written, dispatchOp(ctx, "rm", { path: "/gone.html" })]);
     expect(await ftsPaths(ctx, "jetty")).toEqual([]);
   });
 
