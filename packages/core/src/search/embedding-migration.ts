@@ -7,6 +7,7 @@ import type { EmbeddingProvider } from "./embeddings/provider.js";
 import { getS3Key } from "../ops/versioning.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "../ops/mime.js";
 import { withPathLock } from "../ops/path-lock.js";
+import { readForSearch } from "../ops/read-for-search.js";
 import { removeFromIndex } from "./fts.js";
 import {
   clearEmbeddings,
@@ -403,14 +404,14 @@ async function runPendingEmbeddingsUnlocked(
         }
         // Spans the read and extraction only; a marker left at boot names the file that stopped the process.
         setCurrent.run(CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
-        const read = () => s3.getObject(getS3Key(row.orgId, row.driveId, row.path));
+        const read = () => readForSearch(s3, getS3Key(row.orgId, row.driveId, row.path));
         // A page over the raw cap is not read and leaves both indexes below. PDFs keep their backfill.
         const object = html ? await readHtmlUnderUploadCap(db, row, read) : await read();
         let contentType = row.contentType ?? detectMimeType(row.path);
         let extracted: Awaited<ReturnType<typeof extractIndexableText>> = null;
         if (object) {
-          contentType = object.contentType ?? detectMimeType(row.path);
-          extracted = await extractIndexableText(object.body, contentType);
+          contentType = object.contentType;
+          extracted = object.body && await extractIndexableText(object.body, contentType);
         }
         clearCurrent.run(CURRENT_KEY);
         // Nothing to embed: drop chunks of an older, text version too.

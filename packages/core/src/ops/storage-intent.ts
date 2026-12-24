@@ -3,12 +3,13 @@ import { and, desc, eq, inArray, lte } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { EmbeddingProvider } from "../search/embeddings/provider.js";
-import type { GetObjectResult, StorageAdapter } from "../storage/adapter.js";
+import type { StorageAdapter } from "../storage/adapter.js";
 import { LocalStorageAdapter } from "../storage/local-adapter.js";
 import type { OpContext } from "./types.js";
 import { createVersion, getS3Key } from "./versioning.js";
 import { clearSearchData, indexBytesForSearch } from "./search-index.js";
-import { detectMimeType, htmlPageText } from "./mime.js";
+import { readForSearch } from "./read-for-search.js";
+import { htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { finishRemove } from "./rm.js";
 import { favoritesAfterRemove } from "./favorite.js";
@@ -117,9 +118,9 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
   };
   const path = row.path;
   return withPathLock(row.driveId, [path], async () => {
-    let obj: GetObjectResult | null = null;
+    let obj: Awaited<ReturnType<typeof readForSearch>> | null = null;
     try {
-      obj = await ctx.s3.getObject(getS3Key(row.orgId, row.driveId, path));
+      obj = await readForSearch(ctx.s3, getS3Key(row.orgId, row.driveId, path), { hash: true });
     } catch (err) {
       if (!isNotFound(err)) throw err;
     }
@@ -151,10 +152,9 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
       else if (row.op === "mv") await favoritesAfterRemove(ctx, path);
       clearSearchData(ctx, path, "all");
     } else {
-      const contentHash = createHash("sha256").update(obj.body).digest("hex");
-      const matches = live && (await headDescribes(ctx, row, head, obj, contentHash));
-      const contentType = obj.contentType ?? detectMimeType(path);
-      const page = await htmlPageText(obj.body, contentType);
+      const { contentHash, contentType } = obj;
+      const matches = live && (await headDescribes(ctx, row, head, obj.size, contentHash));
+      const page = obj.body ? await htmlPageText(obj.body, contentType) : undefined;
       if (!matches) {
         await createVersion(ctx, {
           path,
@@ -162,7 +162,7 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
           s3VersionId: obj.versionId ?? (ctx.s3 instanceof LocalStorageAdapter ? contentHash : ""),
           operation: row.op === "edit" || row.op === "append" || row.op === "revert" ? row.op : "write",
           message: row.message ?? undefined,
-          size: obj.body.byteLength,
+          size: obj.size,
           etag: obj.etag,
           contentType,
           contentHash,
@@ -187,11 +187,11 @@ async function headDescribes(
   ctx: OpContext,
   row: IntentRow,
   head: { contentHash: string | null; size: number | null; s3VersionId: string },
-  obj: GetObjectResult,
+  size: number,
   contentHash: string
 ): Promise<boolean> {
   if (head.contentHash !== null) return head.contentHash === contentHash;
-  if (!head.s3VersionId || head.size !== obj.body.byteLength) return false;
+  if (!head.s3VersionId || head.size !== size) return false;
   try {
     const prev = await ctx.s3.getObject(getS3Key(row.orgId, row.driveId, row.path), head.s3VersionId);
     return createHash("sha256").update(prev.body).digest("hex") === contentHash;

@@ -116,13 +116,13 @@ describe("AgentS3Client.getObjectStream", () => {
     await until(() => closed);
   });
 
-  test("a body cut off by storage errors, it never just ends early", async () => {
+  test("a body cut off by storage is an error a caller can retry, it never just ends early", async () => {
     const client = await stub((_req, res) => {
       res.writeHead(200, { "content-length": SIZE });
       res.write(CHUNK, () => res.destroy());
     });
     const body = stream((await client.getObjectStream(KEY)).body);
-    await expect(new Response(body).arrayBuffer()).rejects.toThrow();
+    await expect(new Response(body).arrayBuffer()).rejects.toBeInstanceOf(StorageUnavailableError);
   });
 
   test("a small body is read whole, and a stall in it is an error before any answer", async () => {

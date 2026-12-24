@@ -1537,6 +1537,29 @@ async function runStandardTests(daemonUrl: string) {
     assert(result.contentHash, new Bun.CryptoHasher("sha256").update("Hello, agent-fs! Edited!").digest("hex"));
   });
 
+  // -- a text file that storage sends in pieces (over 1 MiB) --
+
+  await test("cat, tail and cp of a multibyte text file over 1 MiB", () => {
+    const lines = Array.from({ length: 40_000 }, (_, i) => `${i + 1} état 日本 😀 ${"ü".repeat(i % 60)}`);
+    const localPath = join(mkdtempSync(join(tmpdir(), "agent-fs-e2e-large-text-")), "large.txt");
+    writeFileSync(localPath, lines.join("\n") + "\n");
+    const { size } = runJson(`write /large-text/a.txt --file ${localPath}`);
+    assert(size > 2 * 1024 * 1024, true, `Expected a file of several pieces, got ${size} bytes`);
+
+    for (const offset of [0, 13_000, 26_000, 39_950]) {
+      const cat = runJson(`cat /large-text/a.txt --offset ${offset} --limit 40`);
+      assert(cat.content.trimEnd(), lines.slice(offset, offset + 40).join("\n"));
+      assert(cat.totalLines, lines.length);
+    }
+    const tail = runJson("tail /large-text/a.txt -n 500");
+    assert(tail.content, lines.slice(-500).join("\n") + "\n");
+    assert(tail.totalLines, lines.length);
+
+    runJson("cp /large-text/a.txt /large-text/b.txt");
+    runJson(`download /large-text/b.txt -o ${localPath}.copy`);
+    assert(readFileSync(`${localPath}.copy`).equals(readFileSync(localPath)), true, "The copy must hold the same bytes");
+  });
+
   // -- tail --
 
   await test("tail", () => {

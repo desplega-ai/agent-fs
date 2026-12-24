@@ -118,14 +118,14 @@ export async function createIndexedVersion(
 export async function indexBytesForSearch(
   ctx: OpContext,
   path: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array | null,
   contentType: string,
   page?: IndexableText | null
 ): Promise<string | null> {
   const provider = ctx.embeddingProvider;
   const version = readCurrentVersion(ctx.db, { path, driveId: ctx.driveId });
   const pdfPageImages = await canRenderPdfPages(provider);
-  const extracted = page === undefined ? await extractIndexableText(bytes, contentType) : page;
+  const extracted = page === undefined ? bytes && await extractIndexableText(bytes, contentType) : page;
   if (readCurrentVersion(ctx.db, { path, driveId: ctx.driveId }) !== version) return null;
   clearSearchData(ctx, path, "image");
   const imagePending = imageEligible(provider, contentType, pdfPageImages, ctx.driveId);

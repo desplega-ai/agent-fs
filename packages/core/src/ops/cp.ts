@@ -73,7 +73,7 @@ export async function cp(
         contentHash,
       });
 
-      await indexBytesForSearch(ctx, to, body ?? new Uint8Array(), contentType, page);
+      await indexBytesForSearch(ctx, to, body, contentType, page);
 
       return { from, to, version };
     });

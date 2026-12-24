@@ -4,6 +4,7 @@ import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { indexFileEmbeddings, readCurrentVersion } from "../search/pipeline.js";
 import { indexFile } from "../search/fts.js";
+import { readForSearch } from "./read-for-search.js";
 import { clearSearchData } from "./search-index.js";
 import { readHtmlUnderUploadCap } from "../search/embedding-migration.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "./mime.js";
@@ -63,7 +64,7 @@ export async function reindex(
       batch.map(async (file) => {
         const s3Key = getS3Key(ctx.orgId, ctx.driveId, file.path);
         const version = file.version ?? null;
-        const read = () => ctx.s3.getObject(s3Key);
+        const read = () => readForSearch(ctx.s3, s3Key);
         // An HTML page over the raw upload cap is not read: it leaves search, as after upload-finish.
         const result = isHtmlMimeType(file.contentType ?? detectMimeType(file.path))
           ? await readHtmlUnderUploadCap(ctx.db, { driveId: ctx.driveId, path: file.path, version }, read)
@@ -76,8 +77,7 @@ export async function reindex(
           clearSearchData(ctx, file.path, "text");
           return "skipped" as const;
         }
-        const contentType = result.contentType ?? detectMimeType(file.path);
-        const extracted = await extractIndexableText(result.body, contentType);
+        const extracted = result.body && await extractIndexableText(result.body, result.contentType);
         if (readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
           return "skipped" as const;
         }

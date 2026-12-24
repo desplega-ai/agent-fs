@@ -25,7 +25,7 @@ function tick() {
 
 /**
  * Call `expire` when storage had `ms` to answer: `ms` after now, plus the time
- * in which the event loop was stuck. `rearm` starts a new wait. All waits of
+ * in which the event loop was stuck (`forgiven`). `rearm` starts a new wait. All waits of
  * one deadline share `maxBusyMs`.
  */
 export function startDeadline(ms: number, expire: (ms: number) => void, maxBusyMs = MAX_BUSY_MS) {
@@ -62,5 +62,5 @@ export function startDeadline(ms: number, expire: (ms: number) => void, maxBusyM
     timer = setTimeout(check, ms);
   };
   rearm(ms);
-  return { rearm, cancel };
+  return { rearm, cancel, forgiven };
 }
