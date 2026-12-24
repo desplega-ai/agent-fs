@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { createTestContext } from "../../test-utils.js";
 import { write, writeRaw } from "../write.js";
 import { sql, detectSqlFormat } from "../sql.js";
-import type { OpContext } from "../types.js";
+import type { OpContext, SqlParams } from "../types.js";
 import { NotFoundError, ValidationError } from "../../errors.js";
 
 const CSV = "id,name,amount\n1,alpha,10.5\n2,beta,20.25\n3,gamma,30\n";
@@ -236,6 +236,30 @@ describe("sql op", () => {
     expect(String(row.blb)).toContain("blob");
   });
 
+  test("value conversion: nested, empty and null lists and structs", async () => {
+    const { ctx } = createTestContext();
+    const result = await sql(ctx, {
+      query: `SELECT * FROM (VALUES
+        ([[1, NULL], [], NULL], {'a': [1, 2], 'b': {'c': ['x', NULL]}}, [{'k': 1::BIGINT}, NULL], [1, 2]::INTEGER[2], MAP {'m': [1]}, row([1], 2)),
+        (NULL, NULL, [], NULL, NULL, NULL),
+        ([], {'a': NULL, 'b': {'c': []}}, NULL, [3, NULL]::INTEGER[2], MAP {}, row(NULL, 3))
+      ) t(lists, struct, structs, arr, map, unnamed)`,
+    });
+    expect(result.rows).toEqual([
+      {
+        lists: [[1, null], [], null],
+        struct: { a: [1, 2], b: { c: ["x", null] } },
+        structs: [{ k: 1 }, null],
+        arr: [1, 2],
+        map: [{ key: "m", value: [1] }],
+        // The driver names every field of a row(...) "", so only the last is left.
+        unnamed: { "": 2 },
+      },
+      { lists: null, struct: null, structs: [], arr: null, map: null, unnamed: null },
+      { lists: [], struct: { a: null, b: { c: [] } }, structs: null, arr: [3, null], map: [], unnamed: { "": 3 } },
+    ]);
+  });
+
   test("named table binding resolves when the file was written without a leading slash", async () => {
     // Regression test: the agent-fs CLI, MCP tools, and the live web UI all
     // write/reference paths without a leading slash (e.g. "data/sales.csv"),
@@ -407,6 +431,32 @@ describe("sql glob reads", () => {
         matches: ["/lake/tasks/a.csv", "/lake/tasks/b.csv", "/lake/tasks/c.csv"],
       },
     ]);
+  });
+
+  test("tables on one glob match it against the drive once, and each reads it its own way", async () => {
+    const { ctx } = createTestContext();
+    await seedTasks(ctx);
+    const select = spyOn(ctx.db, "select");
+    const lookups = async (tables: SqlParams["tables"], query: string) => {
+      select.mockClear();
+      const { rows } = await sql(ctx, { query, tables });
+      return { rows, count: select.mock.calls.length };
+    };
+    const one = await lookups({ a: "/lake/tasks/*.csv" }, "SELECT count(*) AS n FROM a");
+    const three = await lookups(
+      {
+        a: "/lake/tasks/*.csv",
+        b: { path: "lake//tasks/*.csv", includeFilename: true },
+        c: { path: "/lake/tasks/*.csv", format: "tsv" },
+      },
+      `SELECT (SELECT count(*) FROM a) AS a, (SELECT max(filename) FROM b) AS b,
+              (SELECT count(*) FROM (DESCRIBE c)) AS c, (SELECT count(*) FROM '/lake/tasks/*.csv') AS d`
+    );
+    select.mockRestore();
+    expect(one.rows).toEqual([{ n: 4 }]);
+    // As tsv, "id,amount" and "id,amount,note" are two columns.
+    expect(three.rows).toEqual([{ a: 4, b: "/lake/tasks/c.csv", c: 2, d: 4 }]);
+    expect(three.count).toBe(one.count);
   });
 
   test("** crosses folders and ? matches one character", async () => {
