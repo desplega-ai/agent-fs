@@ -146,7 +146,7 @@ symlinks are unsupported and throw `EPERM`.
 | `ls` | `agent-fs ls [path]` | List immediate directory contents (defaults to /) |
 | `stat` | `agent-fs stat <path>` | Show file metadata (size, version, timestamps, embedding status: `pending`, `indexed`, `failed`, or `skipped`, `etag` of the current bytes: compare for equality to tell whether content changed) |
 | `reveal` | `agent-fs reveal <path>` | Everything needed to show one file in a tree, in one call: the `ls` listing of every ancestor (root first, as `listings: [{ path, entries }]`) plus the file's `stat`. Same permissions as `ls`; `NOT_FOUND` for a missing file, `VALIDATION_ERROR` for a path over 4096 characters or 128 levels deep. Prefer `ls`/`stat` for ordinary reads. |
-| `tree` | `agent-fs tree [path] [--depth <n>]` | Recursive directory listing |
+| `tree` | `agent-fs tree [path] [--depth <n>]` | Recursive directory listing. With `--depth`, folders at the limit show without their contents |
 | `glob` | `agent-fs glob <pattern> [--path <prefix>]` | Find files by pattern (`*.md`, `**/*.md`) across all storage pages. Case-sensitive |
 | `find` | `agent-fs find <query> [--path <prefix>] [--limit <n>]` | Find files by approximate name. Ignores case and accents and takes words in any order (query up to 256 characters). When no file has every word as typed, letters can be skipped (`zphr` finds `Zephyr.pdf`). Best match first: file-name hits rank above folder hits. Default limit 50. Returns `{ matches, total }` |
 | `rm` | `agent-fs rm <path>` | Delete a file (`NOT_FOUND` if no live file is at the path) |
@@ -205,8 +205,8 @@ Search uses the active organization and drive. Check `org current` and `drive cu
 `ls` reads metadata only for immediate file objects, in bounded queries using exact paths.
 Objects without live metadata remain visible with storage size and modification time.
 Folder validation limits concurrent storage checks when live metadata is absent.
-`tree` reads metadata only for files within the requested depth. Local storage also stops traversal at that depth.
-S3 still reads descendant pages to preserve directory marker behavior. Use `ls` for immediate children of a large S3 folder.
+`tree --depth` lists one level at a time, so it does not read the files below the limit, and it reads metadata only for the files it returns.
+When that would need more listings than the files below the limit are worth, it reads one flat listing instead.
 Local listings skip unrelated directories and stop when their object limit is satisfied.
 `recent` uses a drive and timestamp index. Existing databases receive that index and the live-file summary index at startup.
 `search` and `vec-search` select semantic candidates within the active drive and count distinct files toward the limit.
@@ -775,6 +775,10 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 ### Name what makes a change
 
 Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
+
+### Join a distributed trace
+
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace.
 
 ### Extra API request headers
 

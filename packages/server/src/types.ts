@@ -5,5 +5,7 @@ export type AppEnv = {
     apiKeyId: string;
     /** Org an org-scoped key is limited to; null for an unscoped key. */
     scopeOrgId: string | null;
+    /** `performance.now()` at arrival, until the request's SERVER span opens (middleware/tracing.ts). */
+    traceStart: number | undefined;
   };
 };

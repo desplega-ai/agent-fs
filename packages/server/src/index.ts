@@ -25,6 +25,8 @@ import {
   countEnabledWebhookSubscriptions,
   reconcileStorageIntents,
   drainStorageIntents,
+  initOtel,
+  shutdownOtel,
 } from "@/core";
 import type { Database } from "bun:sqlite";
 import type { EmbeddingProvider } from "@/core";
@@ -35,6 +37,9 @@ import { runEmbeddingStatusMigration } from "@/core/db/embedding-status-migratio
 import { runPathNormalizationAtStartup } from "./startup-migrations.js";
 
 const config = getConfig();
+
+// OpenTelemetry, only with OTEL_EXPORTER_OTLP_ENDPOINT set (docs/observability.md).
+await initOtel("api");
 
 // Initialize database
 const db = createDatabase();
@@ -270,7 +275,7 @@ async function shutdown() {
   ]);
   // A send cut short keeps its row pending, so the next start resends it.
   await Promise.race([stopWebhookWorker().catch(() => {}), Bun.sleep(2000)]);
-  await stopTelemetry().catch(() => {});
+  await Promise.all([stopTelemetry().catch(() => {}), shutdownOtel()]);
   process.exit(0);
 }
 

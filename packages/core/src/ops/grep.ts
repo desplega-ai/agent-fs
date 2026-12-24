@@ -22,12 +22,29 @@ export interface GrepResult {
 
 const GREP_TIMEOUT_MS = 10_000;
 
-// Matching runs on a worker thread: some patterns backtrack for seconds on a
-// short line, and on the main thread that blocks every other request. Plain
-// JavaScript in a string so it survives bundling into the single-file CLI.
+// Reading and matching run on a worker thread. A drive can hold hundreds of
+// megabytes of text, and some patterns backtrack for seconds on a short line:
+// on the main thread, both block every other request. Plain JavaScript in a
+// string so it survives bundling into the single-file CLI.
+//
+// The worker reads every row and closes its connection before it matches. A
+// pattern that never ends keeps its thread after terminate(), and a read still
+// open there would stop SQLite from ever emptying the write-ahead log.
 const WORKER_SOURCE = `
+import { Database } from "bun:sqlite";
+
+function readFiles({ dbPath, sql, binds }) {
+  const db = new Database(dbPath, { readonly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  const files = db.query(sql).all(...binds);
+  db.close();
+  return files;
+}
+
 self.onmessage = (event) => {
-  const { pattern, files } = event.data;
+  const { pattern, query } = event.data;
+  const files = query ? readFiles(query) : event.data.files;
+  postMessage("matching");
   const regex = new RegExp(pattern);
   const matches = [];
   for (const file of files) {
@@ -44,28 +61,29 @@ self.onmessage = (event) => {
 
 let workerUrl: string | undefined;
 
-function matchInWorker(
-  pattern: string,
-  files: Array<{ path: string; content: string }>,
-  timeoutMs: number
-): Promise<GrepMatch[]> {
+type GrepInput =
+  | { query: { dbPath: string; sql: string; binds: string[] } }
+  | { files: Array<{ path: string; content: string }> };
+
+function matchInWorker(pattern: string, input: GrepInput, timeoutMs: number): Promise<GrepMatch[]> {
   workerUrl ??= URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
   const worker = new Worker(workerUrl);
   let timer: ReturnType<typeof setTimeout> | undefined;
   return new Promise<GrepMatch[]>((resolve, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new ValidationError(`grep pattern did not finish within ${timeoutMs / 1000}s`, {
-            field: "pattern",
-            suggestion: "Simplify the pattern (avoid nested quantifiers) or narrow the path",
-          })
-        ),
-      timeoutMs
-    );
-    worker.onmessage = (event: MessageEvent) => resolve(event.data);
+    const timedOut = () =>
+      reject(
+        new ValidationError(`grep pattern did not finish within ${timeoutMs / 1000}s`, {
+          field: "pattern",
+          suggestion: "Simplify the pattern (avoid nested quantifiers) or narrow the path",
+        })
+      );
+    worker.onmessage = ({ data }: MessageEvent) => {
+      // The time limit covers matching, not reading.
+      if (data === "matching") timer = setTimeout(timedOut, timeoutMs);
+      else resolve(data);
+    };
     worker.onerror = (event: ErrorEvent) => reject(new Error(event.message || "grep worker failed"));
-    worker.postMessage({ pattern, files });
+    worker.postMessage({ pattern, ...input });
   }).finally(() => {
     clearTimeout(timer);
     // Also stops a pattern that is still running after the timeout.
@@ -98,24 +116,31 @@ export async function grep(
 
   // Read content from the local search index instead of fetching each file
   // from S3. files_fts_docs holds the full text and is indexed by (drive, path).
-  const files = raw
-    .prepare(
-      "SELECT path, content FROM files_fts_docs WHERE drive_id = ? AND path LIKE ? ESCAPE '\\'"
-    )
-    .all(ctx.driveId, pathPattern) as Array<{ path: string; content: string }>;
+  const sql = "SELECT path, content FROM files_fts_docs WHERE drive_id = ? AND path LIKE ? ESCAPE '\\'";
+  const binds = [ctx.driveId, pathPattern];
+  const legacyIndex = hasLegacyFts(raw);
+
+  // The worker cannot open an in-memory database, and the legacy table can go
+  // away while it runs. Both cases read here and post the rows.
+  if (raw.filename !== ":memory:" && !legacyIndex) {
+    const query = { dbPath: raw.filename, sql, binds };
+    return { matches: await matchInWorker(params.pattern, { query }, timeoutMs) };
+  }
+
+  const files = raw.prepare(sql).all(...binds) as Array<{ path: string; content: string }>;
 
   // During the one-time index migration, rows not yet copied still live in
   // the legacy table, minus the ones the new layout has superseded.
-  if (hasLegacyFts(raw)) {
+  if (legacyIndex) {
     const legacy = raw
       .prepare(
         `SELECT path, content FROM ${LEGACY_FTS_TABLE}
          WHERE drive_id = ? AND path LIKE ? ESCAPE '\\'${legacyRowIsCurrent(LEGACY_FTS_TABLE)}`
       )
-      .all(ctx.driveId, pathPattern) as Array<{ path: string; content: string }>;
+      .all(...binds) as Array<{ path: string; content: string }>;
     files.push(...legacy);
   }
 
   if (files.length === 0) return { matches: [] };
-  return { matches: await matchInWorker(params.pattern, files, timeoutMs) };
+  return { matches: await matchInWorker(params.pattern, { files }, timeoutMs) };
 }

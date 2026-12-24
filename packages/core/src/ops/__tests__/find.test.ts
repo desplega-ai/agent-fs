@@ -114,6 +114,32 @@ describe("find op", () => {
     expect(plan.some(row => row.detail.includes("drive_id=? AND path>? AND path<?"))).toBe(true);
   });
 
+  test("SQLite drops names that cannot match but keeps every name with a non-ASCII character", async () => {
+    const { ctx, db } = await seed([
+      "/cv/résumé.md", "/cv/re\u0301sume\u0301 (NFD).md", "/cv/RESUME_100%.md", "/cv/Σχέδιο.md",
+      "/cv/rsm.md", "/cv/other_%.md", "/resume/a.md",
+    ]);
+    const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
+    const traced = drizzle(db.$client, {
+      schema,
+      logger: { logQuery: (sql, params) => queries.push({ sql, params: params as SQLQueryBindings[] }) },
+    });
+    const paths = async (query: string, path?: string) =>
+      (await find({ ...ctx, db: traced }, { query, path })).matches.map((m) => m.path).sort();
+
+    expect(await paths("resume", "/cv")).toEqual(["/cv/RESUME_100%.md", "/cv/re\u0301sume\u0301 (NFD).md", "/cv/résumé.md"]);
+    // The three hits, plus the Greek name that only JavaScript can rule out.
+    const [{ sql, params }] = queries;
+    expect(db.$client.prepare(sql).all(...params)).toHaveLength(4);
+
+    expect(await paths("ΣΧΕΔΙΟ")).toEqual(["/cv/Σχέδιο.md"]);
+    // % and _ in a query separate words. They are not LIKE wildcards.
+    expect(await paths("resume_100%")).toEqual(["/cv/RESUME_100%.md"]);
+    expect(await paths("%_%")).toEqual([]);
+    // The folder name passes the SQL filter, but only names below the scope count.
+    expect(await paths("resume", "/resume")).toEqual([]);
+  });
+
   test("skips deleted files", async () => {
     const { ctx, find } = await seed(["/keep/report.md", "/gone/report.md"]);
     await dispatchOp(ctx, "rm", { path: "/gone/report.md" });

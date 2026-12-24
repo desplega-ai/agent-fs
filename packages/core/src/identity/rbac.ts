@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, PermissionDeniedError } from "../errors.js";
@@ -82,6 +82,41 @@ export function roleAtLeast(
   return ROLE_LEVELS[role] >= ROLE_LEVELS[required];
 }
 
+/**
+ * Build a query once per connection. These lookups run on every request, and
+ * drizzle spends several times longer building the SQL than SQLite needs to
+ * answer it.
+ */
+export function perConnection<Q>(build: (db: DB) => Q): (db: DB) => Q {
+  const built = new WeakMap<DB, Q>();
+  return (db) => {
+    let query = built.get(db);
+    if (!query) built.set(db, (query = build(db)));
+    return query;
+  };
+}
+
+export const driveById = perConnection((db) =>
+  db
+    .select()
+    .from(schema.drives)
+    .where(eq(schema.drives.id, sql.placeholder("driveId")))
+    .prepare()
+);
+
+const driveMembership = perConnection((db) =>
+  db
+    .select()
+    .from(schema.driveMembers)
+    .where(
+      and(
+        eq(schema.driveMembers.driveId, sql.placeholder("driveId")),
+        eq(schema.driveMembers.userId, sql.placeholder("userId"))
+      )
+    )
+    .prepare()
+);
+
 export function getUserOrgRole(
   db: DB,
   userId: string,
@@ -106,17 +141,7 @@ export function getUserDriveRole(
   userId: string,
   driveId: string
 ): Role | null {
-  const member = db
-    .select()
-    .from(schema.driveMembers)
-    .where(
-      and(
-        eq(schema.driveMembers.driveId, driveId),
-        eq(schema.driveMembers.userId, userId)
-      )
-    )
-    .get();
-
+  const member = driveMembership(db).get({ driveId, userId });
   return (member?.role as Role) ?? null;
 }
 
@@ -206,11 +231,7 @@ export function requireDriveAdmin(
   db: DB,
   params: { userId: string; driveId: string }
 ): Role {
-  const drive = db
-    .select()
-    .from(schema.drives)
-    .where(eq(schema.drives.id, params.driveId))
-    .get();
+  const drive = driveById(db).get({ driveId: params.driveId });
 
   if (!drive) {
     throw new NotFoundError(`Drive not found: ${params.driveId}`);
@@ -242,11 +263,7 @@ export function assertDriveInOrg(
   db: DB,
   params: { driveId: string; orgId: string }
 ): { id: string; orgId: string; name: string; isDefault: boolean } {
-  const drive = db
-    .select()
-    .from(schema.drives)
-    .where(eq(schema.drives.id, params.driveId))
-    .get();
+  const drive = driveById(db).get({ driveId: params.driveId });
 
   if (!drive || drive.orgId !== params.orgId) {
     throw new NotFoundError(`Drive not found in org: ${params.driveId}`, {

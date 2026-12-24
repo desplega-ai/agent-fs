@@ -696,6 +696,79 @@ describe("links that never expire", () => {
   });
 });
 
+describe("a small file is read without asking storage for its size first", () => {
+  let r: Harness;
+  let calls: string[] = [];
+  let largestRead = 0;
+  beforeAll(async () => {
+    r = await setup();
+    await write(r, "/notes.txt", "some text");
+    await write(r, "/page.html", "<p>page</p>");
+    const s3 = r.s3 as any;
+    for (const method of ["headObject", "getObject"]) {
+      const original = s3[method].bind(s3);
+      s3[method] = async (...args: unknown[]) => {
+        calls.push(method);
+        const result = await original(...args);
+        if (result.body) largestRead = Math.max(largestRead, result.body.length);
+        return result;
+      };
+    }
+  });
+  const keyOf = (path: string) => `${r.orgId}/drives/${r.driveId}${path}`;
+
+  test("a text page and a framed HTML page make one storage call", async () => {
+    const text = await share(r, "/notes.txt");
+    const page = await share(r, "/page.html");
+    calls = [];
+    const res = await get(r, text.sharePath);
+    expect(await res.text()).toContain("some text");
+    expect(calls).toEqual(["getObject"]);
+    calls = [];
+    expect(await (await get(r, `${page.sharePath}/raw`)).text()).toBe("<p>page</p>");
+    expect(calls).toEqual(["getObject"]);
+  });
+
+  test("a row that is behind storage does not get past the size limits, and only the limit is read", async () => {
+    await write(r, "/grown.txt", "small");
+    await write(r, "/grown.html", "small");
+    const text = await share(r, "/grown.txt");
+    const page = await share(r, "/grown.html");
+    await r.s3.putObject(keyOf("/grown.txt"), new TextEncoder().encode("a".repeat(3 * 1024 * 1024)));
+    await r.s3.putObject(keyOf("/grown.html"), new Uint8Array(SHARE_HTML_MAX_BYTES * 2));
+    largestRead = 0;
+    expect(await (await get(r, text.sharePath)).text()).toContain("too large to preview");
+    expect(largestRead).toBe(1024 * 1024 + 1);
+    expect((await get(r, `${page.sharePath}/raw`)).status).toBe(413);
+    expect(largestRead).toBe(SHARE_HTML_MAX_BYTES + 1);
+  });
+
+  test("an empty file opens, though S3 refuses any range of it", async () => {
+    await write(r, "/empty.txt", "");
+    await write(r, "/empty.html", "");
+    const s3 = r.s3 as any;
+    const original = s3.getObject;
+    s3.getObject = async (key: string, version?: string, opts?: { range?: unknown }) => {
+      if (opts?.range) throw Object.assign(new Error("The requested range is not satisfiable"), { name: "InvalidRange" });
+      return original(key, version, opts);
+    };
+    try {
+      expect((await get(r, (await share(r, "/empty.txt")).sharePath)).status).toBe(200);
+      expect((await get(r, `${(await share(r, "/empty.html")).sharePath}/raw`)).status).toBe(200);
+    } finally {
+      s3.getObject = original;
+    }
+  });
+
+  test("a file missing from storage is a 404 and spends no view", async () => {
+    await write(r, "/gone.txt", "soon gone");
+    const s = await share(r, "/gone.txt", { maxViews: 1 });
+    await r.s3.deleteObject(keyOf("/gone.txt"));
+    expect((await get(r, s.sharePath)).status).toBe(404);
+    expect(shareRow(r, s.id).views).toBe(0);
+  });
+});
+
 describe("time is read fresh at every authorization and presign point", () => {
   let t: Harness;
   beforeAll(async () => {
@@ -728,19 +801,22 @@ describe("time is read fresh at every authorization and presign point", () => {
   });
 
   test("a page whose storage call outlasts the link is refused and spends no view", async () => {
-    const s = await share(t, "/notes.txt", { maxViews: 3 });
-    const undo = slowStorage(t, "headObject", jumpClockTo(new Date(expiresAtMs(s.id) + 1000)));
-    try {
-      const res = await get(t, s.sharePath);
-      expect(res.status).toBe(410);
-      expect(await res.text()).not.toContain("some text");
-    } finally {
-      undo();
+    // A small text file is read at once, an image page asks for the size.
+    for (const [path, method] of [["/notes.txt", "getObject"], ["/pic.png", "headObject"]] as const) {
+      const s = await share(t, path, { maxViews: 3 });
+      const undo = slowStorage(t, method, jumpClockTo(new Date(expiresAtMs(s.id) + 1000)));
+      try {
+        const res = await get(t, s.sharePath);
+        expect(res.status, path).toBe(410);
+        expect(await res.text()).not.toContain("some text");
+      } finally {
+        undo();
+      }
+      expect(shareRow(t, s.id).views, path).toBe(0);
+      expect(grantCount(t, s.id), path).toBe(0);
+      const events = sqlite(t).prepare("SELECT COUNT(*) AS n FROM events WHERE resource_id = ?").get(s.id) as { n: number };
+      expect(events.n, path).toBe(0);
     }
-    expect(shareRow(t, s.id).views).toBe(0);
-    expect(grantCount(t, s.id)).toBe(0);
-    const events = sqlite(t).prepare("SELECT COUNT(*) AS n FROM events WHERE resource_id = ?").get(s.id) as { n: number };
-    expect(events.n).toBe(0);
   });
 
   test("a preview that finishes reading after the link ended is not released", async () => {
@@ -1110,7 +1186,7 @@ describe("every share response carries the security baseline", () => {
     const s = await share(broken, "/a.md");
     const original = console.error;
     console.error = () => {};
-    (broken.s3 as any).headObject = async () => {
+    (broken.s3 as any).headObject = (broken.s3 as any).getObject = async () => {
       throw new Error("bucket agent-fs-prod-secret at https://internal.example exploded");
     };
     try {

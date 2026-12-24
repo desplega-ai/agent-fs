@@ -71,6 +71,16 @@ export async function withStorageIntent<T>(
   }
 }
 
+/** True when an op on `path` failed or crashed midway, so storage may hold other bytes than the head version row says. */
+export function hasStorageIntent(ctx: Pick<OpContext, "db" | "driveId">, path: string): boolean {
+  return ctx.db
+    .select({ id: schema.storageIntents.id })
+    .from(schema.storageIntents)
+    .where(and(eq(schema.storageIntents.driveId, ctx.driveId), eq(schema.storageIntents.path, path)))
+    .limit(1)
+    .get() !== undefined;
+}
+
 /** Resolves once no op in this process is between its storage call and its commit. */
 export async function drainStorageIntents(): Promise<void> {
   while (inflight.size > 0) await Bun.sleep(25);

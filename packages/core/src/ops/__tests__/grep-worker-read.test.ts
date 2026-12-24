@@ -1,0 +1,104 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDatabase } from "../../db/index.js";
+import { ValidationError } from "../../errors.js";
+import { createTestContext } from "../../test-utils.js";
+import { createUser } from "../../identity/users.js";
+import { listDrives } from "../../identity/drives.js";
+import { listUserOrgs } from "../../identity/orgs.js";
+import { indexFile, removeFromIndex } from "../../search/fts.js";
+import { grep } from "../grep.js";
+import type { OpContext } from "../types.js";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+/** The same documents in a file-backed drive (the worker reads) and an in-memory one (rows are posted). */
+function setup(docs: Array<[string, string]>) {
+  const dir = mkdtempSync(join(tmpdir(), "agent-fs-grep-"));
+  const db = createDatabase(join(dir, "agent-fs.db"));
+  const sqlite = (db as unknown as { $client: Database }).$client;
+  cleanups.push(() => {
+    sqlite.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const drive = (email: string) => {
+    const { user } = createUser(db, { email });
+    const orgId = listUserOrgs(db, user.id)[0].id;
+    return { orgId, driveId: listDrives(db, orgId)[0].id, userId: user.id };
+  };
+  const memory = createTestContext().ctx;
+  const file: OpContext = { ...memory, db, ...drive("a@example.test") };
+  const other: OpContext = { ...memory, db, ...drive("b@example.test") };
+  for (const ctx of [file, memory]) {
+    for (const [path, content] of docs) indexFile(ctx.db, { path, driveId: ctx.driveId, content });
+  }
+  return { file, memory, other, sqlite };
+}
+
+/** Fails any main-thread read of the indexed text, so only the worker can answer. */
+function forbidMainThreadRead(sqlite: Database): void {
+  const prepare = sqlite.prepare.bind(sqlite);
+  (sqlite as unknown as { prepare: unknown }).prepare = (sql: string) => {
+    if (sql.includes("files_fts_docs")) throw new Error("grep read the index on the main thread");
+    return prepare(sql);
+  };
+}
+
+describe("grep reads the index inside its worker", () => {
+  const DOCS: Array<[string, string]> = [
+    ["/a_b/one.md", "alpha\nbeta\r\n\ngamma beta"],
+    ["/axb/two.md", "beta"],
+    ["/Docs/Ünï.md", "café beta\n日本語 beta\n"],
+    ["/docs/empty.md", ""],
+    ["/top.txt", "beta at the end without a newline"],
+  ];
+
+  test("same matches as posting the rows, without a main-thread read", async () => {
+    const { file, memory, sqlite } = setup(DOCS);
+    forbidMainThreadRead(sqlite);
+    for (const path of ["/", "/a_b", "/docs", "/Docs/", "/nothing"]) {
+      for (const pattern of ["beta", "^beta$", "^$", "語", "(alpha|gamma)", "absent"]) {
+        const got = await grep(file, { path, pattern });
+        expect(got, `${path} ${pattern}`).toEqual(await grep(memory, { path, pattern }));
+      }
+    }
+    expect((await grep(file, { path: "/a_b", pattern: "beta" })).matches).toEqual([
+      { path: "/a_b/one.md", lineNumber: 2, content: "beta\r" },
+      { path: "/a_b/one.md", lineNumber: 4, content: "gamma beta" },
+    ]);
+  });
+
+  test("sees the latest write and delete, and never another drive", async () => {
+    const { file, other } = setup([["/a.md", "before"]]);
+    indexFile(other.db, { path: "/secret.md", driveId: other.driveId, content: "before after" });
+    indexFile(file.db, { path: "/a.md", driveId: file.driveId, content: "after" });
+    expect((await grep(file, { path: "/", pattern: "before" })).matches).toEqual([]);
+    expect((await grep(file, { path: "/", pattern: "after" })).matches.map((m) => m.path)).toEqual(["/a.md"]);
+    removeFromIndex(file.db, { path: "/a.md", driveId: file.driveId });
+    expect((await grep(file, { path: "/", pattern: "after" })).matches).toEqual([]);
+  });
+
+  test("the time limit holds, and a pattern that is still running does not hold the write-ahead log", async () => {
+    const slow = "a".repeat(22) + "!";
+    const { file, sqlite } = setup([
+      ["/endless/one.txt", "a".repeat(40) + "!"],
+      ...Array.from({ length: 400 }, (_, i): [string, string] => [`/slow/${i}.txt`, slow]),
+    ]);
+    for (const path of ["/endless", "/slow"]) {
+      const started = performance.now();
+      const err = await grep(file, { path, pattern: "^(a+)+$" }, 200).catch((e) => e);
+      expect(err, path).toBeInstanceOf(ValidationError);
+      expect(performance.now() - started, path).toBeLessThan(3_000);
+    }
+    // An open read in the abandoned worker would make this report busy = 1.
+    sqlite.exec("PRAGMA busy_timeout = 0");
+    indexFile(file.db, { path: "/later.md", driveId: file.driveId, content: "later" });
+    expect(sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+  }, 15_000);
+});
