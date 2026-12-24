@@ -18,7 +18,7 @@ fn build_fs(
     handler: impl Fn(Request) -> Response + Send + Sync + 'static,
 ) -> (AgentFsFs<MockIpc>, TempDir, Arc<MockIpc>) {
     let tmp = TempDir::new().unwrap();
-    let workdir = tmp.path().join("workdir");
+    let workdir = agent_fs_fuse::layout::working_copy_dir(tmp.path(), std::process::id());
     std::fs::create_dir_all(&workdir).unwrap();
     let ipc = Arc::new(MockIpc::new(handler));
     let handle = Handle::current();
@@ -283,4 +283,72 @@ async fn mkdir_at_root_returns_erofs() {
     let (fs, _tmp, _ipc) = build_fs(|_| Response::Ok);
     let err = fs.mkdir_path(ROOT_INODE, "new-drive").await.unwrap_err();
     assert_eq!(err, libc::EROFS);
+}
+
+fn saved(version: u64) -> Response {
+    Response::OpenWrite {
+        version,
+        content_hash: String::new(),
+        deduped: false,
+    }
+}
+
+/// `close()` returns what `flush` returns, and nothing else. A refused save must show there, and
+/// its bytes must stay on this machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_save_fails_the_close_and_keeps_the_bytes() {
+    let (fs, tmp, _ipc) = build_fs(|req| match req {
+        Request::OpenWrite { .. } => Response::Error {
+            http_status: 409,
+            code: Some("EDIT_CONFLICT".into()),
+            message: "head moved".into(),
+        },
+        _ => Response::Ok,
+    });
+    let fh = fs.create_local("brain", "/notes/x.md").await.unwrap();
+    fs.set_opener(fh, Some(7)).await;
+    fs.write_local(fh, 0, b"mine").await.unwrap();
+    assert_eq!(fs.flush_close(fh, Some(7)).await.unwrap_err(), libc::EIO);
+    assert_eq!(fs.release_close(fh).await.unwrap_err(), libc::EIO);
+    let kept: Vec<_> = std::fs::read_dir(tmp.path().join("unsaved"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].to_str().unwrap().ends_with("-x.md"), "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"mine");
+}
+
+/// `{ a; b; } > f`: the shell opened the file, and each program closes it as well. One version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_opener_saves_on_flush() {
+    let (fs, tmp, ipc) = build_fs(|req| match req {
+        Request::OpenWrite { base_version, .. } => saved(base_version.unwrap_or(0) + 1),
+        _ => Response::Ok,
+    });
+    let fh = fs.create_local("brain", "/x.md").await.unwrap();
+    fs.set_opener(fh, Some(7)).await;
+    fs.flush_close(fh, Some(7)).await.unwrap(); // `dup2` in the shell: no bytes yet
+    fs.write_local(fh, 0, b"a").await.unwrap();
+    fs.flush_close(fh, Some(8)).await.unwrap(); // a child exits
+    fs.flush_close(fh, None).await.unwrap(); // a process that `/proc` does not show
+    assert!(ipc.log.lock().await.is_empty());
+    fs.flush_close(fh, Some(7)).await.unwrap();
+
+    // Another process still has it open: the rest is saved at the end, on top of version 1.
+    fs.write_local(fh, 1, b"b").await.unwrap();
+    assert_eq!(fs.release_close(fh).await.unwrap().unwrap().0, 2);
+    assert_eq!(ipc.log.lock().await.len(), 2);
+    assert!(fs.open_files.lock().await.is_empty());
+    assert_eq!(std::fs::read_dir(&fs.mount_workdir).unwrap().count(), 0);
+    assert!(!tmp.path().join("unsaved").exists());
+}
+
+/// `touch new`: there are no bytes, but there is a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_empty_file_is_saved() {
+    let (fs, _tmp, ipc) = build_fs(|_| saved(1));
+    let fh = fs.create_local("brain", "/__init__.py").await.unwrap();
+    assert_eq!(fs.release_close(fh).await.unwrap().unwrap().0, 1);
+    assert_eq!(ipc.log.lock().await.len(), 1);
 }

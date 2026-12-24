@@ -5754,6 +5754,24 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 3d. A save that the server refuses is an error of close(), and the bytes stay on this machine.
+  await fuseTest("a refused save fails the close and keeps the bytes; an empty new file is stored", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const dir = "/mnt/agent-fs/current";
+    runFuseCmd(`echo old > ${dir}/lost.md`);
+    const out = runFuseCmd(
+      `perl -e 'open(F, ">>", "${dir}/lost.md") or die; print F "mine\\n"; system("echo other > ${dir}/lost.md"); close(F) or exit 5'`,
+      { allowFailure: true },
+    );
+    assertIncludes(out, "EXIT=5", "close must report the conflict");
+    assert(runFuseCmd(`cat /root/.agent-fs/unsaved/*-lost.md | tr '\\n' ' '`).trim(), "old mine");
+    runFuseCmd(`: > ${dir}/empty.md`);
+    assert(JSON.parse(inFs(`--json stat /empty.md`)).size, 0);
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 4. Conflict: two parallel writers → exactly one wins, one record in conflicts.ndjson.
   await fuseTest("conflict: parallel writers → 1 winner + 1 conflict record", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);

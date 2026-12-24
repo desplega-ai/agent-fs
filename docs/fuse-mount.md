@@ -80,6 +80,8 @@ The mount does **not** stream byte-by-byte to S3. Instead:
    - If the hash matches the current head version, **no new version is written** (idempotent dedup — `touch` and `echo > same-content` are free).
    - Otherwise, PUT `/raw` to the daemon with `If-Match: <expected-version>` for optimistic concurrency.
    - On 409, the helper records a conflict in `<mount>/.agent-fs/conflicts.ndjson` and returns `EIO` to the caller.
+   - When the save fails for any reason, `close()` returns the error to the process that opened the file, and the bytes stay on this machine in `~/.agent-fs/unsaved/`. `mount.log` names the file.
+   - A child process that inherited the open file does not save when it exits. The save happens when the opener closes the file, or with the last close.
 
 This means:
 

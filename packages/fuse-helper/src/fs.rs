@@ -37,7 +37,7 @@ use crate::layout::{
 type ReaddirCache = TtlCache<(String, String), Vec<(String, NodeKind, u64)>>;
 
 /// Per-open working-copy bookkeeping. Each `open()` creates one of these.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OpenFile {
     pub fh: u64,
     pub tmp_path: PathBuf,
@@ -46,6 +46,8 @@ pub struct OpenFile {
     pub dirty: bool,
     pub drive: String,
     pub path: String,
+    /// The process that opened the file.
+    pub opener: Option<u32>,
 }
 
 /// FUSE filesystem state.
@@ -167,6 +169,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: false,
             drive: drive.to_string(),
             path: path.to_string(),
+            opener: None,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -187,6 +190,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: true,
             drive: drive.to_string(),
             path: path.to_string(),
+            opener: None,
         };
         self.open_files.lock().await.insert(fh, open);
         Ok(fh)
@@ -250,25 +254,72 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         Ok(())
     }
 
-    /// `release(fh)` — close-time PUT, hash-dedup, conflict surfacing.
+    pub async fn set_opener(&self, fh: u64, opener: Option<u32>) {
+        if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
+            of.opener = opener;
+        }
+    }
+
+    /// `flush(fh)`: one per `close()` of a descriptor, and `close()` returns its
+    /// error. Only the process that opened the file saves here: each child that
+    /// inherits a log file closes it too, and would add a version per child.
+    pub async fn flush_close(&self, fh: u64, caller: Option<u32>) -> std::result::Result<(), i32> {
+        let opener = {
+            let files = self.open_files.lock().await;
+            files.get(&fh).ok_or(libc::EBADF)?.opener
+        };
+        if caller.is_some() && caller == opener {
+            self.save(fh, false).await?;
+        }
+        Ok(())
+    }
+
+    /// `release(fh)`: the last descriptor is gone. Saves what no `flush` saved.
+    /// The kernel drops an error from here, so bytes that cannot be saved stay
+    /// on this machine.
     ///
-    /// Returns `Ok(None)` if the close was a no-op (clean or hash-dedup),
+    /// Returns `Ok(None)` if there was nothing to save (clean or hash-dedup),
     /// `Ok(Some((version, hash)))` if a PUT happened, or `Err(errno)`.
     pub async fn release_close(&self, fh: u64) -> std::result::Result<Option<(u64, String)>, i32> {
-        let open = {
-            let mut map = self.open_files.lock().await;
-            map.remove(&fh).ok_or(libc::EBADF)?
-        };
-        // Always remove the working copy at the end.
-        let _cleanup = TempCleanup::new(open.tmp_path.clone());
+        let saved = self.save(fh, true).await;
+        let open = self.open_files.lock().await.remove(&fh);
+        if let Some(open) = open {
+            match saved {
+                Ok(_) => drop(std::fs::remove_file(&open.tmp_path)),
+                Err(errno) => self.keep_unsaved(&open, errno),
+            }
+        }
+        saved
+    }
 
+    /// Move a working copy that could not be saved to `${home}/unsaved/`.
+    fn keep_unsaved(&self, open: &OpenFile, errno: i32) {
+        // The working copies are in `${home}/mount/<pid>/`.
+        let home = self.mount_workdir.ancestors().nth(2);
+        let dir = home.unwrap_or(&self.mount_workdir).join("unsaved");
+        let name = open.path.rsplit('/').next().unwrap_or_default();
+        let kept = dir.join(format!("{}-{}-{name}", now_unix(), open.fh));
+        let moved =
+            std::fs::create_dir_all(&dir).and_then(|()| std::fs::rename(&open.tmp_path, &kept));
+        let (drive, path) = (&open.drive, &open.path);
+        tracing::error!(drive, path, errno, kept = %kept.display(), ?moved, "save failed");
+    }
+
+    /// PUT the working copy if it has new bytes, with hash-dedup and conflict
+    /// surfacing. The handle stays usable. `last` also saves a new empty file.
+    async fn save(&self, fh: u64, last: bool) -> std::result::Result<Option<(u64, String)>, i32> {
+        let open = {
+            let files = self.open_files.lock().await;
+            files.get(&fh).ok_or(libc::EBADF)?.clone()
+        };
         if !open.dirty {
             return Ok(None);
         }
 
         let bytes = std::fs::read(&open.tmp_path).map_err(|_| libc::EIO)?;
         let hash = sha256_hex(&bytes);
-        if hash == open.base_hash {
+        let is_new = last && open.base_version.is_none();
+        if hash == open.base_hash && !is_new {
             // Dedup short-circuit.
             return Ok(None);
         }
@@ -290,6 +341,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
                 self.readdir_cache
                     .invalidate(&(open.drive.clone(), parent_dir(&open.path).to_string()));
                 self.getattr_cache.clear();
+                if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
+                    of.base_version = Some(version);
+                    of.base_hash = hash;
+                    of.dirty = false;
+                }
                 Ok(Some((version, content_hash)))
             }
             Response::Error {
@@ -1022,7 +1078,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
 
     fn open(
         &self,
-        _req: &fuser::Request,
+        req: &fuser::Request,
         ino: fuser::INodeNo,
         _flags: fuser::OpenFlags,
         reply: fuser::ReplyOpen,
@@ -1041,7 +1097,10 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
             return;
         }
         match handle.block_on(inner.open_for_read(&node.drive, &node.path)) {
-            Ok(fh) => reply.opened(fuser::FileHandle(fh), fuser::FopenFlags::empty()),
+            Ok(fh) => {
+                handle.block_on(inner.set_opener(fh, process_of(req.pid())));
+                reply.opened(fuser::FileHandle(fh), fuser::FopenFlags::empty());
+            }
             Err(e) => reply.error(map_errno(e)),
         }
     }
@@ -1087,14 +1146,18 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
 
     fn flush(
         &self,
-        _req: &fuser::Request,
+        req: &fuser::Request,
         _ino: fuser::INodeNo,
-        _fh: fuser::FileHandle,
+        fh: fuser::FileHandle,
         _lock_owner: fuser::LockOwner,
         reply: fuser::ReplyEmpty,
     ) {
-        // Open-to-close consistency: flush is a no-op; PUT happens on release.
-        reply.ok();
+        let inner = self.inner.clone();
+        let caller = process_of(req.pid());
+        match inner.handle.block_on(inner.flush_close(fh.0, caller)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(map_errno(e)),
+        }
     }
 
     fn release(
@@ -1117,7 +1180,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
 
     fn create(
         &self,
-        _req: &fuser::Request,
+        req: &fuser::Request,
         parent: fuser::INodeNo,
         name: &OsStr,
         _mode: u32,
@@ -1153,6 +1216,7 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
                 return;
             }
         };
+        handle.block_on(inner.set_opener(fh, process_of(req.pid())));
         // Mint an inode for the new file. Until release_close runs the file
         // has no remote head; we record size=0/mtime=now optimistically.
         let node = FsNode {
@@ -1335,16 +1399,11 @@ fn pid_alive(pid: i32) -> bool {
 
 /// RAII cleanup of a working-copy file. Used to make sure `release_close`
 /// always removes the tmp file regardless of early-return path.
-struct TempCleanup(PathBuf);
-impl TempCleanup {
-    fn new(p: PathBuf) -> Self {
-        Self(p)
-    }
-}
-impl Drop for TempCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+/// The process of a thread: the kernel names the calling thread in a request.
+fn process_of(tid: u32) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    let tgid = status.lines().find_map(|l| l.strip_prefix("Tgid:"))?;
+    tgid.trim().parse().ok()
 }
 
 // ---------------------------------------------------------------------------
