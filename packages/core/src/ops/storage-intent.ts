@@ -11,6 +11,7 @@ import { clearSearchData, indexBytesForSearch } from "./search-index.js";
 import { readForSearch } from "./read-for-search.js";
 import { htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
+import { assertPathInsideDrive } from "./paths.js";
 import { finishRemove } from "./rm.js";
 import { favoritesAfterRemove } from "./favorite.js";
 
@@ -38,6 +39,8 @@ export async function withStorageIntent<T>(
   entries: Array<{ path: string; op: IntentOp; message?: string }>,
   fn: (settle: () => void) => Promise<T>
 ): Promise<T> {
+  // Storage refuses such a path on every try, so its intent row could never settle.
+  for (const e of entries) assertPathInsideDrive(e.path);
   const createdAt = new Date();
   const ids = ctx.db.transaction((tx) =>
     entries.map((e) =>
@@ -117,6 +120,13 @@ async function reconcileIntent(deps: ReconcileDeps, row: IntentRow): Promise<str
     userId: row.author,
   };
   const path = row.path;
+  try {
+    assertPathInsideDrive(path);
+  } catch {
+    // Recorded before withStorageIntent refused such a path: there are no stored bytes to settle.
+    ctx.db.delete(schema.storageIntents).where(eq(schema.storageIntents.id, row.id)).run();
+    return "removed, storage never accepts this path";
+  }
   return withPathLock(row.driveId, [path], async () => {
     let obj: Awaited<ReturnType<typeof readForSearch>> | null = null;
     try {
