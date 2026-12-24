@@ -12,8 +12,9 @@ import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { Database } from "bun:sqlite";
+import { pack, unpack } from "msgpackr";
 import { Webhook } from "standardwebhooks";
 import { NfsRpcClient } from "../packages/cli/src/nfs/rpc-test-client.js";
 
@@ -1014,6 +1015,9 @@ async function runTests() {
 
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
+
+    // What a Linux mount asks the daemon. No kernel mount: the FUSE cases below need Docker.
+    await mountSocketSuite();
   }
   await runFuseTests();
 }
@@ -5811,6 +5815,59 @@ async function nfsServeOnlySuite() {
     }
     await Promise.all([stdoutDone.catch(() => {}), stderrDone.catch(() => {})]);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The daemon's Unix socket, as the FUSE helper uses it. With dist/cli.js as the command, the daemon is the
+// minified bundle that npm gets: names of classes are different there.
+// ---------------------------------------------------------------------------
+
+/** One request to the daemon's socket. A frame is a 4-byte length and a msgpack map, both ways. */
+function mountRequest(body: Record<string, unknown>): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(join(testDir, "agent-fs.sock"));
+    socket.setTimeout(10_000, () => socket.destroy(new Error(`no answer to ${body.op}`)));
+    socket.on("error", reject);
+    let received = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      if (received.length < 4 || received.length < 4 + received.readUInt32BE(0)) return;
+      socket.destroy();
+      resolve(unpack(received.subarray(4)).body);
+    });
+    const frame = pack({ id: 1, body });
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(frame.length);
+    socket.write(Buffer.concat([length, frame]));
+  });
+}
+
+async function mountSocketSuite() {
+  console.log(`\n-- Daemon socket of a Linux mount --`);
+  // The daemon answers a mount as the user of its config. The auth tests put another one there.
+  run(`config set auth.apiKey ${apiKey}`);
+  const drive = runJson("drive create mount-socket").id as string;
+  const ask = (op: string, fields: Record<string, unknown>) => mountRequest({ op, drive, ...fields });
+  const refusal = async (op: string, fields: Record<string, unknown>) => {
+    const { error } = await ask(op, fields);
+    return `${error?.http_status} ${error?.code}`;
+  };
+  runJson(`--drive ${drive} write /docs/a.md --content "one"`);
+
+  await test("[mount] a folder is a folder, and a missing name is not found", async () => {
+    assert((await ask("get_attr", { path: "/docs/a.md" })).attr?.kind, "File");
+    assert((await ask("get_attr", { path: "/docs" })).attr?.kind, "Dir");
+    assert(await refusal("get_attr", { path: "/docs/new.md" }), "404 NOT_FOUND");
+    assert(await refusal("get_attr", { drive: "no-such-drive", path: "/docs" }), "404 NOT_FOUND");
+  });
+
+  await test("[mount] a save over a newer version is a conflict, and a bad path is invalid", async () => {
+    runJson(`--drive ${drive} write /docs/a.md --content "two"`);
+    const stale = { path: "/docs/a.md", base_version: 1, bytes: Buffer.from("old") };
+    assert(await refusal("open_write", stale), "409 EDIT_CONFLICT");
+    assert(await refusal("get_attr", { path: "/docs/../a.md" }), "415 VALIDATION");
+    assert(run(`--drive ${drive} cat --raw /docs/a.md`), "two");
+  });
 }
 
 // ---------------------------------------------------------------------------
