@@ -73,10 +73,6 @@ export async function mv(
       const obj = await ctx.s3.getObject(toKey);
       const contentHash = createHash("sha256").update(obj.body).digest("hex");
       const preserveImages = imageEligible(ctx.embeddingProvider, contentType, pdfPageImages, ctx.driveId);
-      const sourceFile = ctx.db.select({
-        imageStatus: schema.files.imageEmbeddingStatus,
-        textStatus: schema.files.embeddingStatus,
-      }).from(schema.files).where(and(eq(schema.files.path, from), eq(schema.files.driveId, ctx.driveId))).get();
       const pdfText = contentType === "application/pdf"
         ? indexedContent(ctx.db, { path: from, driveId: ctx.driveId })
         : null;
@@ -105,9 +101,15 @@ export async function mv(
         message: `Moved to ${to}`,
       });
 
+      // Read after the tombstone: from here the source's own embedding job writes neither chunks nor a status.
+      const sourceFile = ctx.db.select({
+        imageStatus: schema.files.imageEmbeddingStatus,
+        textStatus: schema.files.embeddingStatus,
+      }).from(schema.files).where(and(eq(schema.files.path, from), eq(schema.files.driveId, ctx.driveId))).get();
+      const textPending = sourceFile?.textStatus === "pending";
       removeFromIndex(ctx.db, { path: from, driveId: ctx.driveId });
       const preserveText = contentType === "application/pdf" || preserveImages;
-      const extracted = preserveText ? null : await extractIndexableText(obj.body, contentType);
+      const extracted = preserveText && !textPending ? null : await extractIndexableText(obj.body, contentType);
       // Not dead under the path lock: it still guards a writer in another process (the lock is per-process).
       if (readCurrentVersion(ctx.db, { path: to, driveId: ctx.driveId }) === targetVersion) {
         clearSearchData(ctx, to, "all");
@@ -130,7 +132,10 @@ export async function mv(
           imageEmbeddingStatus: preserveImages ? sourceFile?.imageStatus ?? null : null,
           embeddingStatus: sameText ? sourceFile?.textStatus ?? null : null,
         }).where(and(eq(schema.files.path, to), eq(schema.files.driveId, ctx.driveId))).run();
-        if (!sameText && extracted !== null) await indexTextForSearch(ctx, to, extracted.text);
+        // A pending source has no job for the new path, so start one.
+        if (extracted !== null && (!sameText || textPending)) {
+          await indexTextForSearch(ctx, to, extracted.text, extracted.pageStarts);
+        }
         if (preserveImages && sourceFile?.imageStatus === "pending") queueImageEmbeddings(ctx);
       } else {
         clearSearchData(ctx, from, "all");
