@@ -7,7 +7,6 @@ import {
 } from "./versioning.js";
 import { copiedMimeType } from "./mime.js";
 import { indexBytesForSearch } from "./search-index.js";
-import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { withPathLock } from "./path-lock.js";
@@ -55,7 +54,6 @@ export async function cp(
         toKey,
         contentType === head.contentType ? undefined : contentType,
       );
-      invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
 
       // 2. Hash and searchable bytes of the copy
       const { contentHash, body } = await copiedContent(ctx, { from, to, etag: copyResult.etag, contentType, needText: true });

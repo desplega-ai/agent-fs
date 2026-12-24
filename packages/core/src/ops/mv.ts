@@ -11,7 +11,6 @@ import { readCurrentVersion } from "../search/pipeline.js";
 import { schema } from "../db/index.js";
 import { extractIndexableText, copiedMimeType, isHtmlMimeType } from "./mime.js";
 import { clearSearchData, indexTextForSearch } from "./search-index.js";
-import { invalidateDriveGlobListings } from "./glob-cache.js";
 import { normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { favoritesAfterMove } from "./favorite.js";
@@ -66,7 +65,6 @@ export async function mv(
         toKey,
         contentType === head.contentType ? undefined : contentType,
       );
-      invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
 
       const preserveImages = imageEligible(ctx.embeddingProvider, contentType, pdfPageImages, ctx.driveId);
       const preserveText = contentType === "application/pdf" || preserveImages;

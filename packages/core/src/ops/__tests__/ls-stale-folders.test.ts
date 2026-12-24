@@ -110,6 +110,8 @@ describe("ls on a versioned bucket", () => {
     const list = spyOn(s3, "listObjects");
 
     expect(await names(ctx, "/")).toEqual(["directory:a", "directory:b"]);
+    expect(list).toHaveBeenCalledTimes(0);
+    await Bun.sleep(20);
     expect(list).toHaveBeenCalledTimes(1);
   });
 

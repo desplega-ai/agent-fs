@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { schema } from "../../db/index.js";
 import { createTestContext } from "../../test-utils.js";
@@ -27,6 +27,11 @@ test.each([
   // A deleted row does not describe the stored object.
   db.update(schema.files).set({ isDeleted: true }).where(eq(schema.files.path, "/Docs/f1.md")).run();
   const stored = await ctx.s3.headObject(getS3Key(ctx.orgId, ctx.driveId, "/Docs/f1.md"));
+  // The first glob above started a comparison; this one is over a minute later.
+  setSystemTime(new Date(Date.now() + 61_000));
+  await glob(ctx, { pattern, path: "/Docs" });
+  await Bun.sleep(20);
+  setSystemTime();
   const match = (await glob(ctx, { pattern, path: "/Docs" })).matches.find((m) => m.path === "/Docs/f1.md");
   expect(match).toMatchObject({ size: stored.size });
 });

@@ -4,7 +4,7 @@ import type { OpContext } from "./types.js";
 import { stripLeadingSlash } from "./paths.js";
 import { AgentFSError, EditConflictError } from "../errors.js";
 import { getMaxDriveBytes } from "../config.js";
-import { invalidateDriveGlobListings } from "./glob-cache.js";
+import { forgetStorageDiff } from "./storage-diff.js";
 import { publishDriveEvent } from "../events/bus.js";
 import { enqueueFileWebhooks, notifyWebhooksEnqueued } from "../webhooks/outbox.js";
 
@@ -226,10 +226,6 @@ export async function createVersion(
   },
   inSameCommit?: () => void
 ): Promise<number> {
-  // Invalidate after storage writes but before recording the version, so failed
-  // SQLite writes cannot leave a stale listing cached.
-  invalidateDriveGlobListings(ctx.orgId, ctx.driveId);
-
   const version = await getNextVersion(ctx, params.path);
   const now = new Date();
 
@@ -346,6 +342,7 @@ export async function createVersion(
     at: now.toISOString(),
   });
   if (queued > 0) notifyWebhooksEnqueued();
+  forgetStorageDiff(ctx.driveId, params.path, params.operation === "delete");
 
   return version;
 }

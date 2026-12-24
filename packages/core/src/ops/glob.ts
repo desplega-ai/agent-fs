@@ -1,9 +1,6 @@
-import { eq, and, gte, lt, sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
-import type { OpContext, GlobParams, GlobResult, GlobMatch } from "./types.js";
-import { getS3Key } from "./versioning.js";
+import type { OpContext, GlobParams, GlobResult } from "./types.js";
+import { liveFiles } from "./live-files.js";
 import { normalizePrefix } from "./paths.js";
-import { getCachedDriveListing } from "./glob-cache.js";
 
 /**
  * Compile a glob pattern into a path matcher.
@@ -60,50 +57,12 @@ export async function glob(
   ctx: OpContext,
   params: GlobParams
 ): Promise<GlobResult> {
-  const prefix = params.path
-    ? normalizePrefix(params.path)
-    : "/";
-  const s3Prefix = getS3Key(ctx.orgId, ctx.driveId, prefix);
-
-  // List all objects recursively (no delimiter)
-  const { objects } = await getCachedDriveListing(
-    ctx.orgId,
-    ctx.driveId,
-    prefix,
-    () => ctx.s3.listObjects(s3Prefix),
-  );
-
+  const prefix = normalizePrefix(params.path ?? "/");
   const isMatch = globToMatcher(params.pattern);
-  const matches: GlobMatch[] = [];
-  for (const obj of objects) {
-    const relativePath = obj.key.slice(s3Prefix.length);
-    if (!relativePath || relativePath.endsWith("/") || !isMatch(relativePath)) continue;
-    matches.push({ path: prefix + relativePath, size: obj.size, modifiedAt: obj.lastModified });
-  }
-
-  // Take size and date from SQLite where it has the file. A few matches are looked
-  // up one by one. Many matches read the folder's index range, up to its last "/"
-  // bumped to "0": a row costs less there than a lookup.
-  const { path } = schema.files;
-  const byPath = new Map(matches.map((match) => [match.path, match]));
-  const fewMatches = matches.length * 4 < objects.length;
-  const dbFiles = ctx.db
-    .select({ path, size: schema.files.size, modifiedAt: schema.files.modifiedAt })
-    .from(schema.files)
-    .where(
-      and(
-        eq(schema.files.driveId, ctx.driveId),
-        eq(schema.files.isDeleted, false),
-        fewMatches
-          ? sql`${path} IN (SELECT value FROM json_each(${JSON.stringify([...byPath.keys()])}))`
-          : and(gte(path, prefix), lt(path, prefix.slice(0, -1) + "0"))
-      )
-    )
-    .all();
-  for (const file of dbFiles) {
-    const match = byPath.get(file.path);
-    if (match) Object.assign(match, file);
-  }
-
-  return { matches };
+  const files = await liveFiles(ctx, prefix);
+  return {
+    matches: files
+      .filter(({ path }) => !path.endsWith("/") && isMatch(path.slice(prefix.length)))
+      .map(({ path, size, modifiedAt }) => ({ path, size, modifiedAt })),
+  };
 }

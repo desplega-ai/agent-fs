@@ -1,16 +1,12 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
+import { Database } from "bun:sqlite";
 import * as sqliteVec from "sqlite-vec";
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CREATE_TABLES_SQL, VEC_TABLE_SQL } from "../raw.js";
 import { createDatabase } from "../index.js";
-import * as schema from "../schema.js";
-import { createTestContext } from "../../test-utils.js";
-import { ls } from "../../ops/ls.js";
-import { glob } from "../../ops/glob.js";
+import { LIVE_ROWS } from "../../ops/live-files.js";
 
 // setup-sqlite.ts is auto-imported by db/index.ts, which runs setCustomSQLite once.
 
@@ -103,7 +99,7 @@ describe("Database initialization", () => {
     expect(tableNames).toContain("chunk_vectors");
   });
 
-  test("upgrades existing databases and indexes ls/glob metadata queries", async () => {
+  test("upgrades existing databases and indexes ls/glob queries", async () => {
     const testDbPath = makeTestDbPath();
     const legacy = new Database(testDbPath);
     const schemaWithoutDrivePathIndex = CREATE_TABLES_SQL.replace(
@@ -146,39 +142,10 @@ describe("Database initialization", () => {
         .all();
       expect(rows).toEqual(expectedRows);
 
-      const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
-      const loggedDb = drizzle(sqlite, {
-        schema,
-        logger: {
-          logQuery(sql, params) {
-            if (sql.includes("files")) {
-              queries.push({ sql, params: params as SQLQueryBindings[] });
-            }
-          },
-        },
-      });
-      const { ctx } = createTestContext();
-      const opCtx = { ...ctx, db: loggedDb, orgId: "org-1", driveId: "drive-1" };
-      // ls reads metadata only for files returned by storage.
-      await ctx.s3.putObject("org-1/drives/drive-1/ls/existing.txt", "content");
-      await ls(opCtx, { path: "/ls" });
-      const lsQuery = queries.at(-1)!;
-      await glob(opCtx, { pattern: "**", path: "/glob" });
-      const globQuery = queries.at(-1)!;
-
-      const queryPlan = (query: { sql: string; params: SQLQueryBindings[] }) =>
-        (
-          sqlite
-            .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
-            .all(...query.params) as Array<{ detail: string }>
-        )
-          .map((row) => row.detail)
-          .join(" | ");
-
-      expect(queryPlan(lsQuery)).toMatch(
-        /USING INDEX .*\((drive_id=\? AND path=\?|path=\? AND drive_id=\?)\)/
-      );
-      expect(queryPlan(globQuery)).toContain("idx_files_drive_path");
+      const plan = sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${LIVE_ROWS}`)
+        .all("drive-1", "/ls/", "/ls0") as Array<{ detail: string }>;
+      expect(plan.map((row) => row.detail).join(" | ")).toContain("idx_files_live_drive_path (drive_id=? AND path>?");
     } finally {
       sqlite.close();
     }

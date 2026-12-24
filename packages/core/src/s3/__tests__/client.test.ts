@@ -5,7 +5,6 @@ import {
   type ListObjectsV2CommandOutput,
 } from "@aws-sdk/client-s3";
 import { glob } from "../../ops/glob.js";
-import { ls } from "../../ops/ls.js";
 import { tree } from "../../ops/tree.js";
 import { getS3Key } from "../../ops/versioning.js";
 import { presignedUrlExpiry } from "../../ops/share.js";
@@ -557,22 +556,12 @@ describe("S3 Client", () => {
     });
   });
 
-  test("ls includes prefixes returned on a later delimiter page", async () => {
-    const { ctx } = createTestContext();
-    const prefix = getS3Key(ctx.orgId, ctx.driveId, "/");
-    ctx.s3 = mockListResponses([
-      { CommonPrefixes: [{ Prefix: `${prefix}first/` }], IsTruncated: true, NextContinuationToken: "next" },
-      { CommonPrefixes: [{ Prefix: `${prefix}later/` }], IsTruncated: false },
-      // Neither folder has a files row, so each one is checked for a current object.
-      { Contents: [{ Key: `${prefix}first/a.txt`, Size: 1 }], IsTruncated: true, NextContinuationToken: "more" },
-      { Contents: [{ Key: `${prefix}later/b.txt`, Size: 1 }], IsTruncated: false },
-    ]).client;
-
-    await expect(ls(ctx, {})).resolves.toEqual({
-      entries: [
-        { name: "first", type: "directory", size: 0 },
-        { name: "later", type: "directory", size: 0 },
-      ],
-    });
+  test("a delimited listing includes prefixes returned on a later page", async () => {
+    const { client } = mockListResponses([
+      { CommonPrefixes: [{ Prefix: "org/drives/d/first/" }], IsTruncated: true, NextContinuationToken: "next" },
+      { CommonPrefixes: [{ Prefix: "org/drives/d/later/" }], IsTruncated: false },
+    ]);
+    expect((await client.listObjects("org/drives/d/", { delimiter: "/" })).prefixes)
+      .toEqual(["org/drives/d/first/", "org/drives/d/later/"]);
   });
 });

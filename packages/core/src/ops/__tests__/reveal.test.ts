@@ -114,13 +114,13 @@ describe("reveal input limits", () => {
     return { code: (err as { code?: string } | undefined)?.code, isValidation: err instanceof ValidationError, listings: counted.calls() };
   }
 
-  test("a file at the deepest allowed level is revealed with one listing per ancestor", async () => {
+  test("a file at the deepest allowed level is revealed without waiting for storage", async () => {
     const path = "/" + Array.from({ length: REVEAL_MAX_DEPTH - 1 }, (_, i) => `d${i}`).join("/") + "/f.md";
     await write(ctx, { path, content: "x" });
     const counted = countListings();
     const res = (await dispatchOp(counted.ctx, "reveal", { path })) as Awaited<ReturnType<typeof reveal>>;
     expect(res.listings).toHaveLength(REVEAL_MAX_DEPTH);
-    expect(counted.calls()).toBe(REVEAL_MAX_DEPTH);
+    expect(counted.calls()).toBe(0);
   });
 
   test("a path deeper than the limit is rejected before any listing", async () => {
