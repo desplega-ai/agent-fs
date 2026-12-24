@@ -1,5 +1,6 @@
 import {
   getConfig,
+  getDatabaseUrl,
   DEFAULT_MAX_UPLOAD_BYTES,
   getHome,
   createStorageAdapter,
@@ -40,6 +41,14 @@ console.log(`boot: code loaded after ${Math.round(performance.now())} ms`);
 await bootStep("tracing setup", () => initOtel("api"));
 
 // Initialize database
+const databaseUrl = getDatabaseUrl();
+if (databaseUrl) {
+  const { holdServerLock } = await import("@/storage-postgres");
+  await bootStep("server lock", () => holdServerLock(databaseUrl, () => {
+    console.error("Another agent-fs server took over the Postgres database. Stopping");
+    process.exit(1);
+  }));
+}
 const db = await bootStep("open database", () => openDatabase());
 // Upgrades of database files that older releases wrote.
 if (isSqlite(db)) {

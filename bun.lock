@@ -66,6 +66,7 @@
         "@aws-sdk/s3-request-presigner": "^3.1194.0",
         "@chonkiejs/core": "0.0.12",
         "@desplega.ai/agent-fs-storage": "workspace:*",
+        "@desplega.ai/agent-fs-storage-postgres": "workspace:*",
         "@desplega.ai/agent-fs-storage-sqlite": "workspace:*",
         "@duckdb/node-api": "1.5.3-r.3",
         "@google/genai": "^1.45.0",
@@ -133,6 +134,15 @@
       "name": "@desplega.ai/agent-fs-storage",
       "version": "0.18.58",
       "dependencies": {
+        "@opentelemetry/api": "^1.10.0",
+        "drizzle-orm": "^0.44.0",
+      },
+    },
+    "packages/storage-postgres": {
+      "name": "@desplega.ai/agent-fs-storage-postgres",
+      "version": "0.18.58",
+      "dependencies": {
+        "@desplega.ai/agent-fs-storage": "workspace:*",
         "@opentelemetry/api": "^1.10.0",
         "drizzle-orm": "^0.44.0",
       },
@@ -214,6 +224,8 @@
     "@desplega.ai/agent-fs-server": ["@desplega.ai/agent-fs-server@workspace:packages/server"],
 
     "@desplega.ai/agent-fs-storage": ["@desplega.ai/agent-fs-storage@workspace:packages/storage"],
+
+    "@desplega.ai/agent-fs-storage-postgres": ["@desplega.ai/agent-fs-storage-postgres@workspace:packages/storage-postgres"],
 
     "@desplega.ai/agent-fs-storage-sqlite": ["@desplega.ai/agent-fs-storage-sqlite@workspace:packages/storage-sqlite"],
 

@@ -10,6 +10,7 @@
 //   - packages/cli/package.json
 //   - packages/storage/package.json
 //   - packages/storage-sqlite/package.json
+//   - packages/storage-postgres/package.json
 //   - packages/core/package.json
 //   - packages/server/package.json
 //   - packages/mcp/package.json
@@ -51,6 +52,7 @@ const subpackages = [
   "packages/cli/package.json",
   "packages/storage/package.json",
   "packages/storage-sqlite/package.json",
+  "packages/storage-postgres/package.json",
   "packages/core/package.json",
   "packages/server/package.json",
   "packages/mcp/package.json",

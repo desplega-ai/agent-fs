@@ -17,6 +17,8 @@
       "@/storage/*": ["./packages/storage/src/*"],
       "@/storage-sqlite": ["./packages/storage-sqlite/src/index.ts"],
       "@/storage-sqlite/*": ["./packages/storage-sqlite/src/*"],
+      "@/storage-postgres": ["./packages/storage-postgres/src/index.ts"],
+      "@/storage-postgres/*": ["./packages/storage-postgres/src/*"],
       "@/core": ["./packages/core/src/index.ts"],
       "@/core/*": ["./packages/core/src/*"],
       "@/server": ["./packages/server/src/index.ts"],

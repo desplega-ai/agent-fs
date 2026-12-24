@@ -12,6 +12,7 @@ export {
   getConfigPath,
   getDbPath,
   getHome,
+  getDatabaseUrl,
 } from "./config.js";
 export { isLocalStorageConfig } from "./config.js";
 export { startServerTelemetry } from "./telemetry.js";

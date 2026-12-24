@@ -5,14 +5,16 @@
  * Usage:
  *   bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --"
  *   bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only
+ *   bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only --postgres postgres://postgres:postgres@127.0.0.1:5432/postgres
  *   bun run scripts/e2e.ts "./packages/cli/dist/cli.js"
  *   bun run scripts/e2e.ts "agent-fs"
  */
 import { execSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
+import { SQL } from "bun";
 import { Database } from "bun:sqlite";
 import { Webhook } from "standardwebhooks";
 import { MINIO_IMAGE } from "../packages/cli/src/commands/onboard.js";
@@ -31,6 +33,13 @@ const localModelIndex = rawArgs.indexOf("--local-model");
 const modelsDirIndex = rawArgs.indexOf("--models-dir");
 const localModel = localModelIndex < 0 ? undefined : rawArgs[localModelIndex + 1];
 const modelsDir = modelsDirIndex < 0 ? undefined : rawArgs[modelsDirIndex + 1];
+// Every daemon gets its own database on this server instead of a SQLite file.
+const postgresIndex = rawArgs.indexOf("--postgres");
+const postgresUrl = postgresIndex < 0 ? undefined : rawArgs[postgresIndex + 1];
+if (postgresIndex >= 0 && !postgresUrl?.startsWith("postgres")) {
+  console.error("Supply --postgres <url> of a server with pgvector where the user may create databases.");
+  process.exit(1);
+}
 if ((localModelIndex >= 0 && (!localModel || localModel.startsWith("--"))) ||
     (modelsDirIndex >= 0 && (!modelsDir || modelsDir.startsWith("--"))) ||
     (!!localModel !== !!modelsDir)) {
@@ -38,11 +47,12 @@ if ((localModelIndex >= 0 && (!localModel || localModel.startsWith("--"))) ||
   process.exit(1);
 }
 const positional = rawArgs.filter((a, i) => !a.startsWith("--") &&
+  !(postgresIndex >= 0 && i === postgresIndex + 1) &&
   !(localModelIndex >= 0 && i === localModelIndex + 1) && !(modelsDirIndex >= 0 && i === modelsDirIndex + 1));
 const flags = new Set(rawArgs.filter((a) => a.startsWith("--")));
 const cmd = positional[0];
 if (!cmd) {
-  console.error("Usage: bun run scripts/e2e.ts <cli-command> [--fuse-only] [--local-only] [--local-model <id> --models-dir <dir>]");
+  console.error("Usage: bun run scripts/e2e.ts <cli-command> [--fuse-only] [--local-only] [--postgres <url>] [--local-model <id> --models-dir <dir>]");
   console.error('  e.g. bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --"');
   process.exit(1);
 }
@@ -108,6 +118,44 @@ function findFreePort(): Promise<number> {
   });
 }
 
+/** Each daemon's database, named after its home. */
+const createdDatabases = new Map<string, string>();
+
+async function createDatabase(home: string): Promise<void> {
+  if (!postgresUrl) return;
+  const name = basename(home).replaceAll("-", "_");
+  await using admin = new SQL(postgresUrl, { max: 1 });
+  await admin`CREATE DATABASE ${admin(name)}`;
+  const url = new URL(postgresUrl);
+  url.pathname = `/${name}`;
+  createdDatabases.set(home, url.href);
+}
+
+async function dropDatabases(): Promise<void> {
+  if (!postgresUrl) return;
+  await using admin = new SQL(postgresUrl, { max: 1 });
+  for (const url of createdDatabases.values()) {
+    await admin`DROP DATABASE IF EXISTS ${admin(new URL(url).pathname.slice(1))} WITH (FORCE)`;
+  }
+}
+
+/** Runs a statement on a daemon's own database, behind its back. */
+async function query(home: string, statement: string, ...params: (string | number)[]): Promise<any[]> {
+  const url = createdDatabases.get(home);
+  if (url) {
+    await using pg = new SQL(url, { max: 1 });
+    let n = 0;
+    return await pg.unsafe(statement.replaceAll("?", () => `$${++n}`), params);
+  }
+  const db = new Database(join(home, "agent-fs.db"));
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    return db.query(statement).all(...params);
+  } finally {
+    db.close();
+  }
+}
+
 /** A traced host shell must not export these runs or put them in its own trace. */
 const NO_TRACING = {
   OTEL_EXPORTER_OTLP_ENDPOINT: "",
@@ -152,6 +200,7 @@ const testEnv = (): NodeJS.ProcessEnv => {
     // empty string is not nullish and would short-circuit it.
     AGENT_FS_API_KEY: undefined,
     AGENT_FS_API_URL: undefined,
+    AGENT_FS_DATABASE_URL: createdDatabases.get(testDir) ?? "",
     ...NO_TRACING,
   };
 
@@ -316,6 +365,7 @@ function localEnv(
     AGENT_FS_DEFAULT_ORG_ID: "",
     AGENT_FS_DEFAULT_DRIVE_ID: "",
     AGENT_FS_SHARED_ORG_ID: "",
+    AGENT_FS_DATABASE_URL: createdDatabases.get(home) ?? "",
     ...NO_TRACING,
     ...extra,
   };
@@ -334,11 +384,15 @@ async function setupLocalBackend(opts: {
   capabilityOverride?: string;
   /** Extra daemon env (e.g. the webhook worker flags), reused on every restart. */
   env?: Record<string, string>;
+  /** A SQLite file, also with --postgres. */
+  sqlite?: boolean;
 }): Promise<Backend> {
   const home = join(tmpdir(), `${containerName}-${opts.label}`);
   const storageRoot = join(home, "storage");
   mkdirSync(storageRoot, { recursive: true });
   if (modelsDir) symlinkSync(resolve(modelsDir), join(home, "models"));
+
+  if (!opts.sqlite) await createDatabase(home);
 
   const port = await findFreePort();
   const appUrl = `http://127.0.0.1:${port}`;
@@ -427,6 +481,16 @@ function assert(actual: any, expected: any, msg?: string) {
   if (actual !== expected) {
     throw new Error(msg ?? `Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
+}
+
+function expectCliError(fn: () => unknown, needle: string) {
+  try {
+    fn();
+  } catch (e: any) {
+    assertIncludes(`${e.stderr ?? ""}${e.message}`, needle);
+    return;
+  }
+  throw new Error(`Expected CLI to fail with: ${needle}`);
 }
 
 function assertIncludes(haystack: string, needle: string, msg?: string) {
@@ -605,6 +669,8 @@ async function setup() {
       { stdio: "pipe" },
     );
   }
+
+  await createDatabase(testDir);
 
   // Find a free port for the daemon
   daemonPort = await findFreePort();
@@ -1022,6 +1088,8 @@ async function runTests() {
 
     // macOS NFS server (--serve-only) over TCP RPC: write, read, conflict copy.
     await nfsServeOnlySuite();
+
+    await databaseCopySuite();
   }
   await runFuseTests();
 }
@@ -2361,11 +2429,6 @@ async function runStandardTests(daemonUrl: string) {
 
   // -- share links (public /share/:token preview) --
 
-  const shareDb = () => {
-    const db = new Database(join(testDir, "agent-fs.db"));
-    db.exec("PRAGMA busy_timeout=5000");
-    return db;
-  };
   const shareBase = `http://127.0.0.1:${daemonPort}`;
   const tokenFrom = (url: string) => url.split("/share/")[1];
 
@@ -2536,9 +2599,7 @@ async function runStandardTests(daemonUrl: string) {
   await test("an expired share renders 'link expired'", async () => {
     const r = runJson("share-create /share-e2e.md --expires-in 60");
     assert((await fetch(r.url)).status, 200);
-    const db = shareDb();
-    db.prepare("UPDATE shares SET expires_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000) - 10, r.id);
-    db.close();
+    await query(testDir, "UPDATE shares SET expires_at = ? WHERE id = ?", Math.floor(Date.now() / 1000) - 10, r.id);
     const res = await fetch(r.url);
     assert(res.status, 410);
     assertIncludes(await res.text(), "This link has expired");
@@ -2615,10 +2676,8 @@ async function runStandardTests(daemonUrl: string) {
     const r = runJson("share-create /share-e2e.md --max-views 3");
     await fetch(r.url);
     await fetch(r.url);
-    const db = shareDb();
-    const rows = db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'share_viewed' AND resource_id = ?").get(r.id) as { n: number };
-    db.close();
-    assert(rows.n, 2);
+    const rows = await query(testDir, "SELECT id FROM events WHERE type = 'share_viewed' AND resource_id = ?", r.id);
+    assert(rows.length, 2);
   });
 
   await test("share-create via API and MCP", async () => {
@@ -2894,12 +2953,10 @@ async function runStandardTests(daemonUrl: string) {
     const r = runJson("share-create site-e2e");
     await fetch(r.url);
     await fetch(`${r.url}app.js`);
-    const db = shareDb();
-    const events = db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'share_viewed' AND resource_id = ?").get(r.id) as { n: number };
-    const row = db.prepare("SELECT views FROM shares WHERE id = ?").get(r.id) as { views: number };
-    db.close();
-    assert(events.n, 0);
-    assert(row.views, 0);
+    const events = await query(testDir, "SELECT id FROM events WHERE type = 'share_viewed' AND resource_id = ?", r.id);
+    const [row] = await query(testDir, "SELECT views FROM shares WHERE id = ?", r.id);
+    assert(events.length, 0);
+    assert(Number(row.views), 0);
   });
 
   await test("site share-create via API and MCP", async () => {
@@ -3536,15 +3593,6 @@ async function runStandardTests(daemonUrl: string) {
   // -- Drive-aware invites: one org, separate drives --
 
   const user2Env = () => ({ AGENT_FS_API_KEY: user2ApiKey });
-  const expectCliError = (fn: () => unknown, needle: string) => {
-    try {
-      fn();
-    } catch (e: any) {
-      assertIncludes(`${e.stderr ?? ""}${e.message}`, needle);
-      return;
-    }
-    throw new Error(`Expected CLI to fail with: ${needle}`);
-  };
   let workDriveId = "";
   let ledgerDriveId = "";
 
@@ -3707,10 +3755,7 @@ async function runStandardTests(daemonUrl: string) {
     );
 
     const expired = runJson("member invite expired@e2e.local --role viewer");
-    const db = new Database(join(testDir, "agent-fs.db"));
-    db.exec("PRAGMA busy_timeout=5000");
-    db.prepare("UPDATE org_invites SET expires_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000) - 10, expired.inviteId);
-    db.close();
+    await query(testDir, "UPDATE org_invites SET expires_at = ? WHERE id = ?", Math.floor(Date.now() / 1000) - 10, expired.inviteId);
     assertIncludes(run("member invites"), "EXPIRED");
     const expiredKey = await registerKey("expired@e2e.local");
     expectCliError(
@@ -5133,27 +5178,20 @@ async function webhookSuite() {
       });
     const wh = async (args: string, key = b.apiKey, env?: Record<string, string>): Promise<any> =>
       JSON.parse(await cliAs(key, args, env));
-    const query = (sql: string, ...params: any[]): any[] => {
-      const db = new Database(join(b.home, "agent-fs.db"), { readonly: true });
-      try {
-        return db.query(sql).all(...params) as any[];
-      } finally {
-        db.close();
-      }
-    };
     /** Delivery rows (with the receiver path) for one comment. */
-    const rowsFor = (commentId: string): any[] =>
+    const rowsFor = (commentId: string): Promise<any[]> =>
       query(
+        b.home,
         `SELECT d.*, s.url AS sub_url FROM webhook_deliveries d
            JOIN webhook_subscriptions s ON s.id = d.subscription_id
-          WHERE json_extract(d.payload, '$.data.comment.id') = ?
-          ORDER BY d.created_at, d.rowid`,
-        commentId,
+          WHERE d.payload LIKE ?
+          ORDER BY d.created_at, s.rowid`,
+        `%"comment":{"id":"${commentId}"%`,
       );
     /** Wait until `n` rows exist for the comment and none is pending. */
     const settled = (commentId: string, n: number) =>
-      waitFor(() => {
-        const rows = rowsFor(commentId);
+      waitFor(async () => {
+        const rows = await rowsFor(commentId);
         return rows.length >= n && rows.every((r) => r.status !== "pending") ? rows : null;
       }, `${n} settled deliveries for comment ${commentId}`);
     const hitsFor = (path: string, commentId?: string) =>
@@ -5230,7 +5268,7 @@ async function webhookSuite() {
       assert("secret" in listed, false, "webhook list must not carry a secret field");
       assert(listed.url, `${receiverBase}/all`);
 
-      const stored = query("SELECT secret_ciphertext FROM webhook_subscriptions WHERE id = ?", all.id)[0];
+      const [stored] = await query(b.home, "SELECT secret_ciphertext FROM webhook_subscriptions WHERE id = ?", all.id);
       assert(stored.secret_ciphertext.includes(all.secret.slice("whsec_".length)), false, "secret stored in plaintext");
 
       const health = (await (await fetch(`${daemonUrl}/health`)).json()) as any;
@@ -5358,9 +5396,10 @@ async function webhookSuite() {
       await wh("mv /site/a.md /site/b.md");
       await wh("rm /site/index.html");
 
-      const fileRows = await waitFor(() => {
-        const rows = query(
-          "SELECT d.*, s.url AS sub_url FROM webhook_deliveries d JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.event_type = 'file.changed' ORDER BY d.rowid",
+      const fileRows = await waitFor(async () => {
+        const rows = await query(
+          b.home,
+          "SELECT d.*, s.url AS sub_url FROM webhook_deliveries d JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.event_type = 'file.changed' ORDER BY d.created_at",
         );
         return rows.length >= 6 && rows.every((r) => r.status !== "pending") ? rows : null;
       }, "6 settled file.changed deliveries");
@@ -5404,7 +5443,7 @@ async function webhookSuite() {
         assert(res.disabledReason, "manual");
       }
       const add = await addComment("nobody listens");
-      assert(rowsFor(add.id).length, 0, "a disabled hook got a delivery row");
+      assert((await rowsFor(add.id)).length, 0, "a disabled hook got a delivery row");
     });
 
     await test("[webhooks] a 500 is retried with the same webhook-id and identical body", async () => {
@@ -5436,8 +5475,8 @@ async function webhookSuite() {
       const first = await waitFor(() => hitsFor("/restart", add.id)[0], "the first attempt");
       // Wait until the 500 is recorded and the retry scheduled, so the stop
       // below finds no send in flight.
-      const scheduled = await waitFor(() => {
-        const row = rowsFor(add.id)[0];
+      const scheduled = await waitFor(async () => {
+        const row = (await rowsFor(add.id))[0];
         return row && row.status === "pending" && row.last_status_code === 500 && row.lease_until === null ? row : null;
       }, "the 500 to be recorded");
 
@@ -5488,13 +5527,13 @@ async function webhookSuite() {
       }, "webhook list to show the hook disabled", 10_000, 250);
       assert(listed.disabledReason, "gone");
       assert(!!listed.disabledAt, true, "Expected disabledAt");
-      const row = rowsFor(add.id)[0];
+      const row = (await rowsFor(add.id))[0];
       assert(row.status, "failed");
       assert(row.last_status_code, 410);
 
       const before = hitsFor("/gone").length;
       const add2 = await addComment("after gone");
-      assert(rowsFor(add2.id).length, 0, "a gone hook got a delivery row");
+      assert((await rowsFor(add2.id)).length, 0, "a gone hook got a delivery row");
       await Bun.sleep(3_000); // negative check: nothing may arrive
       assert(hitsFor("/gone").length, before, "a gone hook got a request");
     });
@@ -5535,7 +5574,7 @@ async function webhookSuite() {
       const row = (await wh(`webhook deliveries ${gone.id} --status failed`)).deliveries[0];
       const refused = await cliError(`webhook redeliver ${row.id}`);
       assert(refused.includes("disabled"), true, `Expected a disabled refusal, got: ${refused}`);
-      assert(query("SELECT status FROM webhook_deliveries WHERE id = ?", row.id)[0].status, "failed", "a refused redeliver changed the row");
+      assert((await query(b.home, "SELECT status FROM webhook_deliveries WHERE id = ?", row.id))[0].status, "failed", "a refused redeliver changed the row");
 
       assert((await wh(`webhook update ${gone.id} --enable`)).enabled, true);
       const queued = await wh(`webhook redeliver ${row.id}`);
@@ -5547,8 +5586,8 @@ async function webhookSuite() {
       );
       assert(resent.valid, true, resent.error);
       assert(resent.body, hitsFor("/gone").find((h) => h.id === row.eventId)!.body, "redelivery must send the same body");
-      const after = await waitFor(() => {
-        const r = query("SELECT status, attempts FROM webhook_deliveries WHERE id = ?", row.id)[0];
+      const after = await waitFor(async () => {
+        const [r] = await query(b.home, "SELECT status, attempts FROM webhook_deliveries WHERE id = ?", row.id);
         return r?.status === "delivered" ? r : null;
       }, "the redelivered row to be delivered");
       assert(after.attempts, 2);
@@ -5582,7 +5621,7 @@ async function webhookSuite() {
 
       for (const hook of [gone, all, mention]) assert((await wh(`webhook delete ${hook.id}`)).deleted, true);
       assert((await wh("webhook list")).webhooks.length, 0, "Expected no hooks after delete");
-      assert(query("SELECT COUNT(*) AS n FROM webhook_deliveries")[0].n, 0, "deliveries must cascade on delete");
+      assert((await query(b.home, "SELECT id FROM webhook_deliveries")).length, 0, "deliveries must cascade on delete");
       let threw = false;
       try {
         await cliAs(b.apiKey, `webhook test ${gone.id}`);
@@ -5658,6 +5697,46 @@ async function tracingSuite() {
   } finally {
     collector.stop(true);
   }
+}
+
+// ---------------------------------------------------------------------------
+// `agent-fs db copy`: a SQLite daemon moves to Postgres (--postgres only)
+// ---------------------------------------------------------------------------
+
+async function databaseCopySuite() {
+  if (!postgresUrl) return;
+  console.log(`\n-- SQLite to Postgres copy --`);
+  const b = await setupLocalBackend({ label: "dbcopy", sqlite: true });
+  await createDatabase(b.home);
+  const env = b.env() as Record<string, string>;
+  const copy = () => execSync(`${cmd} db copy`, { encoding: "utf-8", env, stdio: "pipe", timeout: 60_000 });
+
+  await test("[db copy] refuses while the daemon runs, then copies every table", () => {
+    runOn(b, 'write /moved.md --content "zebra crossing v1"');
+    runOn(b, 'write /moved.md --content "zebra crossing v2"');
+    runOn(b, 'comment add /moved.md --body "keep me"');
+    env.AGENT_FS_DATABASE_URL = createdDatabases.get(b.home)!;
+    expectCliError(copy, "Stop the daemon first");
+    execSync(`${cmd} daemon stop`, { env, stdio: "pipe", timeout: 15_000 });
+    const out = copy();
+    assertIncludes(out, "file_versions                  2 rows");
+    assertIncludes(out, "same count and checksum");
+  });
+
+  await test("[db copy] refuses a target that has rows", () => {
+    expectCliError(copy, "is not empty");
+  });
+
+  await test("[db copy] the daemon continues on Postgres with the same key, files, history and search", async () => {
+    execSync(`${cmd} daemon start`, { env, stdio: "pipe", timeout: 30_000 });
+    await waitFor(async () => (await fetch(`http://127.0.0.1:${b.daemonPort}/health`)).ok, "the daemon on Postgres", 15_000);
+    assert(runJsonOn(b, "cat /moved.md").content, "zebra crossing v2");
+    assert(runJsonOn(b, "log /moved.md").versions.length, 2);
+    assert(runJsonOn(b, "fts zebra").matches[0].path, "/moved.md");
+    assert(runJsonOn(b, "comment list /moved.md").comments[0].body, "keep me");
+    assert(runJsonOn(b, 'write /moved.md --content "zebra crossing v3"').version, 3);
+    assert((await query(b.home, "SELECT id FROM file_versions")).length, 3);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -6085,6 +6164,7 @@ try {
   await runTests();
 } finally {
   cleanup();
+  await dropDatabases();
 }
 
 console.log(`\nResults: ${passed}/${passed + failed} passed${skipped > 0 ? ` (${skipped} skipped)` : ""}`);

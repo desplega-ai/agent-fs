@@ -107,3 +107,4 @@ export function startSqliteSearch(
 export { prepareFtsMigration, runFtsMigration, hasLegacyFts, type FtsMigrationResult } from "./fts-migration.js";
 export { runEmbeddingStatusMigration } from "./embedding-status-migration.js";
 export { runPathNormalizationMigration } from "./path-normalization-migration.js";
+export { openCopySource } from "./copy-source.js";

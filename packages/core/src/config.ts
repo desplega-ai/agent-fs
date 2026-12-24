@@ -203,6 +203,19 @@ export function getDbPath(): string {
   return join(getHome(), "agent-fs.db");
 }
 
+/**
+ * Env-only: `postgres://…` puts the data in Postgres, unset keeps it in the
+ * SQLite file. The plain `DATABASE_URL` is not read, because on a machine that
+ * runs other software it is often that software's database.
+ */
+export function getDatabaseUrl(): string | undefined {
+  const url = process.env.AGENT_FS_DATABASE_URL?.trim();
+  if (!url) return undefined;
+  // The value holds a password, so it is not part of the message.
+  if (!/^postgres(ql)?:\/\//.test(url)) throw new Error("AGENT_FS_DATABASE_URL must start with postgres:// or postgresql://");
+  return url;
+}
+
 function ensureHomeDir(): void {
   const home = getHome();
   if (!existsSync(home)) {

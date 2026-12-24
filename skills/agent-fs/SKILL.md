@@ -41,7 +41,7 @@ agent-fs is an agent-first filesystem with full versioning, full-text search (FT
 
 ## Storage Backends
 
-agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in SQLite and works identically on every backend.
+agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db copy` moves a SQLite database into an empty Postgres one ([steps](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
 
 | Backend | Setup | Versioning tier | `signed-url` |
 |---------|-------|-----------------|--------------|
@@ -182,7 +182,7 @@ With two or more paths, each result follows a `==> <path> <==` line and ends its
 | `diff` | `agent-fs diff <path> --v1 <n> --v2 <n>` | Diff between versions |
 | `revert` | `agent-fs revert <path> --version <n>` | Revert to a previous version |
 
-`log` works on every backend (version metadata is in SQLite). `revert` and historical `diff` (comparing two stored versions) need a **full-tier** backend — S3/MinIO and local-filesystem both qualify. On a basic-tier backend without object versioning, `revert` fails cleanly with `UNSUPPORTED_OPERATION` (HTTP 422), and `diff` degrades instead of comparing content.
+`log` works on every backend (version metadata is in the database). `revert` and historical `diff` (comparing two stored versions) need a **full-tier** backend — S3/MinIO and local-filesystem both qualify. On a basic-tier backend without object versioning, `revert` fails cleanly with `UNSUPPORTED_OPERATION` (HTTP 422), and `diff` degrades instead of comparing content.
 
 Every `diff` result carries `source`: `content` (both versions compared), `summary` (not compared; `changes` is the stored edit snippet), or `none` (not compared and no summary; `write` stores none). **Only `source: "content"` with empty `changes` means the versions are identical.** The CLI prints a "versions were not compared" warning on stderr for the other two. To verify an in-place edit when `source` is not `content`, `cat` the current file and check the edited text directly.
 
@@ -279,6 +279,7 @@ agent-fs fts '"ai-tinkerers"'
 agent-fs fts 'ai AND tinkerers'
 ```
 
+On a server with Postgres, `NEAR(a b, n)` ignores the distance `n`, and results can come in a slightly different order.
 Double an embedded quote inside an FTS quoted term. Backslash escaping does not escape an FTS quote.
 Glob patterns are case-sensitive. Full-text matches indexed tokens. Neither mode corrects spelling errors.
 `find` ignores case and accents in the query. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.

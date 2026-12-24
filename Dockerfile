@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 COPY packages/storage/package.json packages/storage/
 COPY packages/storage-sqlite/package.json packages/storage-sqlite/
+COPY packages/storage-postgres/package.json packages/storage-postgres/
 COPY packages/core/package.json packages/core/
 COPY packages/cli/package.json packages/cli/
 COPY packages/mcp/package.json packages/mcp/
@@ -33,6 +34,7 @@ WORKDIR /app
 COPY --from=builder /app/package.json /app/bun.lock ./
 COPY --from=builder /app/packages/storage/package.json packages/storage/
 COPY --from=builder /app/packages/storage-sqlite/package.json packages/storage-sqlite/
+COPY --from=builder /app/packages/storage-postgres/package.json packages/storage-postgres/
 COPY --from=builder /app/packages/core/package.json packages/core/
 COPY --from=builder /app/packages/cli/package.json packages/cli/
 COPY --from=builder /app/packages/mcp/package.json packages/mcp/

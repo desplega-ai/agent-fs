@@ -34,15 +34,18 @@ export async function isMinioAvailable(): Promise<boolean> {
   }
 }
 
-/** The tests marked with this one are about SQLite itself. */
-export const onPostgres = false;
+// scripts/test-postgres.ts runs the tests that work on both engines a second time.
+const postgresUrl = process.env.AGENT_FS_TEST_POSTGRES_URL;
+export const onPostgres = !!postgresUrl;
+const createPostgresDb = postgresUrl && (await import("./test-postgres.js")).postgresTestDatabases(postgresUrl);
 
 /**
  * Create an empty database with full schema for testing: SQLite, in memory
- * unless `path` names a file.
+ * unless `path` names a file, or Postgres with AGENT_FS_TEST_POSTGRES_URL set. The type is SQLite's, for the
+ * tests that need its `$client` and never run on Postgres.
  */
 export function createTestDb(path = ":memory:"): SqliteDatabase {
-  return openSqliteDatabase(path);
+  return createPostgresDb ? (createPostgresDb() as unknown as SqliteDatabase) : openSqliteDatabase(path);
 }
 
 /** Runs SQL text with `?` placeholders on the engine under test. */

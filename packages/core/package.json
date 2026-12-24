@@ -8,6 +8,7 @@
     "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@desplega.ai/agent-fs-storage": "workspace:*",
+    "@desplega.ai/agent-fs-storage-postgres": "workspace:*",
     "@desplega.ai/agent-fs-storage-sqlite": "workspace:*",
     "@duckdb/node-api": "1.5.3-r.3",
     "@google/genai": "^1.45.0",

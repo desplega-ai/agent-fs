@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/storage" },
     { "path": "packages/storage-sqlite" },
+    { "path": "packages/storage-postgres" },
     { "path": "packages/core" },
     { "path": "packages/server" },
     { "path": "packages/cli" },
