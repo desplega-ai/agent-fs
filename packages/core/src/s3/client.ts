@@ -360,15 +360,15 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       pull: async (controller) => {
         const waitMs = Math.min(budgetMs, this.chunkWaitMs);
         const started = performance.now();
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let deadline: ReturnType<typeof startDeadline> | undefined;
         try {
           const { done, value } = await Promise.race([
             reader.read(),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)), waitMs);
+              deadline = startDeadline(waitMs, () => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)));
             }),
           ]);
-          budgetMs -= performance.now() - started;
+          budgetMs -= performance.now() - started - deadline!.forgiven();
           if (!done) {
             received += value.length;
             return controller.enqueue(value);
@@ -382,7 +382,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
           if (err instanceof StorageUnavailableError || !isStorageUnavailable(err)) throw err;
           throw new StorageUnavailableError("Storage is unreachable", { cause: err });
         } finally {
-          clearTimeout(timer);
+          deadline?.cancel();
         }
       },
       cancel: stop,
