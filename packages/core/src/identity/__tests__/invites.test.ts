@@ -414,6 +414,18 @@ describe("parseInviteToken", () => {
     expect(parseInviteToken(`https://live.example.com/share/${token}`)).toBeNull();
     expect(parseInviteToken(`https://live.example.com/share#${token}`)).toBeNull();
     expect(parseInviteToken("https://live.example.com/invite#short")).toBeNull();
+    expect(parseInviteToken(`https://live.example.com/invite x#${token}`)).toBeNull();
+    expect(parseInviteToken(`https://live.example.com/invite#a#${token}`)).toBeNull();
+    expect(parseInviteToken(`https://live.example.com/invited#${token}`)).toBeNull();
+  });
+
+  test("a long pasted text that is no link costs linear time", () => {
+    const text = "/invite?".repeat(25_000);
+    const started = performance.now();
+    expect(parseInviteToken(text)).toBeNull();
+    expect(parseInviteToken(`${text} #${token}`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(parseInviteToken(`${text}#${token}`)).toBe(token);
   });
 });
 

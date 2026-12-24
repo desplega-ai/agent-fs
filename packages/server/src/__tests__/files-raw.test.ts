@@ -114,6 +114,29 @@ describe("GET /raw — head metadata headers", () => {
   });
 });
 
+describe("GET /raw — which part of the URL is the path", () => {
+  const get = (rest: string) => authedFetch(`/orgs/${orgId}/drives/${driveId}/files/${rest}`);
+
+  test("folders named files and raw belong to the path", async () => {
+    expect((await (await get("files/a/raw/files/b/raw")).json()).message).toBe("File not found: /files/a/raw/files/b");
+    expect((await (await get("raw/raw")).json()).message).toBe("File not found: /raw");
+  });
+
+  test("a URL without a path or without /raw is refused", async () => {
+    for (const rest of ["raw", "a.txt", "a.txt/raw/", "a.txt/rawx"]) {
+      const res = await get(rest);
+      expect(res.status, rest).toBe(400);
+      expect((await res.json()).message, rest).toBe("Invalid file path");
+    }
+  });
+
+  test("a long repeated path costs linear time", async () => {
+    const started = performance.now();
+    expect((await get("files/".repeat(20_000))).status).toBe(400);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
 describe("GET /raw — byte ranges", () => {
   const url = () => `/orgs/${orgId}/drives/${driveId}/files/ranged.txt/raw`;
   const ranged = (range: string) => authedFetch(url(), { headers: { Range: range } });
