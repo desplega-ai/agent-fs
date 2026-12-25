@@ -16,8 +16,8 @@ import {
   type VectorQuery,
 } from "@/storage";
 import { replaceNul } from "./client.js";
-import { documentParts } from "./fts-index.js";
-import { parseKeywordSearch } from "./fts-query.js";
+import { documentParts, driveLexeme, lexeme } from "./fts-index.js";
+import { narrow, parseKeywordSearch, type KeywordSearch, type Leaf, type WeightedLeaf } from "./fts-query.js";
 
 /** Words that count towards the rank. A query can match on more. */
 const MAX_RANKED_LEAVES = 32;
@@ -26,12 +26,27 @@ const ONE_OCCURRENCE = 0.0607927;
 /** The bm25 constants of FTS5. */
 const K1 = 1.2;
 const B = 0.75;
+/** What FTS5 gives a word that more than half of the files hold. */
+const MIN_WEIGHT = 1e-6;
+/** An OR first reads the files that hold this share of the weight of its words. Too few files: this share of that. */
+const REACH = 0.6;
+/** ANALYZE changes the common words, and it runs rarely. */
+const COMMON_WORDS_TTL_MS = 60_000;
 /** The average length comes from about this many table pages. */
 const SAMPLED_PAGES = 400;
 /** Rows per INSERT: a vector is 8 KB of text. */
 const INSERT_BATCH = 100;
 /** One vector found through the graph costs about as much time as reading this many in a row. */
-const GRAPH_STEP_COST = 16;
+const GRAPH_STEP_COST = 32;
+
+/** Without a weight, `rank` counts the files that hold the leaf among those it reads. */
+type RankedLeaf = Leaf & { index: number; weight?: number };
+
+type RankedFile = { path: string; score: number; text: string };
+
+/** FTS5 counts files. Nothing is estimated yet after a copy or in a new database. */
+const TOTAL_FILES = sql`(
+  SELECT CASE WHEN reltuples < 10000 THEN (SELECT count(*) FROM files_fts_docs) ELSE reltuples END FROM pg_class WHERE oid = 'files_fts_docs'::regclass)`;
 
 /**
  * GIN over tsvectors, and pgvector.
@@ -41,6 +56,8 @@ const GRAPH_STEP_COST = 16;
  * chunks of the drive, or reads all of a drive that is a small part of it.
  */
 export class PostgresSearch implements SearchStore {
+  private common = { weights: new Map<string, number>(), expiresAt: 0 };
+
   constructor(private readonly db: StorageDatabase) {}
 
   async putDocument({ driveId, path, content }: SearchDocument): Promise<void> {
@@ -91,7 +108,76 @@ export class PostgresSearch implements SearchStore {
     const search = parseKeywordSearch(replaceNul(query.pattern), query.driveId);
     if (!search) return [];
 
-    const ranked = search.leaves.filter((leaf) => !leaf.excluded).slice(0, MAX_RANKED_LEAVES);
+    const leaves = await waitForSearch(this.weigh(search, query.driveId), signal);
+    if (leaves.length === 0) return [];
+    const hits = search.isOr ? await this.rankOr(query, search, leaves, signal) : await waitForSearch(this.rank(query, search, leaves), signal);
+
+    return hits.map(({ path, score, text }) => ({
+      path,
+      snippet: plainSnippet(text, query.pattern),
+      // Never zero: callers read "lower is better, always negative".
+      rank: -Math.max(score, Number.MIN_VALUE),
+    }));
+  }
+
+  /**
+   * Nearly every file holds one of the common words of an OR, and reading them all takes most of the time.
+   * A word adds less than its weight to a score. So this reads the files whose words can add up to more
+   * than `reach`, and it is done when the last of the best files scores that much: no other file can.
+   */
+  private async rankOr(query: KeywordQuery, search: KeywordSearch, all: RankedLeaf[], signal?: AbortSignal): Promise<RankedFile[]> {
+    const leaves = all.filter((leaf): leaf is RankedLeaf & WeightedLeaf => leaf.weight !== undefined);
+    const lightest = leaves[leaves.length - 1].weight;
+    let reach = REACH * leaves.reduce((sum, { weight }) => sum + weight, 0);
+    let hits: RankedFile[] = [];
+    for (let read = ""; ; ) {
+      const files = reach < lightest ? search : narrow(search, query.driveId, leaves, reach);
+      if (files.whole !== read) hits = await waitForSearch(this.rank(query, files, leaves), signal);
+      read = files.whole;
+      const last = hits.length === KEYWORD_MAX_RESULTS ? hits[hits.length - 1].score : 0;
+      if (last >= reach || reach < lightest) return hits;
+      reach = last || reach * REACH;
+    }
+  }
+
+  /** The leaves that some file holds, with their weights in FTS5. Heaviest first. */
+  private async weigh(search: KeywordSearch, driveId: string): Promise<RankedLeaf[]> {
+    const common = await this.commonWords();
+    const drive = `(${driveLexeme(driveId, "whole")} | ${driveLexeme(driveId, "split")})`;
+    const leaves = search.leaves.flatMap((leaf, index): (RankedLeaf & { count: string | null })[] => {
+      if (leaf.excluded) return [];
+      const weight = common.get(leaf.query);
+      if (weight !== undefined) return [{ ...leaf, index, weight, count: null }];
+      if (leaf.kind === "word") return [{ ...leaf, index, count: leaf.query }];
+      // These can take long to count: only in the drive, and only when `rankOr` needs the weight.
+      return [{ ...leaf, index, count: search.isOr ? `${drive} & (${leaf.query})` : null }];
+    });
+    const counts = await this.db.values<[number, number]>(sql`
+      SELECT files, greatest(ln(greatest(total - files + 0.5, 0.5) / (files + 0.5)), ${MIN_WEIGHT})::float8
+      FROM (SELECT ${TOTAL_FILES} AS total OFFSET 0) corpus, unnest(${arrayLiteral(leaves.map(({ count }) => count))}::text[]) WITH ORDINALITY AS leaf(query, n),
+        LATERAL (SELECT count(DISTINCT doc_id) AS files FROM files_fts_parts WHERE tsv @@ leaf.query::tsquery) held
+      ORDER BY leaf.n`);
+    return leaves
+      .flatMap(({ count, ...leaf }, i) => (count === null ? [leaf] : counts[i][0] > 0 ? [{ ...leaf, weight: counts[i][1] }] : []))
+      .sort((a, b) => (b.weight ?? Infinity) - (a.weight ?? Infinity) || a.index - b.index);
+  }
+
+  /** The weight of each word that Postgres counts as common, by its lexeme. Empty until the first ANALYZE. */
+  private async commonWords(): Promise<Map<string, number>> {
+    if (Date.now() < this.common.expiresAt) return this.common.weights;
+    const rows = await this.db.values<[string, number]>(sql`
+      SELECT w.word, w.frequency
+      FROM pg_stats s, unnest(s.most_common_elems::text::text[], s.most_common_elem_freqs) AS w(word, frequency)
+      WHERE s.schemaname = current_schema() AND s.tablename = 'files_fts_parts' AND s.attname = 'tsv' AND w.word IS NOT NULL`);
+    this.common = {
+      weights: new Map(rows.map(([word, frequency]) => [lexeme(word), Math.max(Math.log((1 - frequency) / frequency), MIN_WEIGHT)])),
+      expiresAt: Date.now() + COMMON_WORDS_TTL_MS,
+    };
+    return this.common.weights;
+  }
+
+  private async rank(query: KeywordQuery, search: KeywordSearch, leaves: RankedLeaf[]): Promise<RankedFile[]> {
+    const ranked = leaves.slice(0, MAX_RANKED_LEAVES);
     const column = (prefix: string, i: number) => sql.raw(`${prefix}${i}`);
     const each = (map: (i: number) => SQL, separator = sql`, `) => sql.join(ranked.map((_, i) => map(i)), separator);
     // Postgres has no bm25, but the number of occurrences that bm25 needs can be read back from ts_rank.
@@ -112,20 +198,24 @@ export class PostgresSearch implements SearchStore {
     const rankOf = ({ query, kind }: (typeof ranked)[number]) =>
       // ts_rank counts the words of a phrase wherever they stand: check first.
       kind === "phrase" ? sql`CASE WHEN tsv @@ ${query}::tsquery THEN ts_rank(tsv, ${query}::tsquery) ELSE 0 END` : sql`ts_rank(tsv, ${query}::tsquery)`;
-    // Every use of `tsv` reads it from disk again. The copy is read once, and changes nothing: D is the weight it has.
-    const tsv = ranked.length > 2 ? sql`setweight(tsv, 'D') AS tsv` : sql`tsv`;
+    // Every use of a stored `tsv` reads it from disk again. ts_delete reads it once and finds no empty word to delete.
+    const tsv = sql`ts_delete(tsv, '') AS tsv`;
+    // FTS5's weight: a word in more than half of the files says next to nothing.
+    const weightOf = (i: number) => {
+      if (ranked[i].weight !== undefined) return sql`${ranked[i].weight}::float8`;
+      const files = sql`count(*) FILTER (WHERE ${column("n", i)} > 0)`;
+      return sql`greatest(ln(greatest(total - ${files} + 0.5, 0.5) / (${files} + 0.5)), ${MIN_WEIGHT})::float8`;
+    };
     const norm = sql.raw(`${K1} * (${1 - B} + ${B} * length / average)`);
     const under = query.pathPrefix
       ? sql`AND doc_id IN (SELECT id FROM files_fts_docs WHERE drive_id = ${query.driveId} AND starts_with(path, ${query.pathPrefix}))`
       : sql``;
 
-    const rows = this.db.all<{ path: string; score: number; text: string }>(sql`
+    return this.db.all<RankedFile>(sql`
       WITH split AS (
         SELECT doc_id
-        FROM files_fts_parts
-        JOIN unnest(${arrayLiteral(search.leaves.map((leaf) => leaf.query))}::text[]) WITH ORDINALITY AS leaf(query, n)
-          ON tsv @@ leaf.query::tsquery
-        WHERE tsv @@ ${search.anyLeaf}::tsquery
+        FROM unnest(${arrayLiteral(search.eachLeaf)}::text[]) WITH ORDINALITY AS leaf(query, n)
+        JOIN files_fts_parts ON tsv @@ leaf.query::tsquery
         GROUP BY doc_id
         HAVING array_to_tsvector(array_agg(DISTINCT (leaf.n - 1)::text)) @@ ${search.tree}::tsquery
       ), matches AS (
@@ -144,13 +234,12 @@ export class PostgresSearch implements SearchStore {
         SELECT doc_id, (array_agg(part ORDER BY ${each((i) => column("n", i), sql` + `)} DESC, part))[1] AS part,
           max(char_length) AS length, ${each((i) => sql`max(${column("n", i)}) AS ${column("n", i)}`)}
         FROM parts GROUP BY doc_id
-      ), weights AS (
-        -- A word that few of the matches hold says more than one that all hold.
-        SELECT ${each((i) => sql`ln(1 + count(*) / greatest(count(*) FILTER (WHERE ${column("n", i)} > 0), 1)::float8) AS ${column("w", i)}`)}
-        FROM docs
       ), corpus AS (
-        SELECT greatest(avg(char_length), 1)::float8 AS average FROM files_fts_parts
+        SELECT greatest(avg(char_length), 1)::float8 AS average, ${TOTAL_FILES} AS total
+        FROM files_fts_parts
           TABLESAMPLE SYSTEM (least(100, 819200.0 * ${sql.raw(`${SAMPLED_PAGES}`)} / greatest(pg_relation_size('files_fts_parts'), 1))) REPEATABLE (0)
+      ), weights AS (
+        SELECT ${each((i) => sql`${weightOf(i)} AS ${column("w", i)}`)} FROM docs, corpus GROUP BY total
       ), best AS (
         SELECT doc_id, part, ${each((i) => sql`${column("w", i)} * ${column("n", i)} / (${column("n", i)} + ${norm})`, sql` + `)} AS score
         FROM docs, weights, corpus
@@ -162,13 +251,6 @@ export class PostgresSearch implements SearchStore {
       JOIN files_fts_docs d ON d.id = best.doc_id
       JOIN files_fts_parts p ON p.doc_id = best.doc_id AND p.part = best.part
       ORDER BY best.score DESC, best.doc_id`);
-
-    return (await waitForSearch(Promise.resolve(rows), signal)).map(({ path, score, text }) => ({
-      path,
-      snippet: plainSnippet(text, query.pattern),
-      // Never zero: callers read "lower is better, always negative".
-      rank: -Math.max(score, Number.MIN_VALUE),
-    }));
   }
 
   async deleteVectors(chunkIds: number[]): Promise<void> {

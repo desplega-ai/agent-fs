@@ -63,7 +63,7 @@ export function connect(url: string, { max = POOL_SIZE, statementTimeoutMs = 60_
       tcp_keepalives_idle: "10",
       tcp_keepalives_interval: "5",
       tcp_keepalives_count: "3",
-      "hnsw.ef_search": "100",
+      "hnsw.ef_search": "400",
       // Keep walking the graph until enough rows of the asked drive turn up.
       "hnsw.iterative_scan": "relaxed_order",
     },

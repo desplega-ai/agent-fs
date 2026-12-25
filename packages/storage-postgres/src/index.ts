@@ -38,6 +38,7 @@ async function migrate(url: string): Promise<void> {
       }
       if (version === MIGRATIONS.length) return;
       if (version === 0) await requireVectorExtension(tx);
+      else console.log(`Upgrading the Postgres schema from version ${version} to ${MIGRATIONS.length}. This can take minutes.`);
       for (const migration of MIGRATIONS.slice(version)) await tx.unsafe(migration);
       await tx`DELETE FROM agent_fs_schema`;
       await tx`INSERT INTO agent_fs_schema (version) VALUES (${MIGRATIONS.length})`;

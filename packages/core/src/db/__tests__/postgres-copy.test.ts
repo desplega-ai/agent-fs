@@ -61,8 +61,13 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
   test("every row arrives, search works, and the source keeps its bytes", async () => {
     const bytes = () => [file, `${file}-wal`].map((path) => Bun.hash(readFileSync(path)));
     const before = bytes();
-    const { target, copied } = await copy();
+    const target = createTestDb();
+    const indexes = () => target.values("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() ORDER BY indexname");
+    const indexesBefore = await indexes();
+    const { copied } = await copy(target);
     expect(bytes()).toEqual(before);
+    // The copy builds the search indexes again.
+    expect(await indexes()).toEqual(indexesBefore);
 
     for (const { table, rows } of copied) {
       expect({ table, rows }).toEqual({ table, rows: await sqlite.$count(sql.raw(table)) });

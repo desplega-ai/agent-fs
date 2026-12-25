@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SQL } from "bun";
+import { sql } from "drizzle-orm";
 import { holdServerLock, openPostgresDatabase } from "@/storage-postgres";
 import { openSqliteDatabase } from "@/storage-sqlite";
 import { createTestDb, onPostgres } from "../../test-utils.js";
@@ -35,6 +36,26 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
     });
   }, 30_000);
 
+  test("rebuilds the vector index that the first release made, and keeps the vectors", async () => {
+    await withEmptyDatabase(async (url) => {
+      const old = await openPostgresDatabase(url);
+      const current = await vectorIndex(old);
+      await old.run("DROP INDEX chunk_vectors_embedding_idx");
+      await old.run("CREATE INDEX chunk_vectors_embedding_idx ON chunk_vectors USING hnsw (embedding vector_l2_ops)");
+      await old.run("UPDATE agent_fs_schema SET version = 1");
+      await old.run("INSERT INTO chunk_vectors SELECT n, 'd1', array_fill(n, ARRAY[768])::vector FROM generate_series(1, 300) n");
+      expect(await vectorIndex(old)).not.toEqual(current);
+      await old.close();
+
+      const upgraded = await openPostgresDatabase(url);
+      expect(current).toContain("m='24', ef_construction='160'");
+      expect(await vectorIndex(upgraded)).toBe(current);
+      expect(await upgraded.values("SELECT chunk_id FROM chunk_vectors ORDER BY embedding <-> array_fill(7, ARRAY[768])::vector LIMIT 3")).toContainEqual([7]);
+      expect(await upgraded.$count(sql.raw("chunk_vectors"))).toBe(300);
+      await upgraded.close();
+    });
+  }, 30_000);
+
   test("refuses a database that a newer release upgraded", async () => {
     await withEmptyDatabase(async (url) => {
       const db = await openPostgresDatabase(url);
@@ -58,6 +79,8 @@ describe.skipIf(!onPostgres)("the server lock", () => {
     });
   }, 30_000);
 });
+
+const vectorIndex = async (db: DB) => (await db.values<[string]>("SELECT pg_get_indexdef('chunk_vectors_embedding_idx'::regclass)"))[0][0];
 
 async function withEmptyDatabase(run: (url: string) => Promise<void>): Promise<void> {
   const server = process.env.AGENT_FS_TEST_POSTGRES_URL!;
