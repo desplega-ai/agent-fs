@@ -73,6 +73,26 @@ describe("X-Agent-FS-Source", () => {
     expect(await webhookData("/raw.bin")).toMatchObject({ path: "/raw.bin", source: "task:2" });
   });
 
+  test("an MCP tool call passes it to the webhook", async () => {
+    const response = await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        ...auth,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "X-Agent-FS-Source": "task:3",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "write", arguments: { path: "/mcp.md", content: "a" } },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await webhookData("/mcp.md")).toMatchObject({ path: "/mcp.md", source: "task:3" });
+  });
+
   test("no value, a long one or one that is not printable ASCII gives no source", async () => {
     expect("source" in (await write("/none.md"))).toBe(false);
     expect("source" in (await write("/empty.md", " "))).toBe(false);

@@ -1,8 +1,7 @@
 import { getConfig } from "@/core/config.js";
-import { parseSource, SOURCE_HEADER } from "@/core/webhooks/source.js";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
 import { fetchWithTrace, flushOtel, initOtel, isOtelEnabled, traceHeaders, withSpan } from "@/core/otel.js";
-import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
+import { addClientHeaders, ApiHeadersError, resolveApiHeaders } from "@/core/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
@@ -200,22 +199,10 @@ export class ApiClient {
   private async sendApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
     const extra = this.getExtraHeaders();
     const url = `${this.baseUrl}${path}`;
-    const source = parseSource(process.env.AGENT_FS_SOURCE);
-    if (source) {
-      const headers = new Headers(opts.headers);
-      headers.set(SOURCE_HEADER, source);
-      opts = { ...opts, headers };
+    if (extra && new URL(url).origin !== new URL(this.baseUrl).origin) {
+      throw new ApiHeadersError("Extra headers can only be sent to the configured API origin");
     }
-    if (extra) {
-      if (new URL(url).origin !== new URL(this.baseUrl).origin) {
-        throw new ApiHeadersError("Extra headers can only be sent to the configured API origin");
-      }
-      const headers = new Headers(extra);
-      new Headers(opts.headers).forEach((value, name) => headers.set(name, value));
-      // A redirect could forward custom credentials. Turn off Bun's wire log too.
-      opts = { ...opts, headers, redirect: "manual", verbose: false };
-    }
-    const res = await fetchWithTrace(url, opts);
+    const res = await fetchWithTrace(url, addClientHeaders(opts, extra));
     if (extra && !res.ok) {
       throw await safeApiError(res, context);
     }

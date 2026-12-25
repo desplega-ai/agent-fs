@@ -29,13 +29,14 @@ function serve(answer: (body: any) => Response | Promise<Response>) {
   return seen;
 }
 
-function start() {
+function start(env: Record<string, string> = {}) {
   const proc = Bun.spawn([process.execPath, CLI, "mcp"], {
     env: {
       PATH: process.env.PATH ?? "",
       AGENT_FS_HOME: join(tmpdir(), "agent-fs-proxy-test-none"),
       AGENT_FS_API_URL: `http://127.0.0.1:${server!.port}`,
       AGENT_FS_API_KEY: KEY,
+      ...env,
     },
     stdin: "pipe",
     stdout: "pipe",
@@ -133,6 +134,28 @@ test("a cancelled request gets no answer", async () => {
   proxy.proc.stdin.end();
   expect(await proxy.proc.exited).toBe(0);
   await expect(proxy.next()).rejects.toThrow("proxy closed stdout");
+}, 20_000);
+
+test("with extra headers, follows no redirect and shows no header value that the server repeats", async () => {
+  const value = "example-header-value";
+  const bad: Record<string, () => Response> = {
+    "tools/list": () => new Response(value, { status: 403 }),
+    "prompts/list": () => new Response(value),
+    "resources/list": () => Response.redirect(new URL("/redirected", server!.url).href, 307),
+  };
+  const seen = serve((body) => bad[body.method]?.() ?? Response.json({ jsonrpc: "2.0", id: body.id, result: {} }));
+  proxy = start({ AGENT_FS_API_HEADERS: JSON.stringify({ "X-Example-Header": value }), BUN_CONFIG_VERBOSE_FETCH: "1" });
+  const errors: string[] = [];
+  for (const method of Object.keys(bad)) {
+    proxy.send({ id: method, method });
+    errors.push((await proxy.next()).error.message);
+  }
+  expect([errors[0], errors[2]]).toEqual(["agent-fs answered HTTP 403", "agent-fs answered HTTP 307"]);
+  proxy.proc.stdin.end();
+  expect(await proxy.proc.exited).toBe(0);
+  expect(errors.join() + (await new Response(proxy.proc.stderr).text())).not.toContain(value);
+  // The start-up check and one request per method.
+  expect(seen.length).toBe(4);
 }, 20_000);
 
 test("does not load all of core", () => {

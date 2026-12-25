@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ApiClient } from "../../api-client.js";
-import { ApiHeadersError } from "../../lib/api-headers.js";
+import { ApiHeadersError } from "@/core/api-headers.js";
 import { agentFsDriveApi, toFsError } from "../drive-api.js";
 import { ConflictError, FsError, NFS3ERR_ACCES, NFS3ERR_IO, NFS3ERR_JUKEBOX, NFS3ERR_NOENT } from "../vfs.js";
 
