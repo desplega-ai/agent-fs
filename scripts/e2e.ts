@@ -6158,6 +6158,18 @@ async function runFuseTests() {
     inFs(`umount /mnt/agent-fs`);
   });
 
+  // 3c. A log writer keeps its file open. A stat of that file must not send the next append back to the old end.
+  await fuseTest("append to an open file, with a stat in between", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const dir = "/mnt/agent-fs/current";
+    runFuseCmd(`echo old > ${dir}/log.md; exec 3>>${dir}/log.md; for i in 1 2 3; do echo l$i >&3; sleep 1.2; ls -l ${dir} > /dev/null; done`);
+    assert(inFs(`download /log.md | tr '\\n' ' '`).trim(), "old l1 l2 l3");
+    assert(runFuseCmd(`exec 3>${dir}/new.md; echo one >&3; sleep 1.2; stat -c %s ${dir}/new.md`).trim(), "4");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
   // 3d. A save that the server refuses is an error of close(), and the bytes stay on this machine.
   await fuseTest("a refused save fails the close and keeps the bytes; an empty new file is stored", async () => {
     runFuseCmd(`mkdir -p /mnt/agent-fs`);
@@ -6196,6 +6208,29 @@ async function runFuseTests() {
     // The on-disk file is one of the two contents (not empty).
     const head = runFuseCmd(`cat /mnt/agent-fs/current/race.md`, { allowFailure: true });
     assert(head === "A" || head === "B" || head === "seed", true, `expected winner content, got ${JSON.stringify(head)}`);
+    inFs(`umount /mnt/agent-fs`);
+  });
+
+  // 4b. Log rotation: the old name is free again while the writer still holds the old file.
+  // After case 4: the old writer's close is refused, which adds a conflict record of its own.
+  await fuseTest("write a name again after mv under an open writer", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const log = "/mnt/agent-fs/current/rot.log";
+    runFuseCmd(`echo old > ${log}; sleep 1; exec 3>>${log}; echo one >&3; mv ${log} ${log}.1; echo new >> ${log}`, { allowFailure: true });
+    assert(inFs(`download /rot.log`).trim(), "new");
+    inFs(`umount /mnt/agent-fs`);
+  });
+
+  // 4c. A new file that is still open: after the kernel's 1 s cache, another writer can open it.
+  await fuseTest("write to a new file that another process holds open", async () => {
+    runFuseCmd(`mkdir -p /mnt/agent-fs`);
+    inFs(`mount /mnt/agent-fs`);
+    await Bun.sleep(500);
+    const log = "/mnt/agent-fs/current/held.log";
+    const out = runFuseCmd(`exec 3>>${log}; echo one >&3; sleep 2; echo two >> ${log} && echo OK`, { allowFailure: true });
+    assert(out, "OK");
     inFs(`umount /mnt/agent-fs`);
   });
 

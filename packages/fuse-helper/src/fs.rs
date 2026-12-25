@@ -51,6 +51,15 @@ pub struct OpenFile {
     pub opener: Option<u32>,
     /// The error of the last `close`, while the bytes are still the same.
     pub failed: Option<i32>,
+    /// `path` was removed or renamed while this file was open. Close still
+    /// uploads there, but the name is free for other files.
+    pub detached: bool,
+}
+
+impl OpenFile {
+    fn is_at(&self, drive: &str, path: &str) -> bool {
+        !self.detached && self.drive == drive && self.path == path
+    }
 }
 
 /// FUSE filesystem state.
@@ -138,6 +147,20 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// `open(path)` flow: GET bytes from daemon over IPC, write to a local
     /// working copy, register an `OpenFile`. Returns the file handle.
     pub async fn open_for_read(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
+        // A file that was created here and is still open may not be on the
+        // server yet. Ask with `GetAttr`: the daemon has no 404 for `OpenRead`.
+        if let Some(copy) = self.never_saved(drive, path).await {
+            if let Err(libc::ENOENT) = self.stored_attr(drive, path).await {
+                let bytes = std::fs::read(copy).map_err(|_| libc::EIO)?;
+                let fh = self.create_local(drive, path).await?;
+                let mut files = self.open_files.lock().await;
+                let of = files.get_mut(&fh).ok_or(libc::EBADF)?;
+                // Nothing to save until this handle writes.
+                of.dirty = false;
+                write_perm_0600(&of.tmp_path, &bytes).map_err(|_| libc::EIO)?;
+                return Ok(fh);
+            }
+        }
         let req = Request::OpenRead {
             drive: drive.to_string(),
             path: path.to_string(),
@@ -172,6 +195,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: false,
             drive: drive.to_string(),
             path: path.to_string(),
+            detached: false,
             opener: None,
             failed: None,
         };
@@ -182,19 +206,12 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
     /// Open a file for new content: an empty working copy. The old
     /// bytes are not needed, only the version that this write replaces.
     async fn open_truncated(&self, drive: &str, path: &str) -> std::result::Result<u64, i32> {
-        let req = Request::GetAttr {
-            drive: drive.to_string(),
-            path: path.to_string(),
-        };
-        let (version, hash) = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => (a.version, a.content_hash),
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
+        let (version, hash) = match self.stored_attr(drive, path).await {
+            Ok(a) => (a.version, a.content_hash),
+            Err(libc::ENOENT) if self.never_saved(drive, path).await.is_some() => {
+                return self.create_local(drive, path).await;
             }
-            _ => return Err(libc::EIO),
+            Err(e) => return Err(e),
         };
         let fh = self.create_local(drive, path).await?;
         if let Some(of) = self.open_files.lock().await.get_mut(&fh) {
@@ -215,9 +232,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let fh = self.open_truncated(drive, path).await?;
         let shared = {
             let files = self.open_files.lock().await;
-            let copies = files
-                .values()
-                .filter(|f| f.drive == drive && f.path == path);
+            let copies = files.values().filter(|f| f.is_at(drive, path));
             copies.count() > 1
         };
         if shared {
@@ -246,14 +261,8 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         path: &str,
         size: u64,
     ) -> std::result::Result<(), i32> {
-        let is_copy = |f: &OpenFile| f.drive == drive && f.path == path;
-        let new_here = {
-            let files = self.open_files.lock().await;
-            let created = files
-                .values()
-                .any(|f| is_copy(f) && f.base_version.is_none());
-            created
-        };
+        let is_copy = |f: &OpenFile| f.is_at(drive, path);
+        let new_here = self.never_saved(drive, path).await.is_some();
         // A file that was created here and is still open has no stored bytes.
         let mut saved = None;
         if !new_here {
@@ -304,6 +313,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
             dirty: true,
             drive: drive.to_string(),
             path: path.to_string(),
+            detached: false,
             opener: None,
             failed: None,
         };
@@ -352,6 +362,103 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         f.seek(SeekFrom::Start(offset)).map_err(|_| libc::EIO)?;
         f.write_all(data).map_err(|_| libc::EIO)?;
         Ok(data.len() as u32)
+    }
+
+    /// A write with `O_APPEND` goes to the end of the working copy. The kernel's
+    /// offset is the size that it knows, which can be another version's.
+    pub async fn append_local(&self, fh: u64, data: &[u8]) -> std::result::Result<u32, i32> {
+        let end = self.copy_len(fh).await.ok_or(libc::EBADF)?;
+        self.write_local(fh, end, data).await
+    }
+
+    async fn copy_len(&self, fh: u64) -> Option<u64> {
+        let files = self.open_files.lock().await;
+        let meta = std::fs::metadata(&files.get(&fh)?.tmp_path).ok()?;
+        Some(meta.len())
+    }
+
+    /// Size and mtime of the copy behind `fh`, when its file was removed or
+    /// renamed: there is no path left to ask the server about.
+    async fn detached_copy(&self, fh: u64) -> Option<(u64, i64)> {
+        let files = self.open_files.lock().await;
+        let copy = files.get(&fh).filter(|f| f.detached)?;
+        let meta = std::fs::metadata(&copy.tmp_path).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some((meta.len(), mtime.as_secs() as i64))
+    }
+
+    /// Size and mtime of a file with bytes that the server does not have yet.
+    /// The kernel takes its file size from our answers. With the server's size
+    /// it would cut a read, and put the next append on top of the unsaved bytes.
+    async fn unsaved(&self, drive: &str, path: &str) -> Option<AttrInfo> {
+        let files = self.open_files.lock().await;
+        let copy = files
+            .values()
+            .filter(|f| f.dirty && f.is_at(drive, path))
+            .max_by_key(|f| f.fh)?;
+        let meta = std::fs::metadata(&copy.tmp_path).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(AttrInfo {
+            kind: NodeKind::File,
+            size: meta.len(),
+            mtime_unix: mtime.as_secs() as i64,
+            version: copy.base_version,
+            content_hash: None,
+        })
+    }
+
+    /// The newest working copy of a file that was created here and not saved.
+    async fn never_saved(&self, drive: &str, path: &str) -> Option<PathBuf> {
+        let files = self.open_files.lock().await;
+        files
+            .values()
+            .filter(|f| f.dirty && f.base_version.is_none() && f.is_at(drive, path))
+            .max_by_key(|f| f.fh)
+            .map(|f| f.tmp_path.clone())
+    }
+
+    /// `path` no longer names the open copies of it, or of anything below it.
+    async fn detach(&self, drive: &str, path: &str) {
+        let below = format!("{path}/");
+        for f in self.open_files.lock().await.values_mut() {
+            if f.drive == drive && (f.path == path || f.path.starts_with(&below)) {
+                f.detached = true;
+            }
+        }
+    }
+
+    /// Attributes of a path below a drive root. Unsaved bytes answer, unless the
+    /// stored file that they belong to is gone: another client removed or renamed it.
+    async fn attr(&self, drive: &str, path: &str) -> std::result::Result<AttrInfo, i32> {
+        // The copy first: a new file that is saved while we ask is not "gone".
+        let Some(unsaved) = self.unsaved(drive, path).await else {
+            return self.stored_attr(drive, path).await;
+        };
+        match self.stored_attr(drive, path).await {
+            Err(libc::ENOENT) if unsaved.version.is_some() => {
+                self.detach(drive, path).await;
+                Err(libc::ENOENT)
+            }
+            _ => Ok(unsaved),
+        }
+    }
+
+    /// Attributes of a path as the server has it.
+    async fn stored_attr(&self, drive: &str, path: &str) -> std::result::Result<AttrInfo, i32> {
+        let req = Request::GetAttr {
+            drive: drive.to_string(),
+            path: path.to_string(),
+        };
+        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
+            Response::Attr(a) => Ok(a),
+            Response::Error {
+                http_status, code, ..
+            } => {
+                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
+                Err(crate::errno::map(http_status, c))
+            }
+            _ => Err(libc::EIO),
+        }
     }
 
     /// `truncate(fh, size)` — local ftruncate.
@@ -565,20 +672,7 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         // Below the root we live inside a drive — join the parent's path
         // and ask the daemon for the child's attrs.
         let child_path = join_path(&parent.path, name);
-        let req = Request::GetAttr {
-            drive: parent.drive.clone(),
-            path: child_path.clone(),
-        };
-        let attr = match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => a,
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                return Err(crate::errno::map(http_status, c));
-            }
-            _ => return Err(libc::EIO),
-        };
+        let attr = self.attr(&parent.drive, &child_path).await?;
 
         let node = FsNode {
             inode: 0,
@@ -687,43 +781,45 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         }
     }
 
-    /// Stat a node by inode. Falls back to IPC `GetAttr` on cache miss.
+    /// Stat a node by inode: its attributes, its mode, and how long the kernel
+    /// may keep them. Unsaved bytes count. With a handle, the size is that of
+    /// its own working copy.
     pub async fn stat_inode(
         &self,
         ino: u64,
-    ) -> std::result::Result<(NodeKind, u64, i64, u32), i32> {
+        fh: Option<u64>,
+    ) -> std::result::Result<(NodeKind, u64, i64, u32, Duration), i32> {
+        if let Some(fh) = fh {
+            if let Some((size, mtime)) = self.detached_copy(fh).await {
+                // Cached, because `fstat` comes without a handle and has no path to ask about.
+                return Ok((NodeKind::File, size, mtime, 0o644, TTL));
+            }
+        }
         let node = self.get_inode(ino).await.ok_or(libc::ENOENT)?;
 
         // Root + drive roots are virtual directories — no IPC needed.
         if ino == ROOT_INODE || node.path == "/" {
-            return Ok((NodeKind::Dir, 0, 0, 0o755));
+            return Ok((NodeKind::Dir, 0, 0, 0o755, TTL));
         }
         if matches!(node.kind, NodeKind::Symlink) {
             // Just the synthetic "current" symlink for now.
-            return Ok((NodeKind::Symlink, 0, 0, 0o777));
+            return Ok((NodeKind::Symlink, 0, 0, 0o777, TTL));
         }
         // Re-fetch attrs to keep size + mtime fresh.
-        let req = Request::GetAttr {
-            drive: node.drive.clone(),
-            path: node.path.clone(),
+        let a = self.attr(&node.drive, &node.path).await?;
+        let mode = match a.kind {
+            NodeKind::Dir => 0o755,
+            NodeKind::File => 0o644,
+            NodeKind::Symlink => 0o777,
         };
-        match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
-            Response::Attr(a) => {
-                let mode = match a.kind {
-                    NodeKind::Dir => 0o755,
-                    NodeKind::File => 0o644,
-                    NodeKind::Symlink => 0o777,
-                };
-                Ok((a.kind, a.size, a.mtime_unix, mode))
-            }
-            Response::Error {
-                http_status, code, ..
-            } => {
-                let c = code.as_deref().map(crate::errno::ErrorCode::parse_code);
-                Err(crate::errno::map(http_status, c))
-            }
-            _ => Err(libc::EIO),
-        }
+        let size = match fh {
+            Some(fh) => self.copy_len(fh).await.unwrap_or(a.size),
+            None => a.size,
+        };
+        // The kernel keeps one size per file, not per handle. A size that only
+        // this handle has must not answer the next stat by path.
+        let ttl = if size == a.size { TTL } else { Duration::ZERO };
+        Ok((a.kind, size, a.mtime_unix, mode, ttl))
     }
 
     pub async fn unlink_path(&self, parent_ino: u64, name: &str) -> std::result::Result<(), i32> {
@@ -734,10 +830,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let path = join_path(&parent.path, name);
         let req = Request::Unlink {
             drive: parent.drive.clone(),
-            path,
+            path: path.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &path).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 Ok(())
@@ -773,12 +870,14 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let to = join_path(&newparent.path, newname);
         let req = Request::Rename {
             drive: parent.drive.clone(),
-            from_path: from,
+            from_path: from.clone(),
             to_drive: parent.drive.clone(),
-            to_path: to,
+            to_path: to.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &from).await;
+                self.detach(&parent.drive, &to).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 self.readdir_cache
@@ -845,10 +944,11 @@ impl<I: IpcTrait + ?Sized> AgentFsFs<I> {
         let path = join_path(&parent.path, name);
         let req = Request::Rmdir {
             drive: parent.drive.clone(),
-            path,
+            path: path.clone(),
         };
         match self.ipc.send(req).await.map_err(|_| libc::EIO)? {
             Response::Ok => {
+                self.detach(&parent.drive, &path).await;
                 self.readdir_cache
                     .invalidate(&(parent.drive.clone(), parent.path.clone()));
                 Ok(())
@@ -1057,15 +1157,15 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         &self,
         _req: &fuser::Request,
         ino: fuser::INodeNo,
-        _fh: Option<fuser::FileHandle>,
+        fh: Option<fuser::FileHandle>,
         reply: fuser::ReplyAttr,
     ) {
         let inner = self.inner.clone();
         let handle = inner.handle.clone();
-        match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, size, mtime, mode)) => {
+        match handle.block_on(inner.stat_inode(ino.0, fh.map(|fh| fh.0))) {
+            Ok((kind, size, mtime, mode, ttl)) => {
                 let attr = make_file_attr(ino.0, kind, size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1101,23 +1201,16 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
                 let node = inner.get_inode(ino.0).await.ok_or(libc::ENOENT)?;
                 inner.truncate_path(&node.drive, &node.path, size).await
             });
-            match done {
-                // No stat: the server does not know a file that is new here and still open.
-                Ok(()) => {
-                    let (uid, gid) = (inner.uid, inner.gid);
-                    let attr =
-                        make_file_attr(ino.0, NodeKind::File, size, now_unix(), 0o644, uid, gid);
-                    reply.attr(&TTL, &attr);
-                }
-                Err(e) => reply.error(map_errno(e)),
+            if let Err(e) = done {
+                reply.error(map_errno(e));
+                return;
             }
-            return;
         }
         let handle = inner.handle.clone();
-        match handle.block_on(inner.stat_inode(ino.0)) {
-            Ok((kind, size, mtime, mode)) => {
+        match handle.block_on(inner.stat_inode(ino.0, fh.map(|fh| fh.0))) {
+            Ok((kind, size, mtime, mode, ttl)) => {
                 let attr = make_file_attr(ino.0, kind, size, mtime, mode, inner.uid, inner.gid);
-                reply.attr(&TTL, &attr);
+                reply.attr(&ttl, &attr);
             }
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1311,13 +1404,20 @@ impl<I: IpcTrait + ?Sized> fuser::Filesystem for FuserAdapter<I> {
         offset: u64,
         data: &[u8],
         _write_flags: fuser::WriteFlags,
-        _flags: fuser::OpenFlags,
+        flags: fuser::OpenFlags,
         _lock_owner: Option<fuser::LockOwner>,
         reply: fuser::ReplyWrite,
     ) {
         let inner = self.inner.clone();
         let handle = inner.handle.clone();
-        match handle.block_on(inner.write_local(fh.0, offset, data)) {
+        let written = handle.block_on(async {
+            if flags.0 & libc::O_APPEND != 0 {
+                inner.append_local(fh.0, data).await
+            } else {
+                inner.write_local(fh.0, offset, data).await
+            }
+        });
+        match written {
             Ok(n) => reply.written(n),
             Err(e) => reply.error(map_errno(e)),
         }
@@ -1624,6 +1724,34 @@ mod tests {
         let handle = Handle::current();
         let fs = AgentFsFs::new(handle, ipc.clone(), workdir, std::process::id());
         (fs, tmp, ipc)
+    }
+
+    #[tokio::test]
+    async fn a_new_file_that_is_held_open_can_be_opened_again() {
+        let (fs, _tmp, _ipc) = build(|req| match req {
+            // The daemon answers a missing file like this.
+            Request::GetAttr { .. } => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: String::new(),
+            },
+            _ => Response::Error {
+                http_status: 500,
+                code: None,
+                message: String::new(),
+            },
+        });
+        let first = fs.create_local("d", "/new.log").await.unwrap();
+        fs.write_local(first, 0, b"one\n").await.unwrap();
+
+        let second = fs.open_for_read("d", "/new.log").await.unwrap();
+        assert_eq!(fs.read_local(second, 0, 16).await.unwrap(), b"one\n");
+        // A reader has nothing to save.
+        fs.release_close(second).await.unwrap();
+
+        let third = fs.open_and_truncate("d", "/new.log").await.unwrap();
+        assert!(fs.read_local(first, 0, 16).await.unwrap().is_empty());
+        assert!(fs.read_local(third, 0, 16).await.unwrap().is_empty());
     }
 
     #[tokio::test]

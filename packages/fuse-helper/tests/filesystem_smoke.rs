@@ -7,6 +7,7 @@
 //! by way of the helpers they call.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_fs_fuse::fs::{sha256_hex, AgentFsFs};
 use agent_fs_fuse::ipc::{AttrInfo, DirEntry, DriveInfo, MockIpc, NodeKind, Request, Response};
@@ -160,10 +161,20 @@ fn one_file(bytes: &[u8]) -> (impl Fn(Request) -> Response, Stored) {
     let handler = move |req| {
         let mut file = file.lock().unwrap();
         match req {
+            Request::ListDrives => Response::Drives(vec![DriveInfo {
+                slug: "brain".into(),
+                id: "drive-1".into(),
+                org_id: "org-1".into(),
+            }]),
+            Request::GetAttr { path, .. } if path != "/x.md" => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: "no such file".into(),
+            },
             Request::GetAttr { .. } => Response::Attr(AttrInfo {
                 kind: NodeKind::File,
                 size: file.1.len() as u64,
-                mtime_unix: 0,
+                mtime_unix: 100,
                 version: Some(file.0),
                 content_hash: Some(sha256_hex(&file.1)),
             }),
@@ -172,7 +183,7 @@ fn one_file(bytes: &[u8]) -> (impl Fn(Request) -> Response, Stored) {
                 version: file.0,
                 content_hash: sha256_hex(&file.1),
                 size: file.1.len() as u64,
-                mtime_unix: 0,
+                mtime_unix: 100,
             },
             Request::OpenWrite { base_version, .. } if base_version != Some(file.0) => {
                 Response::Error {
@@ -447,6 +458,110 @@ async fn mkdir_at_root_returns_erofs() {
     assert_eq!(err, libc::EROFS);
 }
 
+/// A log writer keeps the file open. A stat that hides its unsaved bytes puts its next append on
+/// top of them, because the kernel appends at the size that the stat gave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_by_path_shows_unsaved_bytes() {
+    let (handler, stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(writer, b"one\n").await.unwrap();
+    assert_eq!(fs.stat_inode(ino, None).await.unwrap().1, 8);
+    assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 8);
+    fs.append_local(writer, b"two\n").await.unwrap();
+    fs.release_close(writer).await.unwrap();
+    assert_eq!(stored.lock().unwrap().1, b"old\none\ntwo\n");
+    assert_eq!(fs.stat_inode(ino, None).await.unwrap().2, 100); // from the server again
+}
+
+/// `touch new`, `cp -p`: the server does not know the file until it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_finds_a_new_file_that_is_still_open() {
+    let (handler, _stored) = one_file(b"");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let missing = fs.resolve_child(drive, "new.md").await.unwrap_err();
+    assert_eq!(missing, libc::ENOENT);
+    let fh = fs.create_local("brain", "/new.md").await.unwrap();
+    fs.write_local(fh, 0, b"abc").await.unwrap();
+    let node = fs.resolve_child(drive, "new.md").await.unwrap();
+    assert_eq!((node.kind, node.size), (NodeKind::File, 3));
+    assert_eq!(fs.stat_inode(node.inode, None).await.unwrap().1, 3);
+}
+
+/// The same file open twice: a handle gets its own copy, a path gets the unsaved one, and the size
+/// that only one handle has is not kept by the kernel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_with_a_handle_shows_the_copy_of_that_handle() {
+    let (handler, stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+    let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+    let reader = fs.open_for_read("brain", "/x.md").await.unwrap();
+
+    // Changed elsewhere: the clean handle still reads its 4 bytes, a stat by path sees all 6.
+    *stored.lock().unwrap() = (4, b"newer\n".to_vec());
+    let (_, size, mtime, _, ttl) = fs.stat_inode(ino, Some(reader)).await.unwrap();
+    assert_eq!((size, mtime, ttl), (4, 100, Duration::ZERO));
+    let (_, size, _, _, ttl) = fs.stat_inode(ino, None).await.unwrap();
+    assert_eq!((size, ttl), (6, Duration::from_secs(1)));
+
+    let writer = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(writer, b"one\n").await.unwrap();
+    let fs = &fs;
+    let size = |fh| async move { fs.stat_inode(ino, fh).await.unwrap().1 };
+    assert_eq!(size(Some(reader)).await, 4);
+    assert_eq!(size(Some(writer)).await, 10);
+    assert_eq!(size(None).await, 10);
+}
+
+/// `ftruncate` and `fstat` after `rm` or `mv`: the handle's copy answers, not the old path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stat_with_a_handle_works_after_the_file_is_removed_or_renamed() {
+    for rename in [false, true] {
+        let (handler, _stored) = one_file(b"old\n");
+        let gone = Arc::new(Mutex::new(false));
+        let (fs, _tmp, _ipc) = build_fs(move |req| {
+            let mut gone = gone.lock().unwrap();
+            *gone |= matches!(req, Request::Unlink { .. } | Request::Rename { .. });
+            match req {
+                Request::GetAttr { .. } if *gone => Response::Error {
+                    http_status: 404,
+                    code: Some("NOT_FOUND".into()),
+                    message: "no such file".into(),
+                },
+                req => handler(req),
+            }
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let ino = fs.resolve_child(drive, "x.md").await.unwrap().inode;
+        let fh = fs.open_for_read("brain", "/x.md").await.unwrap();
+        if rename {
+            fs.rename_path(drive, "x.md", drive, "y.md").await.unwrap();
+        } else {
+            fs.unlink_path(drive, "x.md").await.unwrap();
+        }
+        fs.truncate_local(fh, 1).await.unwrap();
+        let (_, size, _, _, ttl) = fs.stat_inode(ino, Some(fh)).await.unwrap();
+        assert_eq!((size, ttl), (1, Duration::from_secs(1)), "rename={rename}");
+    }
+}
+
+/// The kernel's offset for an append can be the size of another version. The bytes still go to the
+/// end of the working copy, also after a truncate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_goes_to_the_end_of_the_working_copy() {
+    let (handler, _stored) = one_file(b"old\n");
+    let (fs, _tmp, _ipc) = build_fs(handler);
+    let fh = fs.open_for_read("brain", "/x.md").await.unwrap();
+    fs.append_local(fh, b"one\n").await.unwrap();
+    fs.truncate_local(fh, 2).await.unwrap();
+    fs.append_local(fh, b"two\n").await.unwrap();
+    assert_eq!(fs.read_local(fh, 0, 64).await.unwrap(), b"oltwo\n");
+}
+
 /// The kernel never closes a file whose open failed, so its working copy must go at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_open_with_truncate_leaves_no_working_copy() {
@@ -584,4 +699,121 @@ fn kept_copies_go_away_after_30_days() {
     AgentFsFs::<MockIpc>::gc_unsaved(home.path());
     assert!(kept.iter().all(|name| dir.join(name).exists()));
     assert!(!dir.join(gone).exists());
+}
+
+/// Log rotation: after `mv`, `rm` or a move of the directory, the open writer's bytes no longer
+/// belong to the old name. A lookup that still finds it makes `>>` take `open`, which fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_left_an_open_dirty_file_is_free_again() {
+    for gone in ["mv file", "rm file", "mv dir", "mv over"] {
+        let (fs, _tmp, ipc) = build_fs(|req| match req {
+            Request::ListDrives => Response::Drives(vec![DriveInfo {
+                slug: "brain".into(),
+                id: "d1".into(),
+                org_id: "o1".into(),
+            }]),
+            Request::GetAttr { path, .. } if path == "/d" => Response::Attr(AttrInfo {
+                kind: NodeKind::Dir,
+                size: 0,
+                mtime_unix: 0,
+                version: None,
+                content_hash: None,
+            }),
+            // The server has no file: each name below only exists as unsaved bytes, or not at all.
+            Request::GetAttr { .. } => Response::Error {
+                http_status: 404,
+                code: Some("NOT_FOUND".into()),
+                message: "gone".into(),
+            },
+            Request::OpenWrite { content_hash, .. } => Response::OpenWrite {
+                version: 2,
+                content_hash,
+                deduped: false,
+            },
+            _ => Response::Ok,
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let dir = fs.resolve_child(drive, "d").await.unwrap().inode;
+        let writer = fs.create_local("brain", "/d/x.md").await.unwrap();
+        fs.write_local(writer, 0, b"one\n").await.unwrap();
+        match gone {
+            "mv file" => fs.rename_path(dir, "x.md", dir, "x.md.1").await,
+            "rm file" => fs.unlink_path(dir, "x.md").await,
+            "mv dir" => fs.rename_path(drive, "d", drive, "d.1").await,
+            _ => fs.rename_path(dir, "y.md", dir, "x.md").await,
+        }
+        .unwrap();
+        let found = fs.resolve_child(dir, "x.md").await.map(|n| n.size);
+        assert_eq!(found, Err(libc::ENOENT), "{gone}");
+        // A truncate of the new file at that name leaves the old writer's bytes alone.
+        let new = fs.create_local("brain", "/d/x.md").await.unwrap();
+        fs.truncate_path("brain", "/d/x.md", 0).await.unwrap();
+        assert_eq!(
+            fs.read_local(writer, 0, 64).await.unwrap(),
+            b"one\n",
+            "{gone}"
+        );
+        assert_eq!(
+            fs.resolve_child(dir, "x.md").await.unwrap().size,
+            0,
+            "{gone}"
+        );
+        // The old writer is still uploaded when it closes, and the new file keeps its own size.
+        fs.write_local(new, 0, b"new one\n").await.unwrap();
+        assert!(fs.release_close(writer).await.unwrap().is_some(), "{gone}");
+        assert_eq!(
+            fs.resolve_child(dir, "x.md").await.unwrap().size,
+            8,
+            "{gone}"
+        );
+        let log = ipc.log.lock().await;
+        assert!(
+            log.iter().any(|r| matches!(r, Request::OpenWrite { .. })),
+            "{gone}"
+        );
+    }
+}
+
+/// Another client removes or renames a file that is held here with unsaved bytes: `>>` and `>`
+/// make a new file, and the held bytes are still sent on close. Any other error changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_another_client_removed_is_free_again() {
+    for status in [404u16, 500] {
+        let (handler, _stored) = one_file(b"old\n");
+        let fail = Arc::new(Mutex::new(false));
+        let failing = fail.clone();
+        let (fs, _tmp, ipc) = build_fs(move |req| match req {
+            Request::GetAttr { .. } if *failing.lock().unwrap() => Response::Error {
+                http_status: status,
+                code: None,
+                message: "no".into(),
+            },
+            req => handler(req),
+        });
+        let drive = fs.resolve_child(ROOT_INODE, "brain").await.unwrap().inode;
+        let holder = fs.open_for_read("brain", "/x.md").await.unwrap();
+        fs.append_local(holder, b"one\n").await.unwrap();
+        *fail.lock().unwrap() = true;
+
+        let found = fs.resolve_child(drive, "x.md").await.map(|n| n.size);
+        if status == 500 {
+            assert_eq!(found, Ok(8));
+            *fail.lock().unwrap() = false;
+            assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 8);
+            continue;
+        }
+        assert_eq!(found, Err(libc::ENOENT));
+        // The name is free, so the kernel creates. The new file answers for it.
+        let new = fs.create_local("brain", "/x.md").await.unwrap();
+        fs.write_local(new, 0, b"n\n").await.unwrap();
+        assert_eq!(fs.resolve_child(drive, "x.md").await.unwrap().size, 2);
+        let (_, size, ..) = fs.stat_inode(drive, Some(holder)).await.unwrap();
+        assert_eq!(size, 8, "the holder keeps its own bytes");
+        fs.release_close(holder).await.unwrap();
+        let log = ipc.log.lock().await;
+        assert!(log.iter().any(|r| matches!(
+            r,
+            Request::OpenWrite { base_version: Some(3), bytes, .. } if bytes == b"old\none\n"
+        )));
+    }
 }
