@@ -37,13 +37,13 @@ bun install -g @desplega.ai/agent-fs
 mkdir -p ~/.agent-fs
 cat > ~/.agent-fs/config.json <<EOF
 {
-  "apiUrl": "https://agent-fs-taras.fly.dev",
+  "apiUrl": "https://agent-fs.example.com",
   "apiKey": "<YOUR_API_KEY>"
 }
 EOF
 
 # Or via env (preferred for systemd units):
-# export AGENT_FS_API_URL=https://agent-fs-taras.fly.dev
+# export AGENT_FS_API_URL=https://agent-fs.example.com
 # export AGENT_FS_API_KEY=...
 
 # 4. Verify auth + mount.
@@ -81,7 +81,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-Environment=AGENT_FS_API_URL=https://agent-fs-taras.fly.dev
+Environment=AGENT_FS_API_URL=https://agent-fs.example.com
 Environment=AGENT_FS_API_KEY=<YOUR_API_KEY>
 Environment=PATH=/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStartPre=/bin/mkdir -p /mnt/agent-fs

@@ -37,16 +37,16 @@ description: >-
 
 # agent-fs CLI
 
-agent-fs is an agent-first filesystem with full versioning, full-text search (FTS5), and semantic search. It provides a CLI that outputs JSON, making it ideal for agent workflows. Files are organized in drives within orgs.
+agent-fs is an agent-first filesystem with full versioning, full-text search (FTS5), and semantic search. Its CLI prints JSON with `--json`, so agents can parse the output. Files are organized in drives within orgs.
 
 ## Storage Backends
 
-agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db copy` moves a SQLite database into an empty Postgres one ([steps](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
+agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db copy` moves a SQLite database into an empty Postgres one ([setup, backup and differences](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
 
 | Backend | Setup | Versioning tier | `signed-url` |
 |---------|-------|-----------------|--------------|
 | **S3 / MinIO** (default) | `agent-fs onboard -y` (local MinIO, needs Docker) or `--s3-*` flags for any S3-compatible store (AWS, R2, Tigris, etc.) | Full — `revert` + historical `diff` via S3 object versioning | Real presigned URL (public, time-limited) |
-| **Local filesystem** | `agent-fs onboard --filesystem` (no Docker, no S3) | Full — `revert` + historical `diff` via content-addressed blobs on disk | Falls back to an authenticated in-app link (requires sign-in; does not expire) |
+| **Local filesystem** | `agent-fs onboard --filesystem` (no Docker, no S3) | Full — `revert` + historical `diff` via content-addressed blobs on disk | With `AGENT_FS_APP_URL` set on the server: an authenticated in-app link (requires sign-in; does not expire). Without it: `UNSUPPORTED_OPERATION` |
 
 Both backends are **full-tier**: every op — including `revert` and historical `diff` — works. Future backends may be **basic-tier** (no object versioning): on those, `revert` and historical `diff` are unavailable and fail cleanly with an `UNSUPPORTED_OPERATION` error (HTTP 422) rather than a raw storage error — current content, listing, comments, and search keep working. Check a backend's capabilities before relying on versioning if you're unsure which backend a drive uses.
 
@@ -60,7 +60,7 @@ agent-fs onboard -y
 agent-fs onboard --filesystem            # uses ~/.agent-fs/storage
 agent-fs onboard --filesystem --storage-root /data/agent-fs   # custom dir
 
-# 2. Optionally start the daemon (CLI auto-detects and works without it)
+# 2. Start the daemon. Every command below talks to it
 agent-fs daemon start
 
 # 3. Start using it
@@ -101,7 +101,7 @@ symlinks are unsupported and throw `EPERM`.
 
 1. **Use JSON for machine output** — pass `--json` when parsing CLI output (except `download` without a local path, which writes raw bytes to stdout; `daemon status` and `auth register` print human-readable text).
 
-2. **Auto-detection** — the CLI automatically detects whether the daemon is running. If it is, commands go via HTTP; otherwise, they use embedded mode directly. No user action needed.
+2. **A server must be running.** The CLI is an HTTP client: start the local daemon (`agent-fs daemon start`; `onboard` does not start it) or point at a remote server (`agent-fs config set apiUrl <url>` and `agent-fs config set apiKey <key>`, or `AGENT_FS_API_URL` and `AGENT_FS_API_KEY`). Without one, commands fail with `Cannot connect to agent-fs daemon`. `auth register` and `auth whoami` also work against the local database when the daemon is down.
 
 3. **Default org/drive resolution** — with no `--org`/`--drive` flag, the CLI resolves in order: the flag itself, then local config (`org switch <id>` / `drive switch <id>`, sticky per machine), then the `AGENT_FS_DEFAULT_ORG_ID` / `AGENT_FS_DEFAULT_DRIVE_ID` env vars (a deployment-level hint, e.g. the shared org an agent-swarm worker container is provisioned to write to), then the account's own default org/drive from `GET /me` (the auto-created personal org, unless changed). Check `agent-fs org current` / `agent-fs drive current` (`source` field) if a write lands somewhere unexpected — a write with no flags always lands on the personal org/drive unless one of the earlier tiers is set. `--org` and `--drive` each take an id or an exact name (`agent-fs --org acme --drive notes ls`); a name that two orgs or two drives share is an error that lists the ids. `--drive` without `--org` finds the drive's org: the default org first, then your other orgs.
 
@@ -140,10 +140,10 @@ symlinks are unsupported and throw `EPERM`.
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `write` | `agent-fs write <path> [--content <text>] [--file <local-path>] [-m <msg>] [--expected-version <n>]` | Write text or binary bytes. Above 100 MiB the CLI uploads straight to storage in retried parts (up to 5 GiB, S3/MinIO only) |
+| `write` | `agent-fs write <path> [--content <text>] [--file <local-path>] [-m, --message <msg>] [--expected-version <n>]` | Write text or binary bytes. Above 100 MiB the CLI uploads straight to storage in retried parts (up to 5 GiB, S3/MinIO only) |
 | `cat` | `agent-fs cat <path...> [--offset <n>] [--limit <n>] [--raw]` | Read text file content (`VALIDATION_ERROR` for a folder, with an `agent-fs ls` hint; `NOT_FOUND` for a missing path) |
-| `edit` | `agent-fs edit <path> --old <text> --new <text> [-m <msg>]` | Find-and-replace in file |
-| `append` | `agent-fs append <path> [--content <text>] [-m <msg>]` | Append to file (stdin or --content) |
+| `edit` | `agent-fs edit <path> --old <text> --new <text> [-m, --message <msg>]` | Find-and-replace in file |
+| `append` | `agent-fs append <path> [--content <text>] [-m, --message <msg>]` | Append to file (stdin or --content) |
 | `tail` | `agent-fs tail <path> [--lines <n>]` | Last N lines (default: 20). Same folder and missing-path errors as `cat` |
 | `ls` | `agent-fs ls [path...]` | List immediate directory contents (defaults to /) |
 | `stat` | `agent-fs stat <path...>` | Show file metadata (size, version, timestamps, embedding status: `pending`, `indexed`, `failed`, or `skipped`, `etag` of the current bytes: compare for equality to tell whether content changed, `contentHash`: their SHA-256, absent when unknown) |
@@ -152,13 +152,13 @@ symlinks are unsupported and throw `EPERM`.
 | `glob` | `agent-fs glob <pattern> [--path <prefix>]` | Find files by pattern (`*.md`, `**/*.md`) across all storage pages. Case-sensitive |
 | `find` | `agent-fs find <query> [--path <prefix>] [--limit <n>]` | Find files by approximate name. Ignores case and accents and takes words in any order (query up to 256 characters). When no file has every word as typed, letters can be skipped (`zphr` finds `Zephyr.pdf`). Best match first: file-name hits rank above folder hits. Default limit 50. Returns `{ matches, total }` |
 | `rm` | `agent-fs rm <path>` | Delete a file (`NOT_FOUND` if no live file is at the path) |
-| `mv` | `agent-fs mv <from> <to> [-m <msg>]` | Move or rename a file (`NOT_FOUND` if the source is missing) |
+| `mv` | `agent-fs mv <from> <to> [-m, --message <msg>]` | Move or rename a file (`NOT_FOUND` if the source is missing) |
 | `cp` | `agent-fs cp <from> <to>` | Copy a file (`NOT_FOUND` if the source is missing) |
-| `signed-url` | `agent-fs signed-url <path> [--expires-in <seconds>] [--inline]` | Generate a download URL. On S3/MinIO: a presigned URL (default 24h, max 7 days, `kind: "presigned"`). On local-FS: an authenticated in-app link (`kind: "app"`, requires sign-in, non-expiring). By default the URL forces a download; `--inline` makes the browser render the file instead (PDF, image). |
+| `signed-url` | `agent-fs signed-url <path> [--expires-in <seconds>] [--inline]` | Generate a download URL. On S3/MinIO: a presigned URL (default 24h, max 7 days, `kind: "presigned"`). On local-FS: an authenticated in-app link (`kind: "app"`, requires sign-in, non-expiring) when the server has `AGENT_FS_APP_URL`, else `UNSUPPORTED_OPERATION`. By default the URL forces a download; `--inline` makes the browser render the file instead (PDF, image). |
 | `share-create` | `agent-fs share-create <path> [--expires-in <seconds\|never>] [--max-views <n>] [--one-off] [--generate-password \| --password-stdin \| --password <pw>]` | Create a public link for a file or folder. A file gets a `/share/<token>` page on the API host: a read-only preview (markdown, text/code, image, PDF, audio, video, and HTML rendered in a sandbox) and a Download button. A folder becomes an HTML site at `/site/<token>/` (`kind: "site"`, no view limits). Default 24h, max 7 days; `--expires-in never` (API: `expiresIn: null`) makes a link with no time limit (a revoke or a view limit still ends it); `--one-off` (= `--max-views 1`) makes a file link single-use. `--generate-password` (API: `generatePassword: true`) or `--password-stdin`/`--password` (API: `password`, 8-256 chars) makes a file link ask for a password; a generated one is returned once as `password`. Folders reject a password. Returns `{ id, kind, url, urlSource, sharePath, expiresIn, expiresAt, maxViews, protected, password? }` (both expiry fields `null` for a link that never expires); `urlSource` is `configured` when `url` is built on `AGENT_FS_PUBLIC_URL`. |
 | `share-revoke` | `agent-fs share-revoke [<id>] [--token <token-or-url>] [--path <path>]` | Kill share links immediately. Exactly one selector: the `id` from `share-create`, the token/URL, or a file or folder path (every link to it). Creator or drive admin only. |
 | `share-list` | `agent-fs share-list [<path>] [--mine] [--include-inactive] [--limit <n>] [--offset <n>]` | List share links with `id`, `drive`, `path`, `kind`, `status` (`active`, `expired`, `exhausted`, `revoked`), `expiresAt` (`null` = never), `views`/`maxViews`, `protected` (has a password; CLI column `PW`), creator, `revokedAt`/`revokedBy` (who revoked it; `null` for links revoked before that was recorded or ended by their creator's removal from the drive or org) and `canRevoke`. Default: active links in the current drive; drive admins see every member's links, others only their own (`visibility`). With a path: that file or folder's links plus folder links that also publish it (`relation: "covering"`). The path is at most 1,024 bytes. `--mine`: your links in every drive of the current org. Never returns the URL or token (a link is shown only once, by `share-create`); revoke a row with `share-revoke <id>` on its drive. |
-| `download` | `agent-fs download <path> [<local-path>]` | Download raw bytes: to stdout, or to `<local-path>` (also accepted as `-o <local-path>`). A local path that is an existing directory gets the file under its own name |
+| `download` | `agent-fs download <path> [<local-path>]` | Download raw bytes: to stdout, or to `<local-path>` (also accepted as `-o, --output <local-path>`). A local path that is an existing directory gets the file under its own name |
 | `download --to` | `agent-fs download <path...> --to <dir>` | Write every given file into one local directory, created when needed |
 | `watch` | `agent-fs watch [--json]` | Stream active-drive changes until Ctrl+C. Bearer endpoint: `GET /orgs/:orgId/drives/:driveId/events` emits `ready`, `file.changed`, and `comment.changed`. |
 
@@ -180,7 +180,7 @@ With two or more paths, each result follows a `==> <path> <==` line and ends its
 |---------|-------|-------------|
 | `log` | `agent-fs log <path> [--limit <n>]` | Show version history (`NOT_FOUND` if the path never had a version; a deleted file keeps its history) |
 | `diff` | `agent-fs diff <path> --v1 <n> --v2 <n>` | Diff between versions |
-| `revert` | `agent-fs revert <path> --version <n>` | Revert to a previous version |
+| `revert` | `agent-fs revert <path> --to <n>` | Revert to a previous version (the API and MCP parameter is `version`) |
 
 `log` works on every backend (version metadata is in the database). `revert` and historical `diff` (comparing two stored versions) need a **full-tier** backend — S3/MinIO and local-filesystem both qualify. On a basic-tier backend without object versioning, `revert` fails cleanly with `UNSUPPORTED_OPERATION` (HTTP 422), and `diff` degrades instead of comparing content.
 
@@ -299,7 +299,7 @@ Inside the agent swarm, prefer the `data-query` MCP tool (`ctx.data.query` in sc
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `comment add` | `agent-fs comment add <path> --body <text> [--mention <user-id-or-email>]... [--line-start <n>] [--line-end <n>] [--quote <text> [--quote-prefix <text>] [--quote-suffix <text>]]` | Add a comment to a file. `--quote` anchors it to exact text that the web app re-finds after edits; prefix/suffix pick the right occurrence when the text repeats. Repeat `--mention` to notify drive members; each one also fires a `comment.mentioned` webhook. |
+| `comment add` | `agent-fs comment add <path> --body <text> [--mention <user-id-or-email>]... [--line <n> \| --line-start <n> --line-end <n>] [--quote <text> [--quote-prefix <text>] [--quote-suffix <text>]] [--quoted-content <text>]` | Add a comment to a file. `--quote` anchors it to exact text that the web app re-finds after edits; prefix/suffix pick the right occurrence when the text repeats. Repeat `--mention` to notify drive members; each one also fires a `comment.mentioned` webhook. |
 | `comment reply` | `agent-fs comment reply <comment-id> --body <text> [--mention <user-id-or-email>]...` | Reply to a comment and optionally mention drive members |
 | `comment list` | `agent-fs comment list [path] [--prefix <path>] [--resolved] [--limit <n>] [--offset <n>]` | List comments with inline replies. Use `--prefix` for all comments below a directory. Do not combine a positional path with `--prefix`. `--limit` and `--offset` are integers; malformed values fail locally. |
 | `comment get` | `agent-fs comment get <id>` | Get a comment with its replies |
@@ -351,8 +351,8 @@ Stars follow files: `mv` moves every user's star on the file to the new path, `r
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y] [--embeddings <provider>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. |
-| `init` | `agent-fs init [--local] [-y]` | Alias for `onboard` |
+| `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
+| `init` | `agent-fs init [options]` | Alias for `onboard`, with the same flags |
 | `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
 | `auth whoami` | `agent-fs auth whoami` | Show current user info |
 | `auth reset-key` | `agent-fs auth reset-key` | Reset your own API key. The old key stops working immediately. |
@@ -382,10 +382,14 @@ The `--drive` flag is a global option — place it before the subcommand: `agent
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `drive list` | `agent-fs drive list` | List drives in current org |
+| `drive list` | `agent-fs drive list` | List your drives in every org (only one org with `--org`) |
 | `drive create` | `agent-fs drive create <name>` | Create a new drive (requires org admin) |
 | `drive current` | `agent-fs drive current` | Show current drive context |
 | `drive invite` | `agent-fs drive invite <email> --role <role>` | Invite user to the org and grant `--role` on the current drive only |
+| `drive switch` | `agent-fs drive switch <driveId>` | Set the default drive on this machine |
+| `org list` | `agent-fs org list` | List the orgs you belong to |
+| `org current` | `agent-fs org current` | Show the current org and where it comes from |
+| `org switch` | `agent-fs org switch <orgId>` | Set the default org on this machine |
 
 Drive membership is explicit: `drive list` shows only drives you're a member of. Creating a drive automatically grants you admin membership on it; other users get access per drive: `member invite --to`, `drive invite` (current drive), or `member add` for existing org members. A plain `member invite` grants the default drive only.
 
@@ -400,10 +404,14 @@ The live UI uses this summary for its star prompt without traversing folders.
 | `config get` | `agent-fs config get <key>` | Get config value (dot notation: `s3.bucket`) |
 | `config set` | `agent-fs config set <key> <value>` | Set config value. Changing `embedding.provider` removes the old model and API key. |
 | `config list` | `agent-fs config list` | Show all configuration |
-| `config validate` | `agent-fs config validate` | Check S3, database, auth, embeddings health |
+| `config validate` | `agent-fs config validate` | Check storage, database, auth and embeddings health. The database check reads the SQLite file, also when the server uses Postgres |
 | `daemon start` | `agent-fs daemon start` | Start the background daemon |
 | `daemon stop` | `agent-fs daemon stop` | Stop the daemon |
 | `daemon status` | `agent-fs daemon status` | Check if daemon is running |
+| `server` | `agent-fs server` | Run the server in the foreground (containers, process managers). Host and port come from `SERVER_HOST` and `SERVER_PORT` |
+| `mcp` | `agent-fs mcp` | MCP server on stdio, a proxy to the running server ([MCP setup](https://agent-fs.dev/docs/mcp-setup)) |
+| `docs` | `agent-fs docs` | Print this reference |
+| `db copy` | `agent-fs db copy [--from <file>]` | Copy the SQLite database into the empty Postgres database that `AGENT_FS_DATABASE_URL` names |
 | `update` | `agent-fs update [--check]` | Upgrade the CLI to the latest npm release with the package manager that installed it (bun, npm or pnpm); prints `old -> new`. `--check` only reports. |
 
 ### FUSE Mount (Linux only)
@@ -418,7 +426,7 @@ FUSE writes require the `editor` role or better on the drive — on drives where
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `mount` | `agent-fs mount <path> [--allow-other] [--foreground]` | Mount drives at `<path>` via local daemon (e.g. `/mnt/agent-fs/<drive>/`). |
+| `mount` | `agent-fs mount <path> [--allow-other] [--foreground] [--socket <path>]` | Mount drives at `<path>` via local daemon (e.g. `/mnt/agent-fs/<drive>/`). `--socket` names another daemon socket. |
 | `mount --remote` | `agent-fs mount <path> --remote [--api-url <url>] [--api-key <key>]` | Mount against a remote agent-fs HTTP API. Reads `apiUrl`/`apiKey` from `~/.agent-fs/config.json` or `AGENT_FS_API_URL`/`AGENT_FS_API_KEY` env if flags omitted. Prefer env over `--api-key` (the latter exposes the key in `ps`). |
 | `umount` | `agent-fs umount <path>` | Unmount the FUSE mountpoint. |
 | `mount status` | `agent-fs mount status` | Show whether a mount is active and where. |
@@ -515,7 +523,7 @@ agent-fs log docs/spec.md --limit 10
 agent-fs diff docs/spec.md --v1 2 --v2 5
 
 # Revert to version 2
-agent-fs revert docs/spec.md --version 2
+agent-fs revert docs/spec.md --to 2
 ```
 
 ### Comments and collaboration
@@ -673,7 +681,7 @@ agent-fs signed-url docs/report.pdf --json
 
 On an S3/MinIO backend (`kind: "presigned"`) the URL requires no authentication — anyone with the link can download the file until it expires. Access is RBAC-checked only at generation time (viewer-or-better on the drive); after that the URL is a bearer secret. Don't log it or paste it anywhere you wouldn't paste a credential, and prefer the shortest workable `--expires-in`. Signed URLs serve the correct `Content-Type` header based on file extension (e.g., `application/pdf` for `.pdf`, `image/png` for `.png`). By default they also carry `Content-Disposition: attachment`, so opening the link saves the file under its real name. Pass `--inline` (API: `"disposition": "inline"`) when the link will be embedded or opened for viewing, such as a PDF in an `<iframe>`; `<img>` tags ignore the disposition either way.
 
-On a backend without presigned URLs (the local-filesystem backend), `signed-url` does **not** fail — it falls back to an authenticated in-app link (`kind: "app"`, `expiresIn: 0`) of the form `<appUrl>/file/~/<org>/<drive>/<path>`. Unlike a presigned URL this link is **not** a public bearer secret: the daemon's `/raw` route and the web viewer require sign-in, so the recipient must be an authenticated member of the drive. Set `AGENT_FS_APP_URL` (or `appUrl` in config) so the link points at your deployment.
+On a backend without presigned URLs (the local-filesystem backend), `signed-url` falls back to an authenticated in-app link (`kind: "app"`, `expiresIn: 0`) of the form `<appUrl>/file/~/<org>/<drive>/<path>`. Unlike a presigned URL this link is **not** a public bearer secret: the daemon's `/raw` route and the web viewer require sign-in, so the recipient must be an authenticated member of the drive. The server needs `AGENT_FS_APP_URL` (or `appUrl` in config) for this: without it the command fails with `UNSUPPORTED_OPERATION`.
 
 ### Share a file with someone who has no account
 
@@ -839,6 +847,22 @@ only the user who started an upload can sign, finish or abort it:
 
 An operator can cap each drive with `AGENT_FS_MAX_DRIVE_BYTES`. A write, `cp`,
 `mv` or `revert` past it fails with `QUOTA_EXCEEDED`; ask the operator to raise it.
+
+## Client environment variables
+
+The CLI and `agent-fs mcp` read these. Server variables are in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+
+| Variable | Meaning |
+|----------|---------|
+| `AGENT_FS_API_URL`, `AGENT_FS_API_KEY` | Server address and API key. They win over `apiUrl` and `apiKey` in config |
+| `AGENT_FS_API_HEADERS` | Extra request headers as a JSON object |
+| `AGENT_FS_HOME` | Config and data directory (default `~/.agent-fs`) |
+| `AGENT_FS_HTTP_TIMEOUT_MS` | How long the CLI waits for an answer (default 60000) |
+| `AGENT_FS_DEFAULT_ORG_ID`, `AGENT_FS_DEFAULT_DRIVE_ID` | Org and drive when no flag and no `org switch`/`drive switch` choice applies |
+| `AGENT_FS_SHARED_ORG_ID` | Only warns when a command falls back to your personal org while this org is set |
+| `AGENT_FS_SOURCE` | Label on your writes in `file.changed` webhooks |
+| `TRACEPARENT`, `TRACESTATE` | W3C trace context sent with every request |
+| `AGENT_FS_FUSE_BIN` | Path of a locally built FUSE helper (Linux) |
 
 ## Own profile
 

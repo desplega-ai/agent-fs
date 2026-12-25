@@ -52,7 +52,7 @@ sandbox = Sandbox(template="agent-fs-fuse")
 # Configure auth
 sandbox.commands.run("mkdir -p ~/.agent-fs")
 sandbox.files.write("~/.agent-fs/config.json", """{
-  "apiUrl": "https://agent-fs-taras.fly.dev",
+  "apiUrl": "https://agent-fs.example.com",
   "apiKey": "<YOUR_API_KEY>"
 }""")
 
@@ -83,7 +83,7 @@ If `agent-fs mount` doesn't work in your E2B sandbox, fall back to direct CLI / 
 ```bash
 agent-fs ls /
 agent-fs cat /path/to/file
-echo "..." | agent-fs write /path/to/file --stdin
+echo "..." | agent-fs write /path/to/file
 ```
 
 ## Help us validate this

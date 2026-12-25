@@ -56,7 +56,7 @@ bun install -g @desplega.ai/agent-fs
 mkdir -p ~/.agent-fs
 cat > ~/.agent-fs/config.json <<EOF
 {
-  "apiUrl": "https://agent-fs-taras.fly.dev",
+  "apiUrl": "https://agent-fs.example.com",
   "apiKey": "<YOUR_API_KEY>"
 }
 EOF
