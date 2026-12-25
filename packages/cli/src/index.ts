@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { getConfig } from "@/core/config.js";
 import { VERSION } from "@/core/version.js";
 import { ApiClient, setCommandName } from "./api-client.js";
-import { ApiHeadersError } from "./lib/api-headers.js";
+import { ApiHeadersError } from "@/core/api-headers.js";
 import { registerOpCommands } from "./commands/ops.js";
 import { profileCommands } from "./commands/profile.js";
 import { authCommands } from "./commands/auth.js";

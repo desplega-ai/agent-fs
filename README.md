@@ -64,7 +64,7 @@ agent-fs search hello
 
 ### Name what makes a change
 
-Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes through the CLI, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes through the CLI or `agent-fs mcp`, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
 
 ### Join a distributed trace
 
@@ -86,7 +86,7 @@ A nonblank environment value replaces the saved map. A blank value uses the save
 
 The CLI refuses `Authorization`, `Content-Type`, `Accept`, `Range`, the conditional headers `If-Match`, `If-None-Match`, `If-Range`, `If-Modified-Since` and `If-Unmodified-Since`, `X-Agent-FS-*`, and transport headers such as `Host`, regardless of letter case. Set the bearer key with `AGENT_FS_API_KEY`.
 
-The CLI sends extra headers on JSON API calls, event streams, and raw file transfers. It stops at redirects and reports API errors with safe details.
+The CLI sends extra headers on JSON API calls, event streams, and raw file transfers. It stops at redirects and reports API errors with safe details. `agent-fs mcp` sends them too: see [MCP setup](docs/mcp-setup.md#environment-variables).
 
 A macOS LaunchAgent installed by `mount --install` carries the environment value in its private plist. Linux `mount --remote` refuses extra headers. Use `mount --serve-only` to run an NFS server that uses the headers.
 

@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { getConfig, getConfigPath, getHome } from "@/core/config.js";
 import { resolveFuseBinary, verifyFuseBinaryHash } from "../lib/fuse-binary.js";
 import { buildHelperSpawnArgs } from "../lib/fuse-args.js";
-import { resolveApiHeaders } from "../lib/api-headers.js";
+import { resolveApiHeaders } from "@/core/api-headers.js";
 import { resolveRemoteCreds } from "../lib/remote-config.js";
 import { readNfsState } from "../lib/macos-mount.js";
 import type { ApiClient } from "../api-client.js";

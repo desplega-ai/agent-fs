@@ -169,7 +169,7 @@ function parseInline(text: string, sourcePath: string): ReactNode[] {
     const token = match[0]
     if (token.startsWith("`")) {
       nodes.push(
-        <code key={index++} className="rounded bg-neon/10 px-1.5 py-0.5 font-mono text-[0.88em] text-neon">
+        <code key={index++} className="rounded bg-neon/10 px-1.5 py-0.5 font-mono text-[0.88em] break-words text-neon">
           {token.slice(1, -1)}
         </code>,
       )

@@ -1,3 +1,5 @@
+import { parseSource, SOURCE_HEADER } from "./webhooks/source.js";
+
 export const API_HEADERS_ENV = "AGENT_FS_API_HEADERS";
 export const API_HEADERS_CONFIG = "apiHeaders";
 
@@ -17,7 +19,7 @@ export function parseApiHeaders(raw: string, source: string): Headers {
   return validateApiHeaders(value, source);
 }
 
-// The CLI sets the transport, auth, content, and If-Match headers itself.
+// The client sets the transport, auth, content, and If-Match headers itself.
 // Range and the other conditional headers change what the server returns or writes.
 const RESERVED_HEADERS = new Set([
   "host", "content-length", "transfer-encoding",
@@ -51,7 +53,6 @@ export function validateApiHeaders(value: unknown, source: string): Headers {
   return headers;
 }
 
-
 export function resolveApiHeaders(configured: unknown): Headers | null {
   const raw = process.env[API_HEADERS_ENV]?.trim();
   const headers = raw
@@ -60,4 +61,14 @@ export function resolveApiHeaders(configured: unknown): Headers | null {
       ? validateApiHeaders(configured, API_HEADERS_CONFIG)
       : null;
   return headers?.keys().next().done === false ? headers : null;
+}
+
+/** The request with `AGENT_FS_SOURCE` and the extra headers. The request's own headers win. */
+export function addClientHeaders(opts: BunFetchRequestInit, extra: Headers | null): BunFetchRequestInit {
+  const headers = new Headers(extra ?? undefined);
+  new Headers(opts.headers).forEach((value, name) => headers.set(name, value));
+  const source = parseSource(process.env.AGENT_FS_SOURCE);
+  if (source) headers.set(SOURCE_HEADER, source);
+  // A redirect could forward custom credentials. Turn off Bun's wire log too.
+  return { ...opts, headers, ...(extra && { redirect: "manual", verbose: false }) };
 }

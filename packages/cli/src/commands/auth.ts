@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import type { ApiClient } from "../api-client.js";
-import { ApiHeadersError } from "../lib/api-headers.js";
+import { ApiHeadersError } from "@/core/api-headers.js";
 import { getConfig, setConfigValue } from "@/core/config.js";
 
 export function authCommands(client: ApiClient) {

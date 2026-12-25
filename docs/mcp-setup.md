@@ -199,9 +199,11 @@ agent-fs has four search tools for different use cases:
 |----------|-------------|----------|
 | `AGENT_FS_API_URL` | Server URL (e.g., `http://localhost:7433`). Needs `AGENT_FS_API_KEY` too; the key saved in config only goes to the saved `apiUrl` or the configured `server.host`/`server.port` | For remote mode |
 | `AGENT_FS_API_KEY` | API key for authentication | For remote mode |
+| `AGENT_FS_API_HEADERS` | Extra request headers as a JSON object, for example for a gateway in front of the server. A nonblank value replaces the `apiHeaders` map saved in config. The saved map, like the saved key, does not go to an `AGENT_FS_API_URL`: set this variable too | No |
+| `AGENT_FS_SOURCE` | Label on the writes in [`file.changed` webhooks](./webhooks.md#filechanged-payload), for example `task:1234` | No |
 | `AGENT_FS_HOME` | Config directory (default: `~/.agent-fs`) | No |
 
-The proxy reads no other client setting: it does not send `apiHeaders`, `AGENT_FS_API_HEADERS` or `AGENT_FS_SOURCE`. These go in the client's `env` block. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
+These go in the client's `env` block. The header rules are the same as for the CLI: see [extra API request headers](https://github.com/desplega-ai/agent-fs/blob/main/README.md#extra-api-request-headers). With extra headers set, the proxy stops at redirects, and an HTTP error shows only the status. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
 
 ## Troubleshooting
 

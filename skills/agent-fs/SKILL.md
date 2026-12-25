@@ -796,7 +796,7 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
 ### Name what makes a change
 
-Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a CLI write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment, by the CLI or `agent-fs mcp`, has it in `data.source`. It is a label from the client, not proof of who wrote.
 
 ### Join a distributed trace
 
@@ -808,7 +808,7 @@ While a server restarts, the CLI repeats reads for about 3 seconds and then says
 
 ### Extra API request headers
 
-Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for CLI requests. A nonblank value replaces the `apiHeaders` map in the config file. Use `{}` to clear the map for one command. The CLI refuses reserved headers, including `Authorization`, `Range`, the `If-*` conditional headers, and `X-Agent-FS-*`. With extra headers set, it stops at redirects and reports recognized API error codes and HTTP status without proxy text.
+Set `AGENT_FS_API_HEADERS` to a JSON object of header names and string values for requests from the CLI and `agent-fs mcp`. A nonblank value replaces the `apiHeaders` map in the config file. Use `{}` to clear the map for one command. `agent-fs mcp` does not send the saved map to an `AGENT_FS_API_URL`: set the variable too. Reserved headers are refused, including `Authorization`, `Range`, the `If-*` conditional headers, and `X-Agent-FS-*`. With extra headers set, both stop at redirects. The CLI reports recognized API error codes and HTTP status without proxy text, and `agent-fs mcp` reports the HTTP status.
 
 The macOS LaunchAgent carries the environment value. Linux `mount --remote` refuses extra headers. Use `mount --serve-only` to serve the drive over NFS with those headers. NFS mounts check the headers before the server starts or `--install` changes a mount.
 
@@ -850,7 +850,7 @@ An operator can cap each drive with `AGENT_FS_MAX_DRIVE_BYTES`. A write, `cp`,
 
 ## Client environment variables
 
-The CLI reads all of these. `agent-fs mcp` reads only `AGENT_FS_API_URL`, `AGENT_FS_API_KEY`, `AGENT_FS_HOME`, `TRACEPARENT` and `TRACESTATE`. Server variables are in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+The CLI reads all of these. `agent-fs mcp` reads only `AGENT_FS_API_URL`, `AGENT_FS_API_KEY`, `AGENT_FS_API_HEADERS`, `AGENT_FS_HOME`, `AGENT_FS_SOURCE`, `TRACEPARENT` and `TRACESTATE`. Server variables are in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
 
 | Variable | Meaning |
 |----------|---------|

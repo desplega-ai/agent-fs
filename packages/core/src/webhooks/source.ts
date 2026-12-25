@@ -1,4 +1,4 @@
-/** Request header with the caller's own name for what makes a change. The CLI sends `AGENT_FS_SOURCE`. */
+/** Request header with the caller's own name for what makes a change. The CLI and the MCP proxy send `AGENT_FS_SOURCE`. */
 export const SOURCE_HEADER = "X-Agent-FS-Source";
 
 /** The value when it is 1 to 200 printable ASCII characters, else undefined: a bad one never fails a write. */

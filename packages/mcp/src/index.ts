@@ -1,6 +1,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { JSONRPCMessage, JSONRPCRequest, RequestId } from "@modelcontextprotocol/sdk/types.js";
 // Not from "@/core": loading all of it doubles the time an MCP host waits for this proxy.
+import { addClientHeaders, API_HEADERS_ENV, resolveApiHeaders } from "@/core/api-headers.js";
 import { getStoredConfig } from "@/core/config.js";
 import { fetchWithTrace } from "@/core/otel.js";
 
@@ -27,13 +28,25 @@ if (!apiKey) {
   process.exit(1);
 }
 
+// Saved headers can hold credentials, so like the stored key they only go to the stored server.
+let extraHeaders: Headers | null;
+try {
+  extraHeaders = resolveApiHeaders(envUrl ? undefined : config.apiHeaders);
+} catch (err: any) {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
+}
+if (envUrl && config.apiHeaders && !process.env[API_HEADERS_ENV]?.trim()) {
+  console.error(`Warning: the saved apiHeaders are not sent to AGENT_FS_API_URL. Set ${API_HEADERS_ENV} to send headers there.`);
+}
+
 /**
  * One request to the server's /mcp endpoint. The server keeps no session and
  * answers with plain JSON, so the host's own messages can go through as they
  * are: a second MCP handshake here would only cost round trips.
  */
 async function forward(request: JSONRPCRequest, signal?: AbortSignal): Promise<JSONRPCMessage> {
-  const res = await fetchWithTrace(`${apiUrl}/mcp`, {
+  const res = await fetchWithTrace(`${apiUrl}/mcp`, addClientHeaders({
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -42,11 +55,15 @@ async function forward(request: JSONRPCRequest, signal?: AbortSignal): Promise<J
     },
     body: JSON.stringify(request),
     signal,
-  });
+  }, extraHeaders));
   if (!res.ok) {
-    throw Object.assign(new Error(`agent-fs answered HTTP ${res.status}: ${await res.text()}`), { code: res.status });
+    const text = await res.text();
+    // A gateway can repeat the extra headers in its answer.
+    const detail = extraHeaders ? "" : `: ${text}`;
+    throw Object.assign(new Error(`agent-fs answered HTTP ${res.status}${detail}`), { code: res.status });
   }
-  const reply = await res.json();
+  // The parse error quotes the body, where a gateway can repeat the extra headers.
+  const reply = await res.json().catch(() => null);
   // Another service, or a gateway in between: the host would wait forever for its own id.
   if (reply?.jsonrpc !== "2.0" || reply.id !== request.id) throw new Error(`${apiUrl} did not answer as an MCP server`);
   return reply;

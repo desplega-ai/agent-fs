@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, isOtelEnabled, StorageUnavailableError } from "@/core";
+import { VERSION, getConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_REQUEST_BYTES, PresenceRegistry, isOtelEnabled, parseSource, SOURCE_HEADER, StorageUnavailableError } from "@/core";
 import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
 import { createMcpServerFactory } from "@/mcp/server.js";
 import type { AppEnv } from "./types.js";
@@ -162,7 +162,11 @@ export function createApp(db: DB, s3: StorageAdapter, embeddingProvider: Embeddi
         token: c.req.header("Authorization")?.slice(7) ?? "",
         clientId: user.id,
         scopes: [],
-        extra: { user: { id: user.id, email: user.email }, apiUrl: resolveApiUrl(c, publicUrl) },
+        extra: {
+          user: { id: user.id, email: user.email },
+          apiUrl: resolveApiUrl(c, publicUrl),
+          source: parseSource(c.req.header(SOURCE_HEADER)),
+        },
       },
     });
   });

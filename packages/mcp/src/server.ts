@@ -62,7 +62,7 @@ const jsonSchemaValidator = new AjvJsonSchemaValidator();
  * Builds the tool table once and returns a function that makes a server for one
  * request from it. The SDK allows one transport per server, so requests cannot
  * share a server, but they can share the tools: those hold no request state.
- * What a request brings (user, public API address) reaches the handlers through
+ * What a request brings (user, public API address, source) reaches the handlers through
  * `extra.authInfo.extra`.
  */
 export function createMcpServerFactory(options: McpServerOptions): () => McpServer {
@@ -83,8 +83,9 @@ export function createMcpServerFactory(options: McpServerOptions): () => McpServ
     const user = authInfo.extra.user as { id: string; email: string };
     /** Public address of the API server, for absolute /share links. */
     const apiUrl = authInfo.extra.apiUrl as string | undefined;
+    const source = authInfo.extra.source as string | undefined;
     const resolved = await resolveContext(db, { userId: user.id });
-    return { db, s3, orgId: resolved.orgId, driveId: resolved.driveId, userId: user.id, embeddingProvider, appUrl, apiUrl, apiUrlSource };
+    return { db, s3, orgId: resolved.orgId, driveId: resolved.driveId, userId: user.id, embeddingProvider, appUrl, apiUrl, apiUrlSource, source };
   };
 
   registerTools(server, getContext);

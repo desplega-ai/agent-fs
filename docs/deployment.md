@@ -353,7 +353,7 @@ The config file lives at `~/.agent-fs/config.json` (or `$AGENT_FS_HOME/config.js
 | `server.rateLimit.requestsPerMinute` | `3000` | Per API key. `0` turns it off |
 | `server.presenceRateLimit.requestsPerMinute`, `server.shareRateLimit.requestsPerMinute`, `server.siteRateLimit.requestsPerMinute`, `server.registerRateLimit.requestsPerMinute` | `1200`, `120`, `600`, `120` | Limits for single route groups |
 | `auth.apiKey` | empty | Key that `onboard` and `auth register` save for the CLI |
-| `apiUrl`, `apiKey`, `apiHeaders` | unset | Remote server the CLI talks to. `apiKey` wins over `auth.apiKey`. An empty `apiUrl` is not "unset": remove the line |
+| `apiUrl`, `apiKey`, `apiHeaders` | unset | Remote server the CLI and `agent-fs mcp` talk to. `apiKey` wins over `auth.apiKey`. An empty `apiUrl` is not "unset": remove the line |
 | `defaultOrg`, `defaultDrive` | unset | Saved by `org switch` and `drive switch` |
 | `appUrl` | unset | Web app address for `appUrl` fields and links |
 

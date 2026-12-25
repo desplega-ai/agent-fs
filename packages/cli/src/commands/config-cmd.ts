@@ -10,7 +10,7 @@ import {
 } from "@/core/config.js";
 import type { StorageAdapter } from "@/core";
 
-import { API_HEADERS_CONFIG, parseApiHeaders } from "../lib/api-headers.js";
+import { API_HEADERS_CONFIG, parseApiHeaders } from "@/core/api-headers.js";
 
 export function configCommands() {
   const cmd = new Command("config").description("Configuration management");
