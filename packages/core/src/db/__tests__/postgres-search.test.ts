@@ -103,20 +103,21 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
     const { next } = randomizer(4);
     const word = () => `w${Math.floor(Math.exp(next() * Math.log(3_000)))}`;
     const db = createTestDb() as StorageDatabase;
-    for (let i = 0; i < 1_200; i++) {
-      // Every 40th needs several tsvectors, and a third belongs to another drive.
-      const words = i % 40 === 0 ? 5_000 : 20 + Math.floor(next() ** 2 * 400);
-      const driveId = i % 3 === 0 ? "d2" : "d1";
-      await db.search.putDocument({ driveId, path: `/${driveId}/${i}.md`, content: Array.from({ length: words }, word).join(" ") });
-    }
+    // d1 has more than FEW_FILES, and d2 has fewer. Every 80th file needs several tsvectors.
+    const documents = Array.from({ length: 2_600 }, (_, i) => {
+      const words = i % 80 === 0 ? 5_000 : 20 + Math.floor(next() ** 2 * 300);
+      const driveId = i % 6 === 0 ? "d2" : "d1";
+      return { driveId, path: `/${driveId}/${i}.md`, content: Array.from({ length: words }, word).join(" ") };
+    });
+    for (let i = 0; i < documents.length; i += 8) await Promise.all(documents.slice(i, i + 8).map((document) => db.search.putDocument(document)));
     // The common words come from the statistics.
     await db.run("ANALYZE files_fts_parts");
 
     const queries = recordQueries(db);
-    const statements = async (pattern: string) => {
+    const statements = async (pattern: string, scope: { driveId: string; pathPrefix?: string } = { driveId: "d1" }) => {
       queries.length = 0;
       // The words are added up in another order, which changes the last digits.
-      const hits = (await search(db, pattern)).map((hit) => ({ ...hit, rank: hit.rank.toFixed(9) }));
+      const hits = (await db.search.keywordSearch({ pattern, ...scope })).map((hit) => ({ ...hit, rank: hit.rank.toFixed(9) }));
       return { hits, count: queries.filter(({ sql }) => sql.includes("ts_rank")).length, first: queries.filter(({ sql }) => sql.includes("ts_rank")).at(-1)!.params.join("\n") };
     };
     let narrowed = 0;
@@ -138,9 +139,18 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
     // Only common words, and fewer files with the rare one than a result holds.
     const hits = await search(db, "nowhere OR w1 OR w2");
     expect(hits).toHaveLength(50);
-    // A folder with fewer files than a result holds: all of them match.
-    const folder = await db.search.keywordSearch({ pattern: "w1 OR w2 OR w900", driveId: "d1", pathPrefix: "/d1/10" });
-    expect(folder.map(({ path }) => path).sort()).toEqual((await db.search.keywordSearch({ pattern: "w1 OR (w2 OR w900)", driveId: "d1", pathPrefix: "/d1/10" })).map(({ path }) => path).sort());
+    // Rare words, a small folder and a small drive: one read finds every match, several narrow ones take longer.
+    const mixed = ["w1", "w2", "w300", "w900", "w2000"];
+    for (const [words, scope] of [
+      [["w2600", "w2700", "w2800", "w2900"], { driveId: "d1" }],
+      [mixed, { driveId: "d1", pathPrefix: "/d1/10" }],
+      [mixed, { driveId: "d2" }],
+    ] as const) {
+      const few = await statements(words.join(" OR "), scope);
+      expect(few.hits).toEqual((await statements(`${words[0]} OR (${words.slice(1).join(" OR ")})`, scope)).hits);
+      expect(few.hits.length).toBeGreaterThan(20);
+      expect({ words, scope, reads: few.count }).toEqual({ words, scope, reads: 1 });
+    }
   }, 60_000);
 });
 
