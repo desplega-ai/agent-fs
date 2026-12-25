@@ -21,7 +21,10 @@ import {
   reconcileStorageIntents,
   drainStorageIntents,
   bootStep,
+  embeddingQueueDepth,
   initOtel,
+  observeGauge,
+  traceEmbeddingProvider,
   openDatabase,
   shutdownOtel,
 } from "@/core";
@@ -39,6 +42,7 @@ console.log(`boot: code loaded after ${Math.round(performance.now())} ms`);
 
 // OpenTelemetry, only with OTEL_EXPORTER_OTLP_ENDPOINT set (docs/observability.md).
 await bootStep("tracing setup", () => initOtel("api"));
+observeGauge("agentfs.embedding.queue.depth", "On-write embedding jobs that wait for a slot or run now", embeddingQueueDepth);
 
 // Initialize database
 const databaseUrl = getDatabaseUrl();
@@ -95,11 +99,12 @@ try {
 // Initialize embedding provider (graceful failure — semantic search unavailable if this fails)
 let embeddingProvider: EmbeddingProvider | null = null;
 try {
-  embeddingProvider = await bootStep("embedding provider", async () => createEmbeddingProviderFromEnv(config.embedding, {
+  const created = await bootStep("embedding provider", async () => createEmbeddingProviderFromEnv(config.embedding, {
     storedFormat: await storedFormat(db),
     hasChunks: await hasChunks(db),
     log: (message) => console.log(message),
   }));
+  embeddingProvider = created && traceEmbeddingProvider(created);
 } catch (err) {
   console.warn("Embedding provider unavailable, semantic search disabled:", err);
 }

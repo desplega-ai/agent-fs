@@ -8,6 +8,7 @@ import type {
   KeywordQuery,
   SearchDocument,
   SearchKey,
+  SearchReport,
   SearchStore,
   StorageDatabase,
   VectorHit,
@@ -75,8 +76,8 @@ export class SqliteSearch implements SearchStore {
     return { files };
   }
 
-  keywordSearch(query: KeywordQuery, signal?: AbortSignal): Promise<KeywordHit[]> {
-    return runFts(this.sqlite, query, () => this.exclusive(() => ftsQuery(this.sqlite, query)), signal);
+  keywordSearch(query: KeywordQuery, signal?: AbortSignal, report?: SearchReport): Promise<KeywordHit[]> {
+    return runFts(this.sqlite, query, () => this.exclusive(() => ftsQuery(this.sqlite, query)), signal, report);
   }
 
   async deleteVectors(chunkIds: number[]): Promise<void> {
@@ -91,8 +92,8 @@ export class SqliteSearch implements SearchStore {
     }
   }
 
-  nearestChunks(query: VectorQuery, signal?: AbortSignal): Promise<VectorHit[]> {
-    return runKnn(this.sqlite, query, () => this.exclusive(() => knnQuery(this.sqlite, query)), signal);
+  nearestChunks(query: VectorQuery, signal?: AbortSignal, report?: SearchReport): Promise<VectorHit[]> {
+    return runKnn(this.sqlite, query, () => this.exclusive(() => knnQuery(this.sqlite, query)), signal, report);
   }
 
   /** Runs a query on the shared connection itself, outside any other request's open transaction. */

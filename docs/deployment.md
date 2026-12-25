@@ -57,6 +57,7 @@ agent-fs onboard --s3-endpoint "https://<s3-host>" --s3-bucket "agent-fs" \
   --s3-access-key "<your-access-key>" --s3-secret-key "<your-secret-key>"
 
 # Or change an existing install
+agent-fs config set s3.provider s3
 agent-fs config set s3.endpoint "https://<account-id>.r2.cloudflarestorage.com"
 agent-fs config set s3.bucket "agent-fs"
 agent-fs config set s3.accessKeyId "<your-access-key>"
@@ -68,7 +69,7 @@ agent-fs daemon stop
 agent-fs daemon start
 ```
 
-The bucket must already exist: agent-fs does not create it.
+The bucket must already exist: agent-fs does not create it. An install made with `onboard --filesystem` needs the `s3.provider` line, or files keep going to local disk. Files already stored there are not copied to the bucket.
 
 ### AWS without a key pair
 
@@ -356,7 +357,7 @@ The config file lives at `~/.agent-fs/config.json` (or `$AGENT_FS_HOME/config.js
 | `defaultOrg`, `defaultDrive` | unset | Saved by `org switch` and `drive switch` |
 | `appUrl` | unset | Web app address for `appUrl` fields and links |
 
-Environment variables win over this file. The full list is in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+Environment variables win over this file, except `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID`, which apply only when `defaultOrg` and `defaultDrive` are unset. The full list is in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
 
 ## Upgrading
 

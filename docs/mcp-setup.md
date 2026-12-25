@@ -201,7 +201,7 @@ agent-fs has four search tools for different use cases:
 | `AGENT_FS_API_KEY` | API key for authentication | For remote mode |
 | `AGENT_FS_HOME` | Config directory (default: `~/.agent-fs`) | No |
 
-These go in the client's `env` block. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
+The proxy reads no other client setting: it does not send `apiHeaders`, `AGENT_FS_API_HEADERS` or `AGENT_FS_SOURCE`. These go in the client's `env` block. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
 
 ## Troubleshooting
 

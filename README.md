@@ -64,7 +64,7 @@ agent-fs search hello
 
 ### Name what makes a change
 
-Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes through the CLI, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
 
 ### Join a distributed trace
 

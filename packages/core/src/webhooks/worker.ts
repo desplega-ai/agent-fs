@@ -26,6 +26,7 @@ import {
   retryScheduleMs,
 } from "./events.js";
 import { onWebhooksEnqueued } from "./outbox.js";
+import { runDetached, withSpan } from "../otel.js";
 import { sendWebhook, type SendWebhookResult } from "./sender.js";
 import { disableSubscription, failPendingDeliveries } from "./subscriptions.js";
 
@@ -327,16 +328,22 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
         if (opts.signal?.aborted) {
           result = { ok: false, error: "aborted", durationMs: 0 };
         } else {
-          result = await sendWebhook({
-            url: sub.url,
-            secret: sub.secret,
-            webhookId: claim.eventId,
-            body: claim.payload,
-            fetchImpl,
-            now,
-            ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
-            ...(opts.signal ? { signal: opts.signal } : {}),
-          });
+          result = await withSpan("webhook deliver", async (span) => {
+            const sent = await sendWebhook({
+              url: sub.url,
+              secret: sub.secret,
+              webhookId: claim.eventId,
+              body: claim.payload,
+              fetchImpl,
+              now,
+              ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+              ...(opts.signal ? { signal: opts.signal } : {}),
+            });
+            // Never the URL: a receiver's address can hold a secret.
+            span.setAttributes({ "http.response.status_code": sent.statusCode });
+            if (!sent.ok) span.recordError({ name: sent.statusCode ? String(sent.statusCode) : "send_failed" });
+            return sent;
+          }, { kind: "client" });
         }
         const outcome = await recordResult(db, claim, result, {
           now: now(),
@@ -478,7 +485,7 @@ export function startWebhookWorker(db: DB, opts: WebhookWorkerOptions = {}): voi
   workerDb = db;
   workerOpts = opts;
   stopController = new AbortController();
-  unregisterEnqueued = onWebhooksEnqueued(scheduleEarlyTick);
+  unregisterEnqueued = onWebhooksEnqueued(() => runDetached(scheduleEarlyTick));
   interval = setInterval(() => void tick(), opts.pollMs ?? pollMsFromEnv(env));
   interval.unref?.();
   pruneInterval = setInterval(hourly, PRUNE_INTERVAL_MS);

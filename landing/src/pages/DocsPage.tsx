@@ -318,8 +318,12 @@ function MarkdownContent({ doc }: { doc: DocEntry }) {
       const ordered = /^\d+\.\s+/.test(line)
       const items: string[] = []
       const itemPattern = ordered ? /^\d+\.\s+/ : /^-\s+/
-      while (index < lines.length && itemPattern.test(lines[index])) {
-        items.push(lines[index].replace(itemPattern, ""))
+      while (index < lines.length) {
+        const current = lines[index]
+        if (itemPattern.test(current)) items.push(current.replace(itemPattern, ""))
+        // An indented line of text continues the item above it.
+        else if (/^\s+(?!```|[-*]\s|\d+\.\s)\S/.test(current)) items[items.length - 1] += ` ${current.trim()}`
+        else break
         index++
       }
       const ListTag = ordered ? "ol" : "ul"

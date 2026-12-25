@@ -24,11 +24,12 @@ import {
   getHeadVersionRow,
   getUserByApiKey,
   getS3Key,
+  withSpan,
   NotFoundError,
 } from "@/core";
 import { liveFolderPrefixes } from "@/core/ops/path-kind.js";
 import { normalizePrefix } from "@/core/ops/paths.js";
-import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
+import type { DB, OtelSpan, StorageAdapter, EmbeddingProvider } from "@/core";
 
 export interface IpcContext {
   db: DB;
@@ -227,11 +228,17 @@ export async function dispatchIpc(ctx: IpcContext, body: unknown): Promise<unkno
     return err(400, "VALIDATION", "request body must be an object");
   }
   const req = body as Request;
-  try {
-    return await dispatch(ctx, req);
-  } catch (e) {
-    return classifyError(e);
-  }
+  const run = async (span?: OtelSpan) => {
+    try {
+      return await dispatch(ctx, req);
+    } catch (e) {
+      span?.recordError(e);
+      return classifyError(e);
+    }
+  };
+  if (req.op === "ping" || req.op === "hello") return run();
+  // The mount's counterpart of an HTTP request: local socket, no caller trace.
+  return withSpan(`ipc ${/^[a-z_]{1,24}$/.test(req.op) ? req.op : "_OTHER"}`, run, { kind: "server", parent: null });
 }
 
 async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {

@@ -20,6 +20,7 @@ export {
   type KeywordQuery,
   type SearchDocument,
   type SearchKey,
+  type SearchReport,
   type SearchStore,
   type VectorHit,
   type VectorQuery,
@@ -27,4 +28,4 @@ export {
 export type { CopySource } from "./copy.js";
 export { FILE_QUEUES } from "./file-queues.js";
 export * from "./snippet.js";
-export { waitForSearch, workerSearch } from "./cancellation.js";
+export { waitForSearch, workerSearch, workerTimes } from "./cancellation.js";

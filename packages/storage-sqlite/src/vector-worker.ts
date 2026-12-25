@@ -3,7 +3,7 @@ import checkpointSource from "./hnsw-checkpoint.mjs" with { type: "text" };
 import hnswSource from "./hnsw.mjs" with { type: "text" };
 import type { Database } from "bun:sqlite";
 import * as sqliteVec from "sqlite-vec";
-import { workerSearch, type VectorHit, type VectorQuery } from "@/storage";
+import { workerSearch, workerTimes, type SearchReport, type VectorHit, type VectorQuery } from "@/storage";
 
 /**
  * Runs the vector KNN query on a worker thread with its own read-only
@@ -152,15 +152,16 @@ self.onmessage = (event) => {
   }
   try {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return;
+    const startedAt = performance.timeOrigin + performance.now();
     const rows = nearest(msg);
-    postMessage({ id: msg.id, rows });
+    postMessage({ id: msg.id, rows, startedAt, ranMs: performance.timeOrigin + performance.now() - startedAt });
   } catch (err) {
     postMessage({ id: msg.id, error: String(err && err.message || err) });
   }
 };
 `;
 
-type Pending = { resolve: (rows: VectorHit[]) => void; reject: (err: Error) => void };
+type Pending = { resolve: (rows: VectorHit[]) => void; reject: (err: Error) => void; report?: SearchReport; sentAt: number };
 
 interface VectorWorker {
   worker: Worker;
@@ -230,8 +231,9 @@ export function startVectorSearchWorker(
     const pending = state.pending.get(msg.id);
     if (!pending) return;
     state.pending.delete(msg.id);
-    if (msg.error) pending.reject(new Error(msg.error));
-    else pending.resolve(msg.rows);
+    if (msg.error) return pending.reject(new Error(msg.error));
+    pending.report?.(workerTimes(pending.sentAt, msg));
+    pending.resolve(msg.rows);
   };
   state.worker.onerror = (event: ErrorEvent) => fail(event.message || "error");
   // Do not keep the process alive for the worker alone.
@@ -272,15 +274,18 @@ export async function runKnn(
   sqlite: Database,
   params: VectorQuery,
   inline: () => Promise<VectorHit[]>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  report?: SearchReport
 ): Promise<VectorHit[]> {
   signal?.throwIfAborted();
   const excluded = JSON.stringify(params.excludedPaths);
   const state = workers.get(sqlite);
-  if (!state || state.broken) return inline();
+  const onWorker = !!state && !state.broken;
+  report?.({ onWorker });
+  if (!onWorker) return inline();
   const id = state.nextId++;
   return workerSearch(signal, (cancelled) => new Promise<VectorHit[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
+    state.pending.set(id, { resolve, reject, report, sentAt: performance.timeOrigin + performance.now() });
     state.target().postMessage({ id, cancelled, query: params.query, driveId: params.driveId, excluded, k: params.k });
   }), () => state.pending.delete(id));
 }

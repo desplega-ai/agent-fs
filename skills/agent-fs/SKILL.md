@@ -796,11 +796,11 @@ See `docs/mounting/` for per-environment guides (sprite, E2B, Hetzner).
 
 ### Name what makes a change
 
-Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:1234`) and each `file.changed` webhook for a CLI write from that environment has it in `data.source`. It is a label from the client, not proof of who wrote.
 
 ### Join a distributed trace
 
-Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace.
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace. With `OTEL_EXPORTER_OTLP_ENDPOINT` and `AGENT_FS_OTEL_CLI=1` set, the CLI also exports one span per API request, for about 250 ms more CPU time per command.
 
 ### When the server does not answer
 
@@ -850,7 +850,7 @@ An operator can cap each drive with `AGENT_FS_MAX_DRIVE_BYTES`. A write, `cp`,
 
 ## Client environment variables
 
-The CLI and `agent-fs mcp` read these. Server variables are in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+The CLI reads all of these. `agent-fs mcp` reads only `AGENT_FS_API_URL`, `AGENT_FS_API_KEY`, `AGENT_FS_HOME`, `TRACEPARENT` and `TRACESTATE`. Server variables are in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
 
 | Variable | Meaning |
 |----------|---------|
