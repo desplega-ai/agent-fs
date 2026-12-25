@@ -101,7 +101,7 @@ export interface AgentFSConfig {
    */
   s3: AgentFSStorageConfig;
   embedding: {
-    provider: "local" | "openai" | "gemini" | "openrouter" | "cheaperinference";
+    provider: "local" | "openai" | "gemini" | "openrouter" | "cheaperinference" | "trustedrouter";
     model: string;
     apiKey: string;
   };

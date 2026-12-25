@@ -377,11 +377,12 @@ All environment variables supported by the server. Priority: env vars > config.j
 | `S3_PUBLIC_ENDPOINT` | `s3.publicEndpoint` | _(falls back to `S3_ENDPOINT`)_ | Externally-reachable S3 endpoint used only when generating presigned URLs. Falls back to `S3_ENDPOINT`. |
 | `SERVER_PORT` | `server.port` | `7433` | |
 | `SERVER_HOST` | `server.host` | `127.0.0.1` | Set to `0.0.0.0` in containers |
-| `EMBEDDING_PROVIDER` | `embedding.provider` | `local` | `local`, `openai`, `gemini`, `openrouter`, or `cheaperinference`. A non-empty value takes priority over API key variables. |
-| `EMBEDDING_MODEL` | `embedding.model` | (empty) | Selects the local model, OpenRouter model (default `openai/text-embedding-3-small`) or Cheaper Inference model (default `text-embedding-3-small`). Hosted models must return 768 dimensions. OpenAI and Gemini ignore it. |
-| `EMBEDDING_API_KEY` | `embedding.apiKey` | _(unset)_ | API key for `openai`, `gemini`, `openrouter`, or `cheaperinference`. An explicit provider uses this key before its own API key variable. |
+| `EMBEDDING_PROVIDER` | `embedding.provider` | `local` | `local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, or `trustedrouter`. A non-empty value takes priority over API key variables. |
+| `EMBEDDING_MODEL` | `embedding.model` | (empty) | Selects the local model, OpenRouter or TrustedRouter model (default `openai/text-embedding-3-small`) or Cheaper Inference model (default `text-embedding-3-small`). Hosted models must return 768 dimensions. OpenAI and Gemini ignore it. |
+| `EMBEDDING_API_KEY` | `embedding.apiKey` | _(unset)_ | API key for `openai`, `gemini`, `openrouter`, `cheaperinference`, or `trustedrouter`. An explicit provider uses this key before its own API key variable. |
 | `OPENROUTER_API_KEY` | _(env only)_ | _(unset)_ | Supplies the key when OpenRouter is selected through `EMBEDDING_PROVIDER` or config and `embedding.apiKey` is empty. Does not select a provider on its own. |
 | `CHEAPER_INFERENCE_API_KEY` | _(env only)_ | _(unset)_ | Supplies the key when Cheaper Inference is selected through `EMBEDDING_PROVIDER` or config and `embedding.apiKey` is empty. Does not select a provider on its own. |
+| `TRUSTEDROUTER_API_KEY` | _(env only)_ | _(unset)_ | Supplies the key when TrustedRouter is selected through `EMBEDDING_PROVIDER` or config and `embedding.apiKey` is empty. Does not select a provider on its own. |
 | `OPENAI_API_KEY` | _(env only)_ | _(unset)_ | Selects OpenAI when `EMBEDDING_PROVIDER` is absent. Supplies the key for explicit OpenAI when `embedding.apiKey` is empty. |
 | `GEMINI_API_KEY` | _(env only)_ | _(unset)_ | Selects Gemini when the explicit provider and `OPENAI_API_KEY` are absent. Supplies the key for explicit Gemini when `embedding.apiKey` is empty. |
 | `PORT` / `HOST` | `server.port` / `server.host` | — | Used when `SERVER_PORT` / `SERVER_HOST` are unset. |

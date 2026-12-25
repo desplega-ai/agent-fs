@@ -191,7 +191,7 @@ agent-fs has four search tools for different use cases:
 
 **`fts`** is keyword-based full-text search. Use when you know relevant terms but not the exact phrasing. Supports FTS5 query syntax (AND, OR, NOT, phrases).
 
-**`search`** is hybrid search. Use it when you want to find files by meaning, not only keywords. Meaning needs an embedding provider (OpenAI, Gemini, OpenRouter, Cheaper Inference, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Best for questions like "files related to user authentication" where keyword matching would miss relevant results.
+**`search`** is hybrid search. Use it when you want to find files by meaning, not only keywords. Meaning needs an embedding provider (OpenAI, Gemini, OpenRouter, Cheaper Inference, TrustedRouter, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Best for questions like "files related to user authentication" where keyword matching would miss relevant results.
 
 ## Environment Variables
 

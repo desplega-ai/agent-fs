@@ -185,8 +185,10 @@ export function configCommands() {
         ? !!process.env.OPENROUTER_API_KEY
         : embProvider === "cheaperinference"
           ? !!process.env.CHEAPER_INFERENCE_API_KEY
-          : !!process.env.OPENAI_API_KEY || !!process.env.GEMINI_API_KEY);
-      if (embProvider === "openai" || embProvider === "gemini" || embProvider === "openrouter" || embProvider === "cheaperinference") {
+          : embProvider === "trustedrouter"
+            ? !!process.env.TRUSTEDROUTER_API_KEY
+            : !!process.env.OPENAI_API_KEY || !!process.env.GEMINI_API_KEY);
+      if (embProvider === "openai" || embProvider === "gemini" || embProvider === "openrouter" || embProvider === "cheaperinference" || embProvider === "trustedrouter") {
         if (hasEmbKey) {
           try {
             const provider = await createEmbeddingProviderFromEnv(config.embedding);

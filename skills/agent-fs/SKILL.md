@@ -266,6 +266,9 @@ Restart after changing the model or provider. Existing files are re-embedded in 
 For Cheaper Inference text embeddings, set `EMBEDDING_PROVIDER=cheaperinference` and `EMBEDDING_API_KEY` (or `CHEAPER_INFERENCE_API_KEY`) on the server.
 `EMBEDDING_MODEL` defaults to `text-embedding-3-small`; other models must support 768 dimensions. The same restart and re-embedding rules apply.
 
+For TrustedRouter text embeddings, set `EMBEDDING_PROVIDER=trustedrouter` and `EMBEDDING_API_KEY` (or `TRUSTEDROUTER_API_KEY`) on the server.
+`EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`; other models must support 768 dimensions. The same restart and re-embedding rules apply.
+
 `vec-search` scores are cosine similarity. The score scale depends on the model. A good match with nomic scores about 0.6. Ranking matters more than the absolute score. Every query returns its nearest files, so check their relevance before you trust a result. Hybrid `search` scores are ranks, scaled to 0 to 1: 1 means first in every list that can match the file. All three search ops return `tookMs`, the server time for the query. If the embedding provider returns an unusable vector, `search` and `vec-search` fail with `EMBEDDING_PROVIDER_ERROR` (HTTP 502). Check the provider configuration, then try again.
 
 `fts` accepts raw FTS5 syntax. Quote punctuation-bearing terms with FTS double quotes inside shell single quotes:
@@ -351,7 +354,7 @@ Stars follow files: `mv` moves every user's star on the file to the new path, `r
 
 | Command | Usage | Description |
 |---------|-------|-------------|
-| `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
+| `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>] [--trustedrouter-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
 | `init` | `agent-fs init [options]` | Alias for `onboard`, with the same flags |
 | `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
 | `auth whoami` | `agent-fs auth whoami` | Show current user info |

@@ -100,6 +100,13 @@ export async function createEmbeddingProvider(
       const { CheaperInferenceEmbeddingProvider } = await import("./cheaperinference.js");
       return new CheaperInferenceEmbeddingProvider(config.apiKey, config.model || undefined);
     }
+    case "trustedrouter": {
+      if (!config.apiKey) {
+        throw new Error("TrustedRouter API key required. Set embedding.apiKey in config or TRUSTEDROUTER_API_KEY with EMBEDDING_PROVIDER=trustedrouter.");
+      }
+      const { TrustedRouterEmbeddingProvider } = await import("./trustedrouter.js");
+      return new TrustedRouterEmbeddingProvider(config.apiKey, config.model || undefined);
+    }
     case "gemini": {
       if (!config.apiKey) {
         throw new Error("Gemini API key required. Set embedding.apiKey in config.");
@@ -129,6 +136,7 @@ export async function createEmbeddingProviderFromEnv(
       gemini: process.env.GEMINI_API_KEY,
       openrouter: process.env.OPENROUTER_API_KEY,
       cheaperinference: process.env.CHEAPER_INFERENCE_API_KEY,
+      trustedrouter: process.env.TRUSTEDROUTER_API_KEY,
     };
     try {
       return await createEmbeddingProvider({
@@ -164,6 +172,7 @@ export async function createEmbeddingProviderFromEnv(
   // 2. Fall back to config file
   const providerEnvKey = config?.provider === "openrouter" ? process.env.OPENROUTER_API_KEY
     : config?.provider === "cheaperinference" ? process.env.CHEAPER_INFERENCE_API_KEY
+    : config?.provider === "trustedrouter" ? process.env.TRUSTEDROUTER_API_KEY
     : undefined;
   const configKey = config?.apiKey || providerEnvKey;
   if (config?.provider && config.provider !== "local" && configKey) {
