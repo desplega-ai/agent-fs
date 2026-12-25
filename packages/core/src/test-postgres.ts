@@ -1,5 +1,5 @@
 import { SQL } from "bun";
-import { afterAll } from "bun:test";
+import { afterAll, afterEach, beforeEach } from "bun:test";
 import { connect, openPostgresDatabase, PostgresDatabase, PostgresDriver } from "@/storage-postgres";
 
 /**
@@ -25,6 +25,18 @@ export function postgresTestDatabases(serverUrl: string): () => PostgresDatabase
     await admin`CREATE DATABASE ${admin(name)} TEMPLATE ${admin(await (template ??= createTemplate()))}`;
     names.push(name);
   };
+
+  // A pool that is open but idle still uses up the server's max_connections. Close a test's pools
+  // when the next test starts: its last afterEach has run by then. A database from beforeAll stays open.
+  let testStart = 0;
+  let testEnd = 0;
+  beforeEach(async () => {
+    await Promise.all(opened.slice(testStart, testEnd).map((db) => db.close()));
+    testStart = testEnd = opened.length;
+  });
+  afterEach(() => {
+    testEnd = opened.length;
+  });
 
   afterAll(async () => {
     await Promise.all(opened.map((db) => db.close()));
