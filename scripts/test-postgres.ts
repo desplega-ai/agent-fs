@@ -26,7 +26,6 @@ const SQLITE_ONLY = [
   "packages/core/src/ops/__tests__/find.test.ts",
   "packages/core/src/ops/__tests__/grep-worker-read.test.ts",
   "packages/core/src/ops/__tests__/ls-metadata.test.ts",
-  "packages/core/src/ops/__tests__/path-kind.test.ts",
   "packages/core/src/ops/__tests__/path-normalization.test.ts",
   "packages/core/src/ops/__tests__/recent-index.test.ts",
   "packages/core/src/ops/__tests__/tree-depth.test.ts",

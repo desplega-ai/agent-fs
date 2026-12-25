@@ -177,6 +177,14 @@ export class StorageDatabase extends DrizzleDatabase {
     return this.engine === "postgres" ? arrayLiteral(values) : JSON.stringify(values);
   }
 
+  /**
+   * The strings of a {@link list} as a table with one column, `value`, for a
+   * query that runs a subquery for each of them.
+   */
+  eachOf(values: Placeholder): SQL {
+    return this.engine === "postgres" ? sql`unnest(${values}::text[]) AS list(value)` : sql`json_each(${values})`;
+  }
+
   /** SQLite's LIKE, which ignores ASCII case, with `\` as the escape character. */
   like(column: AnyColumn | SQL, pattern: string): SQL {
     return this.engine === "sqlite"
