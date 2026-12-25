@@ -13,7 +13,7 @@ let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
   ({ dir: testHome, cleanup } = createTestConfigDir());
   savedEnv = {};
-  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY"]) {
+  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY", "TRUSTEDROUTER_API_KEY"]) {
     savedEnv[key] = process.env[key];
     process.env[key] = "";
   }
@@ -51,6 +51,7 @@ test.each([
   ["openai", "text-embedding-3-small"],
   ["openrouter", "openai/text-embedding-3-small"],
   ["cheaperinference", "text-embedding-3-small"],
+  ["trustedrouter", "openai/text-embedding-3-small"],
 ])("onboard %s leaves a consistent model and key", async (provider, model) => {
   await onboardCommand().parseAsync([
     "--filesystem", "--yes", "--no-daemon", "--embeddings", provider,
@@ -125,4 +126,27 @@ test.each([false, true])("config validate recognizes Cheaper Inference with expl
   expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: cheaperinference ready");
   expect(log.mock.calls).toContainEqual(["All checks passed."]);
   expect(JSON.stringify(log.mock.calls)).not.toContain("ci-test-secret");
+});
+
+test("onboard TrustedRouter stores its key without printing it", async () => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "trustedrouter", "--trustedrouter-key", "tr-test-secret",
+  ], { from: "user" });
+  expect(JSON.parse(readFileSync(join(testHome, "config.json"), "utf-8")).embedding).toEqual({
+    provider: "trustedrouter", model: "openai/text-embedding-3-small", apiKey: "tr-test-secret",
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain("tr-test-secret");
+});
+
+test.each([false, true])("config validate recognizes TrustedRouter with explicit env selection %s", async (explicit) => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "trustedrouter",
+  ], { from: "user" });
+  if (explicit) process.env.EMBEDDING_PROVIDER = "trustedrouter";
+  process.env.TRUSTEDROUTER_API_KEY = "tr-test-secret";
+  log.mockClear();
+  await configCommands().parseAsync(["validate"], { from: "user" });
+  expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: trustedrouter ready");
+  expect(log.mock.calls).toContainEqual(["All checks passed."]);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("tr-test-secret");
 });
