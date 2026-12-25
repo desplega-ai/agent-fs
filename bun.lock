@@ -20,7 +20,7 @@
     },
     "packages/cli": {
       "name": "@desplega.ai/agent-fs",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "bin": {
         "agent-fs": "dist/cli.js",
       },
@@ -48,8 +48,8 @@
         "commander": "^14.0.3",
       },
       "optionalDependencies": {
-        "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.59",
-        "@desplega.ai/agent-fs-fuse-linux-x64": "^0.18.59",
+        "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.60",
+        "@desplega.ai/agent-fs-fuse-linux-x64": "^0.18.60",
         "sqlite-vec-darwin-arm64": "^0.1.9",
         "sqlite-vec-darwin-x64": "^0.1.9",
         "sqlite-vec-linux-arm64": "^0.1.9",
@@ -60,7 +60,7 @@
     },
     "packages/core": {
       "name": "@desplega.ai/agent-fs-core",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@aws-sdk/client-s3": "^3.1194.0",
         "@aws-sdk/s3-request-presigner": "^3.1194.0",
@@ -91,15 +91,15 @@
     },
     "packages/fuse-helper-linux-arm64": {
       "name": "@desplega.ai/agent-fs-fuse-linux-arm64",
-      "version": "0.18.59",
+      "version": "0.18.60",
     },
     "packages/fuse-helper-linux-x64": {
       "name": "@desplega.ai/agent-fs-fuse-linux-x64",
-      "version": "0.18.59",
+      "version": "0.18.60",
     },
     "packages/just-bash": {
       "name": "@desplega.ai/agent-fs-just-bash",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "devDependencies": {
         "just-bash": "3.6.0",
       },
@@ -112,7 +112,7 @@
     },
     "packages/mcp": {
       "name": "@desplega.ai/agent-fs-mcp",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@desplega.ai/agent-fs-core": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.27.1",
@@ -121,7 +121,7 @@
     },
     "packages/server": {
       "name": "@desplega.ai/agent-fs-server",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@desplega.ai/agent-fs-core": "workspace:*",
         "@desplega.ai/agent-fs-mcp": "workspace:*",
@@ -132,7 +132,7 @@
     },
     "packages/storage": {
       "name": "@desplega.ai/agent-fs-storage",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@opentelemetry/api": "^1.10.0",
         "drizzle-orm": "^0.44.0",
@@ -140,7 +140,7 @@
     },
     "packages/storage-postgres": {
       "name": "@desplega.ai/agent-fs-storage-postgres",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@desplega.ai/agent-fs-storage": "workspace:*",
         "@opentelemetry/api": "^1.10.0",
@@ -149,7 +149,7 @@
     },
     "packages/storage-sqlite": {
       "name": "@desplega.ai/agent-fs-storage-sqlite",
-      "version": "0.18.59",
+      "version": "0.18.60",
       "dependencies": {
         "@desplega.ai/agent-fs-storage": "workspace:*",
         "@opentelemetry/api": "^1.10.0",
