@@ -137,7 +137,8 @@ test("a cancelled request gets no answer", async () => {
 }, 20_000);
 
 test("with extra headers, follows no redirect and shows no header value that the server repeats", async () => {
-  const value = "example-header-value";
+  // One word: the JSON parse error quotes the first word of a body.
+  const value = "exampleHeaderValue";
   const bad: Record<string, () => Response> = {
     "tools/list": () => new Response(value, { status: 403 }),
     "prompts/list": () => new Response(value),

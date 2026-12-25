@@ -62,7 +62,8 @@ async function forward(request: JSONRPCRequest, signal?: AbortSignal): Promise<J
     const detail = extraHeaders ? "" : `: ${text}`;
     throw Object.assign(new Error(`agent-fs answered HTTP ${res.status}${detail}`), { code: res.status });
   }
-  const reply = await res.json();
+  // The parse error quotes the body, where a gateway can repeat the extra headers.
+  const reply = await res.json().catch(() => null);
   // Another service, or a gateway in between: the host would wait forever for its own id.
   if (reply?.jsonrpc !== "2.0" || reply.id !== request.id) throw new Error(`${apiUrl} did not answer as an MCP server`);
   return reply;
