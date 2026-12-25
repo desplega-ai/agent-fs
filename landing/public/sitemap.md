@@ -12,6 +12,13 @@ machine-readable representation (where available) linked alongside.
 ## Documentation
 
 - [/docs](https://agent-fs.dev/docs) — Documentation index.
+- [/docs/getting-started](https://agent-fs.dev/docs/getting-started) — Install,
+  run or join a server, first commands.
+- [/docs/cli](https://agent-fs.dev/docs/cli) — Every CLI command and flag.
+- [/docs/observability](https://agent-fs.dev/docs/observability) — OpenTelemetry
+  traces.
+- [/docs/telemetry](https://agent-fs.dev/docs/telemetry) — Anonymous usage data
+  and how to turn it off.
 - [/docs/api-reference](https://agent-fs.dev/docs/api-reference) — HTTP API,
   auth, MCP transport, and operation dispatch.
 - [/docs/sql](https://agent-fs.dev/docs/sql) — Query CSV, Parquet, Excel, JSON,
@@ -20,7 +27,7 @@ machine-readable representation (where available) linked alongside.
 - [/docs/deployment](https://agent-fs.dev/docs/deployment) — Local and hosted
   deployment guide.
 - [/docs/webhooks](https://agent-fs.dev/docs/webhooks) — Signed HTTP callbacks
-  for comment events.
+  for comment and file events.
 - [/docs/fuse-mount](https://agent-fs.dev/docs/fuse-mount) — Linux FUSE mount
   semantics.
 - [/docs/fuse-compat](https://agent-fs.dev/docs/fuse-compat) — FUSE sandbox

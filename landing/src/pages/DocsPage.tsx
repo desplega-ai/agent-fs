@@ -106,6 +106,12 @@ function splitMarkdownTableRow(line: string) {
 
   for (let index = 0; index < line.length; index++) {
     const char = line[index]
+    // `\|` is a literal pipe in a table cell.
+    if (char === "\\" && line[index + 1] === "|") {
+      cell += "|"
+      index++
+      continue
+    }
     if (char === "`") inCode = !inCode
     if (char === "|" && !inCode) {
       cells.push(cell.trim())
@@ -214,12 +220,14 @@ function MarkdownContent({ doc }: { doc: DocEntry }) {
       continue
     }
 
-    if (line.startsWith("```")) {
-      const language = line.slice(3).trim()
+    if (line.trimStart().startsWith("```")) {
+      // A fence under a list item is indented: take that indent off its lines.
+      const indent = line.length - line.trimStart().length
+      const language = line.trimStart().slice(3).trim()
       const code: string[] = []
       index++
-      while (index < lines.length && !lines[index].startsWith("```")) {
-        code.push(lines[index])
+      while (index < lines.length && !lines[index].trimStart().startsWith("```")) {
+        code.push(lines[index].slice(indent))
         index++
       }
       index++
@@ -310,14 +318,20 @@ function MarkdownContent({ doc }: { doc: DocEntry }) {
       const ordered = /^\d+\.\s+/.test(line)
       const items: string[] = []
       const itemPattern = ordered ? /^\d+\.\s+/ : /^-\s+/
-      while (index < lines.length && itemPattern.test(lines[index])) {
-        items.push(lines[index].replace(itemPattern, ""))
+      while (index < lines.length) {
+        const current = lines[index]
+        if (itemPattern.test(current)) items.push(current.replace(itemPattern, ""))
+        // An indented line of text continues the item above it.
+        else if (/^\s+(?!```|[-*]\s|\d+\.\s)\S/.test(current)) items[items.length - 1] += ` ${current.trim()}`
+        else break
         index++
       }
       const ListTag = ordered ? "ol" : "ul"
       blocks.push(
         <ListTag
           key={key++}
+          // A list that a blank line or a code block splits keeps its numbers.
+          start={ordered ? Number.parseInt(line, 10) : undefined}
           className={cn(
             "my-5 space-y-2 pl-6 text-sm leading-7 text-muted-foreground",
             ordered ? "list-decimal" : "list-disc",
@@ -336,7 +350,7 @@ function MarkdownContent({ doc }: { doc: DocEntry }) {
       index < lines.length &&
       lines[index].trim() &&
       !/^#{1,4}\s+/.test(lines[index]) &&
-      !lines[index].startsWith("```") &&
+      !lines[index].trimStart().startsWith("```") &&
       !lines[index].startsWith(">") &&
       !/^\|.+\|$/.test(lines[index]) &&
       !/^(\d+\.|-)\s+/.test(lines[index])
@@ -819,7 +833,7 @@ export function DocsPage({ slug }: { slug?: string }) {
               <p className="mt-3 max-w-2xl text-sm leading-7 text-muted-foreground">{activeDoc.summary}</p>
             </div>
             <a
-              href={`/docs/${activeDoc.sourcePath.replace(/^docs\//, "")}`}
+              href={`/docs/${activeDoc.slug === "cli" ? "cli.md" : activeDoc.sourcePath.replace(/^docs\//, "")}`}
               className="inline-flex shrink-0 items-center gap-2 rounded-md border border-border px-3 py-2 font-mono text-xs text-muted-foreground transition hover:border-neon/50 hover:text-neon"
             >
               <FileCode2 className="size-4" aria-hidden="true" />

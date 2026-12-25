@@ -21,7 +21,9 @@ Add to your `.mcp.json` (project-level or `~/.claude/.mcp.json` for global):
 }
 ```
 
-**Prerequisites**: The agent-fs daemon must be running (`agent-fs daemon start`). The `agent-fs mcp` command is a stdio-to-HTTP proxy that connects to the daemon's `/mcp` endpoint.
+**Prerequisites**: an agent-fs server must be running: the local daemon (`agent-fs daemon start`) or a remote one. The `agent-fs mcp` command is a stdio-to-HTTP proxy to the server's `/mcp` endpoint. Without the `env` block it uses `apiUrl` and `apiKey` from `~/.agent-fs/config.json`.
+
+The server speaks MCP over Streamable HTTP too, so a client with HTTP support can connect to `<server>/mcp` with an `Authorization: Bearer <api-key>` header and needs no local install.
 
 ### With embeddings
 
@@ -31,16 +33,18 @@ Supported providers: `OPENAI_API_KEY` (OpenAI), `GEMINI_API_KEY` (Google Gemini)
 
 ## Cursor
 
-Add to your Cursor MCP settings (Settings > MCP Servers):
+Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 
 ```json
 {
-  "agent-fs": {
-    "command": "agent-fs",
-    "args": ["mcp"],
-    "env": {
-      "AGENT_FS_API_URL": "http://localhost:7433",
-      "AGENT_FS_API_KEY": "your-api-key"
+  "mcpServers": {
+    "agent-fs": {
+      "command": "agent-fs",
+      "args": ["mcp"],
+      "env": {
+        "AGENT_FS_API_URL": "http://localhost:7433",
+        "AGENT_FS_API_KEY": "your-api-key"
+      }
     }
   }
 }
@@ -77,6 +81,7 @@ The server advertises tools via the standard MCP `tools/list` method.
 | `tree` | Recursively list all files and directories. Path defaults to `/` (root). Use `depth` to limit: folders at the limit are listed with empty `children`. |
 | `glob` | Find files by pattern. `*.md` matches root only; `**/*.md` matches recursively. Case-sensitive. |
 | `find` | Find files by approximate name. Ignores case and accents and takes words in any order. When no file has every word as typed, letters can be skipped. Best match first. |
+| `reveal` | The listing of every ancestor folder of a file, plus its `stat`. |
 
 ### File Management
 
@@ -98,9 +103,26 @@ The server advertises tools via the standard MCP `tools/list` method.
 
 | Tool | Description |
 |------|-------------|
-| `grep` | Regex search across file content via FTS5 index. |
-| `fts` | Full-text keyword search across all files using FTS5 tokens. |
-| `search` | Semantic search using natural language (requires embedding provider). |
+| `grep` | Regex search in the indexed content of a file or folder. |
+| `fts` | Full-text keyword search across all files. |
+| `search` | Hybrid search: meaning and keywords. Keyword only without an embedding provider. |
+| `vec-search` | Search by meaning only (needs an embedding provider). |
+
+### SQL and large files
+
+| Tool | Description |
+|------|-------------|
+| `sql` | DuckDB SQL over stored CSV, Parquet, Excel, JSON and SQLite files. See [SQL queries](./sql.md). |
+| `upload-start`, `upload-part-url`, `upload-finish`, `upload-abort` | Upload a file up to 5 GiB straight to S3. Not available on local storage. |
+
+### Sharing
+
+| Tool | Description |
+|------|-------------|
+| `signed-url` | A temporary download URL. |
+| `share-create` | A public link to a file, or an HTML site from a folder. |
+| `share-revoke` | Turn off share links. |
+| `share-list` | List share links, without the links themselves. |
 
 ### Maintenance
 
@@ -119,7 +141,13 @@ The server advertises tools via the standard MCP `tools/list` method.
 | `comment-update` | Update a comment's body (author only). |
 | `comment-delete` | Soft-delete a comment (author only). |
 | `comment-resolve` | Resolve or reopen a root comment. |
+| `comment-notification-list` | List your comment and mention notifications. |
+| `comment-notification-read` | Mark notifications as read. |
 | `drive-members` | List the active drive's member emails and display names. |
+
+### Webhooks
+
+`webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries` and `webhook-redeliver` manage signed HTTP callbacks. They need drive or org `admin`. See [Webhooks](./webhooks.md).
 
 ### Favorites
 
@@ -136,8 +164,12 @@ Favorites are per user: the tools act on the authenticated user's own stars in t
 | Tool | Description |
 |------|-------------|
 | `whoami` | Get current user identity, org memberships, and drive roles. Lists only drives you're an explicit member of. |
+| `health` | Check the database, storage, embeddings and version. |
+| `profile-get`, `profile-set` | Read your profile or set your display name. |
 | `member-list` | List members of the current org, or of a drive in the current org via `driveId`. |
-| `member-invite` | Invite an existing agent-fs user to the current org by email. Optional `drives: [{ driveId, role }]` grants exactly those drives; omitted, the user gets the default drive with the org role. Grants only raise: the returned `role` and `drives` are what they hold afterwards. |
+| `member-invite` | Invite someone to the current org by email. Optional `drives: [{ driveId, role }]` grants exactly those drives; omitted, the user gets the default drive with the org role. A person not yet in the org gets a pending invite (`status: "pending"` with a `token`) and joins when they accept it. |
+| `member-invites` | List pending invites, or revoke one with `revokeId`. |
+| `invite-accept` | Accept an invite sent to your email. |
 | `member-add` | Add an existing org member to a drive in the current org (`email`, `driveId`, `role`). Raise-only: a role they already hold is never lowered, and the result carries the role they end up with. To lower it, use `member-update-role`. |
 | `member-update-role` | Update a member's org role, or drive role via `driveId`. |
 | `member-remove` | Remove a member from the current org (cascades to drives), or from one drive via `driveId`. |
@@ -146,19 +178,20 @@ Member tools are admin-gated, mirroring the HTTP member routes: org-scoped calls
 
 ## Which Search Tool Should I Use?
 
-agent-fs has three search tools for different use cases:
+agent-fs has four search tools for different use cases:
 
 | Tool | Use When | Example |
 |------|----------|---------|
 | `grep` | You know the exact text or pattern | `grep --pattern "TODO"` |
 | `fts` | You know keywords but not exact text | `fts --query "authentication middleware"` |
 | `search` | You want to find by meaning/concept | `search --query "how does auth work?"` |
+| `vec-search` | You want conceptual matches only | `vec-search --query "session handling"` |
 
 **`grep`** is fastest — it uses regex against the FTS5 index. Use for exact strings, patterns, variable names.
 
 **`fts`** is keyword-based full-text search. Use when you know relevant terms but not the exact phrasing. Supports FTS5 query syntax (AND, OR, NOT, phrases).
 
-**`search`** is semantic/vector search. Use when you want to find files by meaning, not keywords. Requires an embedding provider (OpenAI, Gemini, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Best for questions like "files related to user authentication" where keyword matching would miss relevant results.
+**`search`** is hybrid search. Use it when you want to find files by meaning, not only keywords. Meaning needs an embedding provider (OpenAI, Gemini, OpenRouter, Cheaper Inference, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Best for questions like "files related to user authentication" where keyword matching would miss relevant results.
 
 ## Environment Variables
 
@@ -166,15 +199,15 @@ agent-fs has three search tools for different use cases:
 |----------|-------------|----------|
 | `AGENT_FS_API_URL` | Server URL (e.g., `http://localhost:7433`). Needs `AGENT_FS_API_KEY` too; the key saved in config only goes to the saved `apiUrl` or the configured `server.host`/`server.port` | For remote mode |
 | `AGENT_FS_API_KEY` | API key for authentication | For remote mode |
-| `AGENT_FS_HOME` | Data directory (default: `~/.agent-fs`) | No |
-| `OPENAI_API_KEY` | OpenAI API key for embeddings | For semantic search |
-| `GEMINI_API_KEY` | Google Gemini API key for embeddings | For semantic search |
+| `AGENT_FS_HOME` | Config directory (default: `~/.agent-fs`) | No |
+
+The proxy reads no other client setting: it does not send `apiHeaders`, `AGENT_FS_API_HEADERS` or `AGENT_FS_SOURCE`. These go in the client's `env` block. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
 
 ## Troubleshooting
 
 ### "No embedding provider configured"
 
-Semantic search (`search` tool) requires an embedding provider. Set `OPENAI_API_KEY` or `GEMINI_API_KEY` in your MCP config's `env` block, or configure a provider in `~/.agent-fs/config.json`.
+Semantic search needs an embedding provider on the server. Set `OPENAI_API_KEY` or `GEMINI_API_KEY` in the server's environment, or configure a provider in its `config.json`, then restart it.
 
 ### "Cannot connect to agent-fs"
 

@@ -1,6 +1,6 @@
 # Deployment Guide
 
-Four deployment scenarios, from simplest to most complex.
+Four deployment scenarios, from simplest to most complex. New to agent-fs? Start with [Getting started](./getting-started.md).
 
 ## 1. Single Developer, Local
 
@@ -8,8 +8,8 @@ Everything runs on your machine. SQLite for metadata, MinIO (Docker) for file st
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) v1.2+
-- [Docker](https://docker.com) (for MinIO)
+- [Bun](https://bun.sh) 1.4.0 or newer
+- [Docker](https://docker.com) (for MinIO). Without Docker, use `agent-fs onboard --filesystem`
 
 ### Setup
 
@@ -20,8 +20,11 @@ bun add -g @desplega.ai/agent-fs
 # Initialize (starts MinIO container, creates DB, registers local user)
 agent-fs init --local
 
+# Start the server. init does not start it
+agent-fs daemon start
+
 # Verify
-agent-fs config show
+agent-fs config validate
 agent-fs write /hello.md --content "Hello from agent-fs"
 agent-fs cat /hello.md
 ```
@@ -39,7 +42,7 @@ agent-fs daemon status  # Check if running
 agent-fs daemon stop    # Stop daemon
 ```
 
-The daemon serves both the HTTP REST API and the MCP endpoint on `127.0.0.1:7433`. The CLI and `agent-fs mcp` proxy both require a running daemon.
+The daemon serves both the HTTP REST API and the MCP endpoint on `127.0.0.1:7433`. The CLI and the `agent-fs mcp` proxy both need a running server.
 
 ## 2. Single Developer, Remote S3
 
@@ -50,15 +53,23 @@ agent-fs talks to every remote store through its S3 client (AWS SDK v3), so a st
 ### Setup
 
 ```bash
-agent-fs init --local
+agent-fs onboard --s3-endpoint "https://<s3-host>" --s3-bucket "agent-fs" \
+  --s3-access-key "<your-access-key>" --s3-secret-key "<your-secret-key>"
 
-# Then configure remote S3
+# Or change an existing install
+agent-fs config set s3.provider s3
 agent-fs config set s3.endpoint "https://<account-id>.r2.cloudflarestorage.com"
 agent-fs config set s3.bucket "agent-fs"
 agent-fs config set s3.accessKeyId "<your-access-key>"
 agent-fs config set s3.secretAccessKey "<your-secret-key>"
 agent-fs config set s3.region "auto"
+
+# Restart to apply
+agent-fs daemon stop
+agent-fs daemon start
 ```
+
+The bucket must already exist: agent-fs does not create it. An install made with `onboard --filesystem` needs the `s3.provider` line, or files keep going to local disk. Files already stored there are not copied to the bucket.
 
 ### AWS without a key pair
 
@@ -81,20 +92,22 @@ agent-fs daemon start
 
 ### S3 Provider Notes
 
-| Provider | `endpoint` | `region` | `forcePathStyle` |
-|----------|-----------|----------|------------------|
-| **MinIO** (local) | `http://localhost:9000` | `us-east-1` | `true` |
-| **Cloudflare R2** | `https://<account>.r2.cloudflarestorage.com` | `auto` | `true` |
-| **AWS S3** | `https://s3.<region>.amazonaws.com` | your region | `false` |
-| **DigitalOcean Spaces** | `https://<region>.digitaloceanspaces.com` | your region | `false` |
-| **Tigris** | `https://t3.storage.dev` | `auto` | `false` |
-| **Bunny Storage** (S3 API, preview) | `https://<region>-s3.storage.bunnycdn.com` | your region code (e.g. `de`) | `true` |
+| Provider | `endpoint` | `region` |
+|----------|-----------|----------|
+| **MinIO** (local) | `http://localhost:9000` | `us-east-1` |
+| **Cloudflare R2** | `https://<account>.r2.cloudflarestorage.com` | `auto` |
+| **AWS S3** | `https://s3.<region>.amazonaws.com` | your region |
+| **DigitalOcean Spaces** | `https://<region>.digitaloceanspaces.com` | your region |
+| **Tigris** | `https://t3.storage.dev` | `auto` |
+| **Bunny Storage** (S3 API, preview) | `https://<region>-s3.storage.bunnycdn.com` | your region code (e.g. `de`) |
+
+agent-fs always uses path-style URLs (`<endpoint>/<bucket>/<key>`). There is no setting for it.
 
 These rows come from each provider's S3 documentation: [Tigris](https://www.tigrisdata.com/docs/sdks/s3/aws-js-sdk/), [Bunny Storage](https://bunny.net/docs/storage/s3). Bunny Storage enables its S3 API only on a new storage zone and does not support object versioning, so there `revert` returns `UNSUPPORTED_OPERATION` and `diff` falls back to the stored change summary. Tigris is the default storage for the [Fly.io deploy](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md).
 
 ### S3 Versioning
 
-Enable S3 versioning on your bucket for full `diff` and `revert` support. Without versioning, these operations degrade (no content-level diffs, revert creates from latest only).
+Enable S3 versioning on your bucket for full `diff` and `revert` support. Without versioning, `revert` fails with `UNSUPPORTED_OPERATION` and `diff` returns the stored change summary instead of comparing content. With `S3_ENABLE_VERSIONING=true`, the server turns versioning on at start.
 
 ```bash
 # AWS
@@ -113,10 +126,12 @@ Deploy the HTTP server so multiple developers or agents can share the same files
 ```bash
 # On the server
 agent-fs init --local
-agent-fs server --host 0.0.0.0 --port 7433
+SERVER_HOST=0.0.0.0 SERVER_PORT=7433 agent-fs server
 ```
 
-> **Important**: The default bind address is `127.0.0.1` (localhost only). Use `--host 0.0.0.0` to accept external connections.
+> **Important**: The default bind address is `127.0.0.1` (localhost only). Set `SERVER_HOST=0.0.0.0` to accept external connections. `agent-fs server` takes no flags.
+
+Containers, Fly.io, images and every server variable: [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md).
 
 ### Register users
 
@@ -125,7 +140,7 @@ agent-fs server --host 0.0.0.0 --port 7433
 curl -X POST http://your-server:7433/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email": "alice@example.com"}'
-# Returns: { "apiKey": "..." }
+# Returns: { "apiKey": "...", "userId": "...", "orgId": "...", "driveId": "..." }
 ```
 
 ### Client configuration
@@ -133,8 +148,8 @@ curl -X POST http://your-server:7433/auth/register \
 Each team member configures their CLI or MCP client:
 
 ```bash
-agent-fs config set api.url "http://your-server:7433"
-agent-fs config set api.key "<their-api-key>"
+agent-fs config set apiUrl "http://your-server:7433"
+agent-fs config set apiKey "<their-api-key>"
 ```
 
 Or via environment variables:
@@ -183,11 +198,11 @@ Agent C (custom)     ───┘        :7433
 
 ```bash
 # Register agents
-curl -X POST http://agent-fs:7433/auth/register -d '{"email": "agent-a@agents.local"}'
-curl -X POST http://agent-fs:7433/auth/register -d '{"email": "agent-b@agents.local"}'
+curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/json" -d '{"email": "agent-a@agents.local"}'
+curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/json" -d '{"email": "agent-b@agents.local"}'
 ```
 
-The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. See [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) for the requirements, the copy command and the differences.
+The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. See [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) for the requirements, the copy command, backup and the differences.
 
 Each agent gets its own identity, so file operations are attributed to the agent that performed them. Use `log` to see who wrote what.
 
@@ -305,11 +320,10 @@ The config file lives at `~/.agent-fs/config.json` (or `$AGENT_FS_HOME/config.js
 {
   "s3": {
     "endpoint": "http://localhost:9000",
-    "bucket": "agent-fs",
+    "bucket": "agentfs",
     "region": "us-east-1",
     "accessKeyId": "minioadmin",
-    "secretAccessKey": "minioadmin",
-    "forcePathStyle": true
+    "secretAccessKey": "minioadmin"
   },
   "embedding": {
     "provider": "openai",
@@ -322,6 +336,28 @@ The config file lives at `~/.agent-fs/config.json` (or `$AGENT_FS_HOME/config.js
   }
 }
 ```
+
+`agent-fs config set <key> <value>` writes one key, with the dot names below. A value that parses as JSON is stored as that type, so `config set server.cors.origins '["https://app.example.com"]'` works. `config set` does not check the key name. A key under a section that the defaults do not have (`server.shareRateLimit`, `server.siteRateLimit`, `server.presenceRateLimit`, `server.registerRateLimit`) needs the whole object, for example `config set server.shareRateLimit '{"requestsPerMinute":300}'`.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `s3.provider` | `minio` | `local` stores files on disk. Any other value uses the S3 API |
+| `s3.root` | `<home>/storage` | Folder for the `local` provider |
+| `s3.endpoint`, `s3.bucket`, `s3.region` | `http://localhost:9000`, `agentfs`, `us-east-1` | S3 location |
+| `s3.publicEndpoint` | `s3.endpoint` | Endpoint that clients reach, used in presigned URLs |
+| `s3.accessKeyId`, `s3.secretAccessKey` | empty | Empty uses the AWS default credential chain |
+| `embedding.provider`, `embedding.model`, `embedding.apiKey` | `local`, empty, empty | See [Embedding Providers](#embedding-providers) |
+| `server.host`, `server.port` | `127.0.0.1`, `7433` | Where the server listens |
+| `server.publicUrl` | from the request | Public address for share links |
+| `server.cors.origins` | `["*"]` | Allowed browser origins |
+| `server.rateLimit.requestsPerMinute` | `3000` | Per API key. `0` turns it off |
+| `server.presenceRateLimit.requestsPerMinute`, `server.shareRateLimit.requestsPerMinute`, `server.siteRateLimit.requestsPerMinute`, `server.registerRateLimit.requestsPerMinute` | `1200`, `120`, `600`, `120` | Limits for single route groups |
+| `auth.apiKey` | empty | Key that `onboard` and `auth register` save for the CLI |
+| `apiUrl`, `apiKey`, `apiHeaders` | unset | Remote server the CLI talks to. `apiKey` wins over `auth.apiKey`. An empty `apiUrl` is not "unset": remove the line |
+| `defaultOrg`, `defaultDrive` | unset | Saved by `org switch` and `drive switch` |
+| `appUrl` | unset | Web app address for `appUrl` fields and links |
+
+Environment variables win over this file, except `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID`, which apply only when `defaultOrg` and `defaultDrive` are unset. The full list is in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
 
 ## Upgrading
 

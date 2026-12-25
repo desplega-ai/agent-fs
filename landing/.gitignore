@@ -15,6 +15,7 @@ dist-ssr
 # Generated at build time by scripts/generate-markdown.ts
 public/md/
 public/llms.txt
+public/docs/
 
 # Editor directories and files
 .vscode/*

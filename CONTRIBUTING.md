@@ -18,7 +18,7 @@ Thanks for your interest in contributing to Agent FS!
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) v1.2+
+- [Bun](https://bun.sh) 1.4.0 or newer
 - Git
 
 ### Install Dependencies
@@ -71,11 +71,20 @@ Run this before committing to catch type errors early.
 ```
 agent-fs/
 ├── packages/
-│   ├── core/           # Core library — storage, search, identity, database
-│   ├── cli/            # CLI binary (agent-fs)
-│   ├── mcp/            # MCP server integration
-│   └── server/         # HTTP server (Hono)
-├── scripts/            # Release scripts
+│   ├── core/              # Core library: ops, storage adapters, search, identity
+│   ├── cli/               # CLI binary (agent-fs)
+│   ├── mcp/               # MCP server integration
+│   ├── server/            # HTTP server (Hono)
+│   ├── storage/           # Shared database schema and transactions
+│   ├── storage-sqlite/    # SQLite engine
+│   ├── storage-postgres/  # Postgres engine
+│   ├── just-bash/         # just-bash filesystem adapter
+│   └── fuse-helper*/      # Linux FUSE helper (Rust) and its npm binaries
+├── docs/               # User docs, rendered on agent-fs.dev
+├── landing/            # agent-fs.dev (pnpm)
+├── live/               # live.agent-fs.dev (pnpm)
+├── skills/             # Agent skill, printed by `agent-fs docs`
+├── scripts/            # Release, E2E and benchmark scripts
 ├── package.json        # Workspace root
 └── tsconfig.json
 ```

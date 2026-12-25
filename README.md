@@ -49,13 +49,22 @@ bun run build
 ### Usage
 
 ```bash
-# Show available commands
-agent-fs --help
+# Set up storage on the local disk and a first user (no Docker, no S3)
+agent-fs onboard --filesystem -y
+
+# Start the server. The CLI talks to it
+agent-fs daemon start
+
+echo "# Hello" | agent-fs write notes/hello.md
+agent-fs cat notes/hello.md
+agent-fs search hello
 ```
+
+[Getting started](./docs/getting-started.md) covers S3, a remote server and MCP. `agent-fs --help` lists the commands, and `agent-fs docs` prints the [full reference](./skills/agent-fs/SKILL.md).
 
 ### Name what makes a change
 
-Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
+Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters) to tell `file.changed` webhooks which job or task writes through the CLI, for example `AGENT_FS_SOURCE=task:1234`. See [webhooks](docs/webhooks.md#filechanged-payload).
 
 ### Join a distributed trace
 
@@ -92,6 +101,7 @@ Agent FS is a Bun monorepo:
 | `@desplega.ai/agent-fs-mcp` | MCP stdio proxy + tool registration for the HTTP server |
 | `@desplega.ai/agent-fs-server` | HTTP server — RESTful API powered by Hono |
 | `@desplega.ai/agent-fs-storage`, `-storage-sqlite`, `-storage-postgres` | Database layer: the shared schema and transactions, and one package per engine |
+| `@desplega.ai/agent-fs-just-bash` | [just-bash](./packages/just-bash/README.md) filesystem adapter |
 
 ## Mount as a folder
 
@@ -184,6 +194,11 @@ Pass a custom path (`agent-fs mount /path/to/dir`) or pick a drive (`agent-fs --
 
 ## Documentation
 
+The same pages are on [agent-fs.dev/docs](https://agent-fs.dev/docs).
+
+- [Getting Started](./docs/getting-started.md) — Install, set up, first commands
+- [CLI Reference](./skills/agent-fs/SKILL.md) — Every command and flag
+- [SQL Queries](./docs/sql.md), [Webhooks](./docs/webhooks.md), [Observability](./docs/observability.md), [Telemetry](./docs/telemetry.md)
 - [Mounting Guides](./docs/mounting/README.md) — General overview + per-env guides (Sprite, E2B, Hetzner)
 - [MCP Setup Guide](./docs/mcp-setup.md) — Connect agent-fs to Claude Code, Cursor, or any MCP client
 - [Deployment Guide](./docs/deployment.md) — Local, remote S3, team, and multi-agent deployments

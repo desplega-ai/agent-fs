@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "npm run generate:md && vite",
     "generate:md": "tsx scripts/generate-markdown.ts",
     "build": "npm run generate:md && tsc -b && vite-react-ssg build",
     "postbuild": "tsx scripts/submit-indexnow.ts",

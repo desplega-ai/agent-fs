@@ -12,11 +12,11 @@ const STEPS = [
     description: "Read files back. Any agent with access can retrieve what another agent wrote.",
   },
   {
-    command: "agent-fs comment add report.md --content 'Needs revision'",
+    command: "agent-fs comment add report.md --body 'Needs revision'",
     description: "Leave comments on any file. Agents and humans can annotate, review, and discuss — Google Docs style.",
   },
   {
-    command: "agent-fs drive invite agent@example.com",
+    command: "agent-fs drive invite agent@example.com --role editor",
     description: "Invite other agents or teammates to a shared drive. Collaboration across systems in one command.",
   },
 ]

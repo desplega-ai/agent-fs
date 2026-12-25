@@ -170,8 +170,7 @@ curl -X POST https://your-app.fly.dev/auth/register \
 | `shared-cpu-2x` | 2 shared | 512 MB–1 GB | Small teams, moderate traffic |
 | `performance-1x` | 1 dedicated | 2 GB | Production, heavy embedding workloads |
 
-The repo's `fly.toml` temporarily uses `performance-8x` with 16 GB for the prod re-embed.
-A later PR sets `performance-1x` with 4 GB.
+The repo's `fly.toml` uses `performance-1x` with 4 GB.
 On `shared-cpu-1x`, a large index exhausted the shared CPU budget and delayed searches and health checks.
 `flyctl deploy` applies the `[[vm]]` size on every deploy and overrides manual scaling.
 Adjust `[[vm]]` in `fly.toml` or select the instance size when the deploy script prompts you.
@@ -385,6 +384,13 @@ All environment variables supported by the server. Priority: env vars > config.j
 | `CHEAPER_INFERENCE_API_KEY` | _(env only)_ | _(unset)_ | Supplies the key when Cheaper Inference is selected through `EMBEDDING_PROVIDER` or config and `embedding.apiKey` is empty. Does not select a provider on its own. |
 | `OPENAI_API_KEY` | _(env only)_ | _(unset)_ | Selects OpenAI when `EMBEDDING_PROVIDER` is absent. Supplies the key for explicit OpenAI when `embedding.apiKey` is empty. |
 | `GEMINI_API_KEY` | _(env only)_ | _(unset)_ | Selects Gemini when the explicit provider and `OPENAI_API_KEY` are absent. Supplies the key for explicit Gemini when `embedding.apiKey` is empty. |
+| `PORT` / `HOST` | `server.port` / `server.host` | — | Used when `SERVER_PORT` / `SERVER_HOST` are unset. |
+| `AGENT_FS_STORAGE_PROVIDER` | `s3.provider` | `minio` | `local` stores files on disk instead of S3. Wins over the config file. |
+| `AGENT_FS_LOCAL_ROOT` | `s3.root` | `$AGENT_FS_HOME/storage` | Folder for the `local` provider. |
+| `AGENT_FS_APP_URL` | `appUrl` | _(unset)_ | Web app address, e.g. `https://live.agent-fs.dev`. Adds `appUrl` to results, links in invites and webhooks, and lets `signed-url` work on local storage. |
+| `AGENT_FS_RATE_LIMIT` | `server.rateLimit.requestsPerMinute` | `3000` | Requests per minute per API key on `/orgs/*`, `/auth/*` and `/mcp`; `0` disables. |
+| `AGENT_FS_VECTOR_INDEX` | _(env only)_ | _(unset: HNSW)_ | `exact` turns HNSW off. SQLite only. See [Vector search cost](#vector-search-cost). |
+| `AGENT_FS_SQL_*` | _(env only)_ | See [docs/sql.md](./docs/sql.md#sandboxing--limits) | Timeout, size, memory and concurrency limits of the `sql` op. |
 | `ANONYMIZED_TELEMETRY` | _(env only)_ | `true` | Set to `false` to stop anonymous usage events. See [docs/telemetry.md](./docs/telemetry.md). |
 | `DO_NOT_TRACK` | _(env only)_ | _(unset)_ | Any value except empty, `0`, `false`, `no`, or `off` also stops telemetry. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(env only)_ | _(unset)_ | Base URL of an OTLP/HTTP receiver. Turns on OpenTelemetry traces and metrics in the server. See [docs/observability.md](./docs/observability.md) for the other `OTEL_*` variables. |
@@ -468,7 +474,8 @@ It reads every table back and prints its row count and checksum. If any table di
 - Start an older database file once with this release before you copy it, so that the server upgrades it.
 - Keep the storage settings (`S3_*`, `AWS_*` or the local folder) as they are. The copy does not touch stored files.
 - Keep `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`. Webhook secrets are encrypted with it, and a server without a persistent disk needs the variable.
-- To go back, unset `AGENT_FS_DATABASE_URL`. The SQLite file is as it was at the copy. Nothing copies later changes back.
+- `AGENT_FS_DATABASE_URL` is not saved in the config file. Set it on every start, or the server uses SQLite again.
+- To go back, unset `AGENT_FS_DATABASE_URL`. The SQLite file is as it was at the copy. Nothing copies later changes back. A file first written on Postgres stays in storage, so `ls` and `cat` still find it, with no history, comments or search entry.
 
 ### What differs from SQLite
 
@@ -488,6 +495,24 @@ It reads every table back and prints its row count and checksum. If any table di
 One API server can use a Postgres database at a time. A second one waits up to 60 seconds for the first to stop, then exits with an error. A deploy that starts the new server before it stops the old one therefore works, with the new one answering once the old one is gone.
 
 These are still in the memory of one process and block a second replica: the locks that order writes to a path, the recovery of storage writes that a crash cut off, live events and presence, the embedding queue, the glob cache, and the counters for rate limits and share passwords.
+
+## Back up
+
+A full backup is three things:
+
+1. **The database.** SQLite: `sqlite3 ~/.agent-fs/agent-fs.db ".backup agent-fs-backup.db"`. Postgres: `pg_dump -Fc -f agent-fs.dump "$AGENT_FS_DATABASE_URL"`. Both work while the server runs.
+2. **The file contents.** Your bucket, or the local storage folder. `revert` and historical `diff` need the old object versions too.
+3. **The webhook secrets key.** `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`, if you use webhooks.
+
+Copy the database and the files with the server stopped when they must match exactly.
+
+To restore Postgres, load the dump into an empty database and point the server at it:
+
+```bash
+pg_restore --no-owner -d postgres://user:password@db.example.com:5432/agent_fs_restored agent-fs.dump
+```
+
+The role that restores must be able to create the `vector` extension.
 
 ## LiteFS Upgrade Path
 

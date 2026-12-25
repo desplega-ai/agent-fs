@@ -215,7 +215,7 @@ async function registerCommands(only?: string): Promise<void> {
     })
   );
   await add("server", () =>
-    new Command("server").description("Run server in foreground (dev mode)").action(async () => {
+    new Command("server").description("Run the server in the foreground").action(async () => {
       await import("@/server/index.js");
     })
   );

@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils"
 const CLI_LINES = [
   "bun add -g @desplega.ai/agent-fs",
   "agent-fs onboard",
+  "agent-fs daemon start",
   'agent-fs write hello.md --content "# Hello from an agent"',
 ]
 
