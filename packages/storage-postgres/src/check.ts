@@ -208,14 +208,15 @@ async function targetProblem(tx: SQL, tables: Set<string>): Promise<Check | unde
  * Two open sessions always have two server processes, and get the settings that `connect` sends.
  * A pooler can share one process between sessions, or drop the settings.
  */
-async function checkSession(first: SQL, second: SQL): Promise<Check> {
+export async function checkSession(first: SQL, second: SQL): Promise<Check> {
   const name = "Direct connection";
   const fix = "Use the address of the Postgres server itself, not of the pooler";
   const seen = [new Set<number>(), new Set<number>()];
+  // The first session asks twice in a row: a pooler that rotates two processes then gives it both.
   for (let i = 0; i < 5; i++) {
-    for (const [n, session] of [first, second].entries()) seen[n].add((await session`SELECT pg_backend_pid() AS pid`)[0].pid);
+    for (const [n, session] of [[0, first], [0, first], [1, second]] as const) seen[n].add((await session`SELECT pg_backend_pid() AS pid`)[0].pid);
   }
-  if (new Set([...seen[0], ...seen[1]]).size !== 2 || seen[0].size !== 1) {
+  if (new Set([...seen[0], ...seen[1]]).size !== 2 || seen[0].size !== 1 || seen[1].size !== 1) {
     const detail = "sessions share server processes: this is a pooler in transaction mode. The lock that keeps a second agent-fs server out does not work there";
     return { status: "fail", name, detail, fix };
   }

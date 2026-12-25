@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { checkPostgres, holdServerLock, openPostgresDatabase } from "@/storage-postgres";
+import { checkSession } from "@/storage-postgres/check";
 import { currentCopyTables } from "@/storage-sqlite";
 import { createUser } from "../../identity/users.js";
 import { withEmptyDatabase } from "../../test-postgres.js";
@@ -89,4 +90,20 @@ describe.skipIf(!onPostgres)("the check before a move to Postgres", () => {
     expect(checks[0]).toMatchObject({ status: "fail", name: "Connection" });
     expect(JSON.stringify(checks)).not.toContain("hunter2");
   });
+});
+
+test("the check before a move to Postgres sees a pooler that moves sessions between server processes", async () => {
+  /** A session that gets its process from `pid`, and keeps the settings of agent-fs. */
+  const session = (pid: () => number) => (async () => [{ pid: pid(), setting: "relaxed_order" }]) as unknown as SQL;
+  const status = async (first: () => number, second: () => number) => (await checkSession(session(first), session(second))).status;
+  const rotate = () => {
+    let query = 0;
+    return () => 1 + (query++ % 2);
+  };
+
+  expect(await status(() => 1, () => 2)).toBe("pass");
+  expect(await status(() => 1, () => 1)).toBe("fail");
+  expect(await status(() => 1, rotate())).toBe("fail");
+  const both = rotate();
+  expect(await status(both, both)).toBe("fail");
 });
