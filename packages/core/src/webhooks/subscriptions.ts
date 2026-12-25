@@ -4,7 +4,7 @@
 // "viewer" in OP_ROLES). These helpers enforce the real rule: a drive hook
 // needs drive admin (an org admin passes too), an org hook needs org admin.
 
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError } from "../errors.js";
@@ -49,11 +49,11 @@ export function isWebhookWorkerEnabled(env: NodeJS.ProcessEnv = process.env): bo
  * Throw PermissionDeniedError unless the caller may manage hooks of `scope`:
  * drive admin or org admin for `"drive"`, org admin for `"org"`.
  */
-export function authorizeWebhookScope(ctx: OpContext, scope: WebhookScope): void {
+export async function authorizeWebhookScope(ctx: OpContext, scope: WebhookScope): Promise<void> {
   if (scope === "drive") {
-    requireDriveAdmin(ctx.db, { userId: ctx.userId, driveId: ctx.driveId });
+    await requireDriveAdmin(ctx.db, { userId: ctx.userId, driveId: ctx.driveId });
   } else {
-    requireOrgRole(ctx.db, { userId: ctx.userId, orgId: ctx.orgId, requiredRole: "admin" });
+    await requireOrgRole(ctx.db, { userId: ctx.userId, orgId: ctx.orgId, requiredRole: "admin" });
   }
 }
 
@@ -67,9 +67,9 @@ export function scopeOf(row: Pick<WebhookSubscriptionRow, "driveId">): WebhookSc
  * belong to `ctx.driveId`. Anything else is NotFoundError, the same as a
  * missing id, so ids are no cross-tenant oracle.
  */
-export function getScopedSubscription(ctx: OpContext, id: string): WebhookSubscriptionRow {
+export async function getScopedSubscription(ctx: OpContext, id: string): Promise<WebhookSubscriptionRow> {
   const s = schema.webhookSubscriptions;
-  const row = ctx.db
+  const row = await ctx.db
     .select()
     .from(s)
     .where(
@@ -81,7 +81,7 @@ export function getScopedSubscription(ctx: OpContext, id: string): WebhookSubscr
       suggestion: "Run webhook-list to see the hooks of this drive and org",
     });
   }
-  authorizeWebhookScope(ctx, scopeOf(row));
+  await authorizeWebhookScope(ctx, scopeOf(row));
   return row;
 }
 
@@ -128,14 +128,14 @@ export function toPublic(
  * delivery is sent from here on; once this has committed, the caller marks them
  * failed with `failPendingDeliveries`.
  */
-export function disableSubscription(
+export async function disableSubscription(
   db: DB,
   id: string,
   reason: WebhookDisabledReason,
   now: Date = new Date()
-): void {
+): Promise<void> {
   const s = schema.webhookSubscriptions;
-  db.update(s)
+  await db.update(s)
     .set({ enabled: false, disabledReason: reason, disabledAt: now, updatedAt: now })
     .where(and(eq(s.id, id), eq(s.enabled, true)))
     .run();
@@ -151,31 +151,37 @@ export const DELIVERY_BATCH = 500;
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
- * Ask this in the same turn, before the statements below. As a condition inside
- * them, SQLite tests it per row, and an enabled hook costs a walk of its whole history.
+ * Ask this before the statements below, in the same transaction. As a condition
+ * inside them, SQLite tests it per row, and an enabled hook costs a walk of its whole history.
  */
-export const isDisabled = (db: DB, id: string): boolean =>
-  db.$client.query("SELECT 1 FROM webhook_subscriptions WHERE id = ? AND enabled = 0").get(id) !== null;
+export async function isDisabled(db: DB, id: string): Promise<boolean> {
+  const s = schema.webhookSubscriptions;
+  return (await db.select({ id: s.id }).from(s).where(and(eq(s.id, id), eq(s.enabled, false))).get()) !== undefined;
+}
 
 // A batch is a range of created_at, so rows created in the same millisecond stay
 // together. Named index: the planner could walk another hook's rows instead.
-export const FAIL_BATCH_END_SQL = `SELECT created_at AS at
-   FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
-  WHERE subscription_id = $sub AND created_at > $after
-  ORDER BY created_at LIMIT 1 OFFSET ${DELIVERY_BATCH - 1}`;
+export const failBatchEndSql = (db: DB, id: string, after: number): SQL =>
+  sql`SELECT created_at AS at
+   FROM webhook_deliveries ${db.useIndex("idx_webhook_deliveries_sub")}
+  WHERE subscription_id = ${id} AND created_at > ${after}
+  ORDER BY created_at LIMIT 1 OFFSET ${sql.raw(String(DELIVERY_BATCH - 1))}`;
 
-const FAIL_ROW = "SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL";
+const FAIL_ROW = sql`SET status = 'failed', last_error = 'subscription disabled', lease_until = NULL`;
 
-export const FAIL_BATCH_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_sub ${FAIL_ROW}
-  WHERE subscription_id = $sub AND created_at > $after AND created_at <= $end AND status = 'pending'`;
+export const failBatchSql = (db: DB, id: string, after: number, end: number): SQL =>
+  sql`UPDATE webhook_deliveries ${db.useIndex("idx_webhook_deliveries_sub")} ${FAIL_ROW}
+  WHERE subscription_id = ${id} AND created_at > ${after} AND created_at <= ${end} AND status = 'pending'`;
 
 // This index holds pending rows only, so the hook's old deliveries cost nothing.
-export const FAIL_LEFTOVERS_SQL = `UPDATE webhook_deliveries INDEXED BY idx_webhook_deliveries_due ${FAIL_ROW}
-  WHERE subscription_id = $sub AND status = 'pending'`;
+export const failLeftoversSql = (db: DB, id: string): SQL =>
+  sql`UPDATE webhook_deliveries ${db.useIndex("idx_webhook_deliveries_due")} ${FAIL_ROW}
+  WHERE subscription_id = ${id} AND status = 'pending'`;
 
-export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
-    SELECT rowid FROM webhook_deliveries INDEXED BY idx_webhook_deliveries_sub
-     WHERE subscription_id = $sub LIMIT ${DELIVERY_BATCH})`;
+const deleteBatchSql = (db: DB, id: string): SQL =>
+  sql`DELETE FROM webhook_deliveries WHERE id IN (
+    SELECT id FROM webhook_deliveries ${db.useIndex("idx_webhook_deliveries_sub")}
+     WHERE subscription_id = ${id} LIMIT ${sql.raw(String(DELIVERY_BATCH))})`;
 
 /**
  * Fail the pending deliveries of a disabled subscription (`last_error =
@@ -184,14 +190,17 @@ export const DELETE_BATCH_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
  * a run that was cut short.
  */
 export async function failPendingDeliveries(db: DB, id: string, signal?: AbortSignal): Promise<void> {
-  const raw = db.$client;
-  for (let after = -1; isDisabled(db, id); ) {
-    const last = raw.query(FAIL_BATCH_END_SQL).get({ $sub: id, $after: after }) as { at: number } | null;
-    raw.query(FAIL_BATCH_SQL).run({ $sub: id, $after: after, $end: last?.at ?? Number.MAX_SAFE_INTEGER });
+  for (let after = -1; !signal?.aborted; ) {
+    // One transaction: an enable in between would lose the deliveries queued after it.
+    const last = await db.transaction(async (tx) => {
+      if (!(await isDisabled(tx, id))) return undefined;
+      const end = await tx.get<{ at: number } | undefined>(failBatchEndSql(tx, id, after));
+      await tx.run(failBatchSql(tx, id, after, end?.at ?? Number.MAX_SAFE_INTEGER));
+      return end;
+    });
     if (!last) return;
     after = last.at;
     await nextTurn();
-    if (signal?.aborted) return;
   }
 }
 
@@ -201,7 +210,7 @@ export async function failPendingDeliveries(db: DB, id: string, signal?: AbortSi
  * delete finishes it.
  */
 export async function deleteSubscription(db: DB, id: string): Promise<void> {
-  disableSubscription(db, id, "manual");
-  while (db.$client.query(DELETE_BATCH_SQL).run({ $sub: id }).changes === DELIVERY_BATCH) await nextTurn();
-  db.delete(schema.webhookSubscriptions).where(eq(schema.webhookSubscriptions.id, id)).run();
+  await disableSubscription(db, id, "manual");
+  while ((await db.run(deleteBatchSql(db, id))).changes === DELIVERY_BATCH) await nextTurn();
+  await db.delete(schema.webhookSubscriptions).where(eq(schema.webhookSubscriptions.id, id)).run();
 }

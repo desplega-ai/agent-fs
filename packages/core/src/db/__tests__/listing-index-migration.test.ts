@@ -1,11 +1,11 @@
-import "../setup-sqlite.js";
+import "@/storage-sqlite/setup-sqlite.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CREATE_TABLES_SQL, FILES_LIVE_INDEX_SQL, FILE_VERSIONS_RECENT_INDEX_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL, FILES_LIVE_INDEX_SQL, FILE_VERSIONS_RECENT_INDEX_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 
 test("existing databases receive both listing indexes without changing rows", () => {
   const directory = mkdtempSync(join(tmpdir(), "afs-remaining-migration-"));

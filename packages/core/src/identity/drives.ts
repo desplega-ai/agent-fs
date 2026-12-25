@@ -1,11 +1,11 @@
 import { eq, and, isNull, sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { creationOrder, schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { ValidationError } from "../errors.js";
 import { getUserOrgRole } from "./rbac.js";
 import type { Role } from "./rbac.js";
 
-export function createDrive(
+export async function createDrive(
   db: DB,
   params: {
     orgId: string;
@@ -18,38 +18,41 @@ export function createDrive(
      */
     creatorUserId?: string;
   }
-): { id: string; name: string } {
-  const id = crypto.randomUUID();
-  const now = new Date();
+): Promise<{ id: string; name: string }> {
+  return db.transaction(async (db) => {
+    const id = crypto.randomUUID();
+    const now = new Date();
 
-  db.insert(schema.drives)
-    .values({
-      id,
-      orgId: params.orgId,
-      name: params.name,
-      isDefault: params.isDefault ?? false,
-      createdAt: now,
-    })
-    .run();
-
-  if (params.creatorUserId) {
-    db.insert(schema.driveMembers)
-      .values({ driveId: id, userId: params.creatorUserId, role: "admin" })
+    await db.insert(schema.drives)
+      .values({
+        id,
+        orgId: params.orgId,
+        name: params.name,
+        isDefault: params.isDefault ?? false,
+        createdAt: now,
+      })
       .run();
-  }
 
-  return { id, name: params.name };
+    if (params.creatorUserId) {
+      await db.insert(schema.driveMembers)
+        .values({ driveId: id, userId: params.creatorUserId, role: "admin" })
+        .run();
+    }
+
+    return { id, name: params.name };
+  });
 }
 
-export function listDrives(
+export async function listDrives(
   db: DB,
   orgId: string
-): Array<{ id: string; name: string; isDefault: boolean }> {
-  return db
+): Promise<Array<{ id: string; name: string; isDefault: boolean }>> {
+  return (await db
     .select()
     .from(schema.drives)
     .where(eq(schema.drives.orgId, orgId))
-    .all()
+    .orderBy(creationOrder(schema.drives))
+    .all())
     .map((d) => ({ id: d.id, name: d.name, isDefault: d.isDefault }));
 }
 
@@ -65,12 +68,12 @@ export function listDrives(
  * The FUSE mount uses this to populate its root readdir without seeing
  * drives it can't access.
  */
-export function listDrivesForUser(
+export async function listDrivesForUser(
   db: DB,
   orgId: string,
   userId: string,
   options: { includeFileSummary?: boolean } = {}
-): Array<{ id: string; name: string; isDefault: boolean; fileCountLowerBound?: number }> {
+): Promise<Array<{ id: string; name: string; isDefault: boolean; fileCountLowerBound?: number }>> {
   return db
     .select({
       id: schema.drives.id,
@@ -112,13 +115,13 @@ export function listDrivesForUser(
  * org admin, otherwise the drives where the user is drive admin. `myRole` is
  * the caller's own drive role (null when an org admin is not on the drive).
  */
-export function listManageableDrives(
+export async function listManageableDrives(
   db: DB,
   orgId: string,
   userId: string
-): Array<{ id: string; name: string; isDefault: boolean; myRole: Role | null }> {
-  const orgAdmin = getUserOrgRole(db, userId, orgId) === "admin";
-  return db
+): Promise<Array<{ id: string; name: string; isDefault: boolean; myRole: Role | null }>> {
+  const orgAdmin = await getUserOrgRole(db, userId, orgId) === "admin";
+  const drives = await db
     .select({
       id: schema.drives.id,
       name: schema.drives.name,
@@ -134,15 +137,17 @@ export function listManageableDrives(
       )
     )
     .where(eq(schema.drives.orgId, orgId))
-    .all()
+    .orderBy(creationOrder(schema.drives))
+    .all();
+  return drives
     .filter((d) => orgAdmin || d.myRole === "admin");
 }
 
-export function getDrive(
+export async function getDrive(
   db: DB,
   driveId: string
-): { id: string; name: string; orgId: string; isDefault: boolean } | null {
-  const drive = db
+): Promise<{ id: string; name: string; orgId: string; isDefault: boolean } | null> {
+  const drive = await db
     .select()
     .from(schema.drives)
     .where(eq(schema.drives.id, driveId))
@@ -152,10 +157,10 @@ export function getDrive(
   return { id: drive.id, name: drive.name, orgId: drive.orgId, isDefault: drive.isDefault };
 }
 
-export function listDriveMembers(
+export async function listDriveMembers(
   db: DB,
   driveId: string
-): Array<{ userId: string; email: string; role: string }> {
+): Promise<Array<{ userId: string; email: string; role: string }>> {
   return db
     .select({
       userId: schema.driveMembers.userId,
@@ -165,13 +170,14 @@ export function listDriveMembers(
     .from(schema.driveMembers)
     .innerJoin(schema.users, eq(schema.driveMembers.userId, schema.users.id))
     .where(eq(schema.driveMembers.driveId, driveId))
+    .orderBy(schema.driveMembers.userId)
     .all();
 }
 
-export function listDriveMembersPublic(
+export async function listDriveMembersPublic(
   db: DB,
   driveId: string
-): Array<{ userId: string; email: string; displayName: string | null }> {
+): Promise<Array<{ userId: string; email: string; displayName: string | null }>> {
   return db
     .select({
       userId: schema.users.id,
@@ -181,33 +187,21 @@ export function listDriveMembersPublic(
     .from(schema.driveMembers)
     .innerJoin(schema.users, eq(schema.driveMembers.userId, schema.users.id))
     .where(eq(schema.driveMembers.driveId, driveId))
+    .orderBy(schema.driveMembers.userId)
     .all();
-}
-
-/** A drizzle transaction handle: the same query builder as {@link DB}. */
-export type DbTx = Parameters<Parameters<DB["transaction"]>[0]>[0];
-
-/**
- * Run `fn` in a write transaction that takes SQLite's write lock up front
- * (`BEGIN IMMEDIATE`). The last-admin checks read before they write, so a plain
- * deferred transaction would let a second connection (another process on the
- * same database file) read the same admin count and then both demote.
- */
-export function withWriteLock<T>(db: DB | DbTx, fn: (tx: DbTx) => T): T {
-  return (db as DB).transaction((tx) => fn(tx), { behavior: "immediate" });
 }
 
 /**
  * Of `driveIds`, the drives where `userId` is the only admin. A drive keeps at
  * least one explicit admin, so these are the drives the member cannot leave.
  */
-export function findSoleAdminDrives(
-  db: DB | DbTx,
+export async function findSoleAdminDrives(
+  db: DB,
   params: { userId: string; driveIds: string[] }
-): Array<{ id: string; name: string }> {
+): Promise<Array<{ id: string; name: string }>> {
   const blocking: Array<{ id: string; name: string }> = [];
   for (const driveId of params.driveIds) {
-    const admins = db
+    const admins = await db
       .select({ userId: schema.driveMembers.userId })
       .from(schema.driveMembers)
       .where(
@@ -218,7 +212,7 @@ export function findSoleAdminDrives(
       )
       .all();
     if (admins.length === 1 && admins[0].userId === params.userId) {
-      const drive = db
+      const drive = await db
         .select({ name: schema.drives.name })
         .from(schema.drives)
         .where(eq(schema.drives.id, driveId))
@@ -239,11 +233,11 @@ export function describeDrives(drives: Array<{ id: string; name: string }>): str
  * one explicit admin: demoting or removing the last one is refused so the drive
  * is never left without someone who can manage it.
  */
-export function assertNotLastDriveAdmin(
-  db: DB | DbTx,
+export async function assertNotLastDriveAdmin(
+  db: DB,
   params: { driveId: string; userId: string; action: "demote" | "remove" }
-): void {
-  const blocking = findSoleAdminDrives(db, { userId: params.userId, driveIds: [params.driveId] });
+): Promise<void> {
+  const blocking = await findSoleAdminDrives(db, { userId: params.userId, driveIds: [params.driveId] });
   if (blocking.length > 0) {
     throw new ValidationError(
       `Cannot ${params.action} the only admin of drive ${describeDrives(blocking)}`,
@@ -252,12 +246,12 @@ export function assertNotLastDriveAdmin(
   }
 }
 
-export function updateDriveMemberRole(
+export async function updateDriveMemberRole(
   db: DB,
   params: { driveId: string; userId: string; role: "viewer" | "editor" | "admin" }
-): void {
-  withWriteLock(db, (tx) => {
-    const existing = tx
+): Promise<void> {
+  return db.transaction(async (tx) => {
+    const existing = await tx
       .select({ role: schema.driveMembers.role })
       .from(schema.driveMembers)
       .where(
@@ -273,10 +267,10 @@ export function updateDriveMemberRole(
     }
 
     if (existing.role === "admin" && params.role !== "admin") {
-      assertNotLastDriveAdmin(tx, { ...params, action: "demote" });
+      await assertNotLastDriveAdmin(tx, { ...params, action: "demote" });
     }
 
-    tx.update(schema.driveMembers)
+    await tx.update(schema.driveMembers)
       .set({ role: params.role })
       .where(
         and(
@@ -288,12 +282,12 @@ export function updateDriveMemberRole(
   });
 }
 
-export function removeDriveMember(
+export async function removeDriveMember(
   db: DB,
   params: { driveId: string; userId: string }
-): void {
-  withWriteLock(db, (tx) => {
-    const existing = tx
+): Promise<void> {
+  return db.transaction(async (tx) => {
+    const existing = await tx
       .select({ role: schema.driveMembers.role })
       .from(schema.driveMembers)
       .where(
@@ -309,10 +303,10 @@ export function removeDriveMember(
     }
 
     if (existing.role === "admin") {
-      assertNotLastDriveAdmin(tx, { ...params, action: "remove" });
+      await assertNotLastDriveAdmin(tx, { ...params, action: "remove" });
     }
 
-    tx.delete(schema.driveMembers)
+    await tx.delete(schema.driveMembers)
       .where(
         and(
           eq(schema.driveMembers.driveId, params.driveId),
@@ -321,7 +315,7 @@ export function removeDriveMember(
       )
       .run();
 
-    revokeSharesCreatedBy(tx, { driveId: params.driveId, userId: params.userId });
+    await revokeSharesCreatedBy(tx, { driveId: params.driveId, userId: params.userId });
   });
 }
 
@@ -329,23 +323,23 @@ export function removeDriveMember(
  * Share links are minted on a drive membership, so they end with it, the way
  * org-scoped API keys do (revokeGrantedKeys). Scoped to one drive or a whole org.
  */
-export function revokeSharesCreatedBy(
-  tx: DbTx,
+export async function revokeSharesCreatedBy(
+  tx: DB,
   params: { userId: string } & ({ driveId: string } | { orgId: string })
-): void {
+): Promise<void> {
   const s = schema.shares;
   const scope = "driveId" in params ? eq(s.driveId, params.driveId) : eq(s.orgId, params.orgId);
-  tx.update(s)
+  await tx.update(s)
     .set({ revokedAt: new Date() })
     .where(and(scope, eq(s.createdBy, params.userId), isNull(s.revokedAt)))
     .run();
 }
 
-export function setDriveMember(
+export async function setDriveMember(
   db: DB,
   params: { driveId: string; userId: string; role: "viewer" | "editor" | "admin" }
-): void {
-  db.insert(schema.driveMembers)
+): Promise<void> {
+  await db.insert(schema.driveMembers)
     .values({
       driveId: params.driveId,
       userId: params.userId,

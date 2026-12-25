@@ -10,7 +10,7 @@ import {
   writeRaw,
 } from "../index.js";
 
-function rawDb(db: ReturnType<typeof createTestContext>["db"]): Database {
+function rawDb(db: Awaited<ReturnType<typeof createTestContext>>["db"]): Database {
   return (db as any).$client as Database;
 }
 
@@ -32,7 +32,7 @@ function expectOnlyCanonicalRows(sqlite: Database): void {
 }
 
 async function seedVersionedFile(
-  ctx: ReturnType<typeof createTestContext>["ctx"],
+  ctx: Awaited<ReturnType<typeof createTestContext>>["ctx"],
   path = "/normalized/file.md"
 ): Promise<void> {
   await dispatchOp(ctx, "write", { path, content: "one\ntwo" });
@@ -41,7 +41,7 @@ async function seedVersionedFile(
 
 describe("exact file operation path normalization", () => {
   test("write uses one database row for bare and slash paths", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const events: DriveEvent[] = [];
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => events.push(event));
     try {
@@ -63,7 +63,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("writeRaw uses one database row for bare and slash paths", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await writeRaw(ctx, {
       path: "raw.md",
       bytes: new TextEncoder().encode("one"),
@@ -82,7 +82,7 @@ describe("exact file operation path normalization", () => {
 
   for (const op of ["cat", "stat", "tail", "log", "diff", "signed-url", "reveal"] as const) {
     test(`${op} resolves bare and slash paths to the same stored row`, async () => {
-      const { ctx, db } = createTestContext({ versioningEnabled: true });
+      const { ctx, db } = await createTestContext({ versioningEnabled: true });
       await seedVersionedFile(ctx);
       const params =
         op === "diff"
@@ -107,7 +107,7 @@ describe("exact file operation path normalization", () => {
   }
 
   test("upload ops bind bare and slash paths to one upload and one stored row", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     const start = (await dispatchOp(ctx, "upload-start", { path: "up/big.bin", size: 2 })) as { uploadId: string; path: string };
     expect(start.path).toBe("/up/big.bin");
     const { uploadId } = start;
@@ -120,7 +120,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("append writes both path forms to one history", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/append.md", content: "one" });
     await dispatchOp(ctx, "append", { path: "append.md", content: " two" });
     await dispatchOp(ctx, "append", { path: "/append.md", content: " three" });
@@ -134,7 +134,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("edit writes both path forms to one history", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/edit.md", content: "alpha beta" });
     await dispatchOp(ctx, "edit", {
       path: "edit.md",
@@ -153,7 +153,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("rm writes both path forms to one history", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/remove.md", content: "one" });
     await dispatchOp(ctx, "rm", { path: "remove.md" });
     await dispatchOp(ctx, "write", { path: "/remove.md", content: "two" });
@@ -166,7 +166,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("mv normalizes both source and destination before database writes", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/source.md", content: "one" });
     await dispatchOp(ctx, "mv", { from: "source.md", to: "middle.md" });
     await dispatchOp(ctx, "mv", { from: "/middle.md", to: "/final.md" });
@@ -177,7 +177,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("mv rejects normalized self moves without deleting the source", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/notes.md", content: "keep me" });
 
     for (const [from, to] of [
@@ -195,7 +195,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("cp normalizes both source and destination into one destination row", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/source.md", content: "one" });
     await dispatchOp(ctx, "cp", { from: "source.md", to: "copy.md" });
     await dispatchOp(ctx, "cp", { from: "/source.md", to: "/copy.md" });
@@ -211,19 +211,18 @@ describe("exact file operation path normalization", () => {
   });
 
   test("cp rejects normalized self copies without changing the source", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/notes.md", content: "keep me" });
 
     await expect(
-      dispatchOp(ctx, "cp", { from: "notes.md", to: "/notes.md" })
-    ).rejects.toThrow("Source and destination are the same path");
+      dispatchOp(ctx, "cp", { from: "notes.md", to: "/notes.md" })).rejects.toThrow("Source and destination are the same path");
     expect((await dispatchOp(ctx, "cat", { path: "/notes.md" }) as any).content).toBe(
       "keep me"
     );
   });
 
   test("revert writes both path forms to one history", async () => {
-    const { ctx, db } = createTestContext({ versioningEnabled: true });
+    const { ctx, db } = await createTestContext({ versioningEnabled: true });
     await seedVersionedFile(ctx, "/revert.md");
     await dispatchOp(ctx, "revert", { path: "revert.md", version: 1 });
     await dispatchOp(ctx, "revert", { path: "/revert.md", version: 2 });
@@ -235,7 +234,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("share-create stores both path forms canonically", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/shared.md", content: "one" });
     await dispatchOp(ctx, "share-create", { path: "shared.md" });
     await dispatchOp(ctx, "share-create", { path: "/shared.md" });
@@ -245,7 +244,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("share-revoke resolves both path forms to canonical share rows", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/shared.md", content: "one" });
     await dispatchOp(ctx, "share-create", { path: "/shared.md" });
     expect(await dispatchOp(ctx, "share-revoke", { path: "shared.md" })).toMatchObject({
@@ -259,7 +258,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("share-list finds the same links for both path forms", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/dir/shared.md", content: "one" });
     await dispatchOp(ctx, "share-create", { path: "/dir/shared.md" });
     await dispatchOp(ctx, "share-create", { path: "/dir" });
@@ -275,7 +274,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("favorite-add stores both path forms as one canonical row", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/starred.md", content: "one" });
     await dispatchOp(ctx, "favorite-add", { path: "starred.md" });
     await dispatchOp(ctx, "favorite-add", { path: "/starred.md" });
@@ -285,7 +284,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("favorite-remove resolves both path forms to the canonical row", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/starred.md", content: "one" });
     await dispatchOp(ctx, "favorite-add", { path: "/starred.md" });
     expect(await dispatchOp(ctx, "favorite-remove", { path: "starred.md" })).toMatchObject({ removed: true });
@@ -295,7 +294,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("comment-add stores both path forms canonically", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/commented.md", content: "one" });
     await dispatchOp(ctx, "comment-add", { path: "commented.md", body: "bare" });
     await dispatchOp(ctx, "comment-add", { path: "/commented.md", body: "slash" });
@@ -305,7 +304,7 @@ describe("exact file operation path normalization", () => {
   });
 
   test("comment-list resolves bare and slash exact paths to the same rows", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/commented.md", content: "one" });
     await dispatchOp(ctx, "comment-add", { path: "/commented.md", body: "one" });
     const bare = await dispatchOp(ctx, "comment-list", { path: "commented.md" });
@@ -318,7 +317,7 @@ describe("exact file operation path normalization", () => {
 });
 
 describe("directory-prefix operation path normalization", () => {
-  async function seedPrefixes(ctx: ReturnType<typeof createTestContext>["ctx"]): Promise<void> {
+  async function seedPrefixes(ctx: Awaited<ReturnType<typeof createTestContext>>["ctx"]): Promise<void> {
     await dispatchOp(ctx, "write", {
       path: "/docs/a.md",
       content: "unique normalized search token",
@@ -331,7 +330,7 @@ describe("directory-prefix operation path normalization", () => {
 
   for (const op of ["ls", "tree", "glob", "grep", "find"] as const) {
     test(`${op} resolves bare and slash directory prefixes identically`, async () => {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       await seedPrefixes(ctx);
       const extra =
         op === "glob" ? { pattern: "**/*.md" }
@@ -357,7 +356,7 @@ describe("directory-prefix operation path normalization", () => {
   }
 
   test("fts keeps a trailing slash and excludes sibling prefixes", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedPrefixes(ctx);
     const result = await dispatchOp(ctx, "fts", {
       path: "/docs/",
@@ -368,7 +367,7 @@ describe("directory-prefix operation path normalization", () => {
   });
 
   test("recent keeps a trailing slash and excludes sibling prefixes", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedPrefixes(ctx);
     const result = await dispatchOp(ctx, "recent", { path: "/docs/" }) as {
       entries: Array<{ path: string }>;
@@ -378,7 +377,7 @@ describe("directory-prefix operation path normalization", () => {
 
   for (const op of ["fts", "recent"] as const) {
     test(`${op} adds a leading slash without changing prefix semantics`, async () => {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
       await seedPrefixes(ctx);
       await dispatchOp(ctx, "write", { path: "/notes.md", content: "normalized note" });
       const params = op === "fts" ? { pattern: "normalized" } : {};
@@ -395,7 +394,7 @@ describe("directory-prefix operation path normalization", () => {
   }
 
   test("reindex normalizes a bare directory prefix without changing prefix scope", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedPrefixes(ctx);
     const result = await dispatchOp(ctx, "reindex", { path: "docs" }) as {
       skipped: number;
@@ -405,7 +404,7 @@ describe("directory-prefix operation path normalization", () => {
   });
 
   test("comment-list keeps its dual-form prefix range and returns canonical rows", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedPrefixes(ctx);
     await dispatchOp(ctx, "comment-add", { path: "/docs/a.md", body: "in" });
     await dispatchOp(ctx, "comment-add", { path: "/docs-old/b.md", body: "out" });
@@ -416,7 +415,7 @@ describe("directory-prefix operation path normalization", () => {
   });
 
   test("search returns a non-empty canonical result", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await seedPrefixes(ctx);
     const result = await dispatchOp(ctx, "search", { query: "normalized" }) as {
       results: Array<{ path: string }>;

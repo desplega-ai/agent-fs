@@ -7,8 +7,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { getDbPath } from "../../config.js";
-import type { DB } from "../../db/index.js";
-import { webhookSubscriptions } from "../../db/schema.js";
+import { schema, type DB } from "../../db/index.js";
 import { AES_KEY_BYTES } from "./secrets-cipher.js";
 
 /**
@@ -176,14 +175,9 @@ export function __resetEncryptionKeyForTests(): void {
 }
 
 /** True once any webhook subscription (and so any encrypted secret) exists. */
-function hasEncryptedRows(db: DB): boolean {
-  return (
-    db
-      .select({ id: webhookSubscriptions.id })
-      .from(webhookSubscriptions)
-      .limit(1)
-      .get() !== undefined
-  );
+async function hasEncryptedRows(db: DB): Promise<boolean> {
+  const row = await db.select({ id: schema.webhookSubscriptions.id }).from(schema.webhookSubscriptions).limit(1).get();
+  return row !== undefined;
 }
 
 /**
@@ -192,7 +186,7 @@ function hasEncryptedRows(db: DB): boolean {
  * hold ciphertext, a missing key is an error, never a silent new key that
  * could not decrypt them. `dbPath` defaults to the daemon's database path.
  */
-export function getWebhookSecretKey(db: DB, dbPath: string = getDbPath()): Buffer {
+export async function getWebhookSecretKey(db: DB, dbPath: string = getDbPath()): Promise<Buffer> {
   if (cachedKey) return cachedKey;
-  return resolveEncryptionKey(dbPath, { allowGenerate: !hasEncryptedRows(db) });
+  return resolveEncryptionKey(dbPath, { allowGenerate: !(await hasEncryptedRows(db)) });
 }

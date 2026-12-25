@@ -3,8 +3,6 @@ import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { MemberRole } from "./orgs.js";
 
-type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
-
 /**
  * SQL for "the higher of the stored role and the incoming one", for the
  * `set` clause of an upsert. A column reference there is the stored row and
@@ -25,11 +23,11 @@ function higherRole(stored: unknown) {
  * invite can never demote anyone (changing a role is `updateOrgMemberRole`,
  * which guards the last admin). Returns the role the member ends up with.
  */
-export function grantOrgRole(
-  db: DB | Tx,
+export async function grantOrgRole(
+  db: DB,
   params: { orgId: string; userId: string; role: MemberRole }
-): MemberRole {
-  const row = db
+): Promise<MemberRole> {
+  const row = await db
     .insert(schema.orgMembers)
     .values({ orgId: params.orgId, userId: params.userId, role: params.role })
     .onConflictDoUpdate({
@@ -42,18 +40,18 @@ export function grantOrgRole(
 }
 
 /** Same as {@link grantOrgRole} for a drive. `created` is true when the user was not on the drive. */
-export function grantDriveRole(
-  db: DB | Tx,
+export async function grantDriveRole(
+  db: DB,
   params: { driveId: string; userId: string; role: MemberRole }
-): { role: MemberRole; created: boolean } {
-  const existing = db
+): Promise<{ role: MemberRole; created: boolean }> {
+  const existing = await db
     .select({ role: schema.driveMembers.role })
     .from(schema.driveMembers)
     .where(
       and(eq(schema.driveMembers.driveId, params.driveId), eq(schema.driveMembers.userId, params.userId))
     )
     .get();
-  const row = db
+  const row = await db
     .insert(schema.driveMembers)
     .values({ driveId: params.driveId, userId: params.userId, role: params.role })
     .onConflictDoUpdate({

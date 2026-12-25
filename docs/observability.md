@@ -79,7 +79,7 @@ Public routes (`/share`, `/site`, `/invites`, `/orgs/{orgId}/public`, `/auth/reg
 | `{METHOD} {route}` | One per request, named by route template. It covers the time until the response starts. A file over 1 MiB is streamed from storage, and then the span lasts until the last byte is sent or the client leaves. Status 500 and above marks it failed, and so does a stream that breaks off. |
 | `op {name}` | One per operation, for example `op write`. An upload to `/raw` is `op write-raw`. |
 | `storage {call}` | One per call to S3 or the local storage, for example `storage getObject`, with the provider and the size. `storage getObjectStream` lasts as long as the download. `agentfs.storage.bytes` is what was read, and `agentfs.storage.cancelled` is `true` when the client left before the end. |
-| `search fts`, `search vector` | One per index query. `agentfs.search.queue_ms` is the wait for the search worker, `agentfs.search.scan_ms` the scan itself. |
+| `search fts`, `search vector` | One per index query. On SQLite, `agentfs.search.queue_ms` is the wait for the search worker, `agentfs.search.scan_ms` the scan itself. |
 | `embedding {call}` | One per call to the embedding provider, with the number of inputs. |
 | `embedding index`, `webhook deliver` | Background work. Each one starts its own trace. |
 | `ipc {call}` | One per call from the Linux mount over the local socket. |
@@ -103,7 +103,7 @@ Only the server exports metrics.
 | `agentfs.embedding.queue.depth` | jobs | |
 | `nodejs.eventloop.delay.{min,max,mean,p50,p90,p99}` | s | |
 
-The duration metrics are histograms, and a failed call also has `error.type`. For a streamed download they count the time until the first bytes can go out, not the download itself, so a slow client does not look like a slow server. A blocked event loop shows up in `nodejs.eventloop.delay`, not in the spans: a request that waits for the loop has not started its span yet. SQL that runs inside the search workers is part of `agentfs.search.duration`, not of the statement metric.
+The duration metrics are histograms, and a failed call also has `error.type`. For a streamed download they count the time until the first bytes can go out, not the download itself, so a slow client does not look like a slow server. A blocked event loop shows up in `nodejs.eventloop.delay`, not in the spans: a request that waits for the loop has not started its span yet. On SQLite, the SQL of an index query is part of `agentfs.search.duration`, not of the statement metric. On Postgres, the statement metric includes the round trip and the wait for a free connection.
 
 ## What is never exported
 

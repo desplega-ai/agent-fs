@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { plainSnippet } from "../fts.js";
+import { plainSnippet } from "@/storage";
 
 // A document over the FTS5 snippet threshold whose words never equal a query term.
 function document(words: number): string {

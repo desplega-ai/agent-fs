@@ -1,4 +1,4 @@
-import type { ByteRange, DB, GetObjectStreamResult, StorageAdapter } from "@/core";
+import { liveFileSize, type ByteRange, type DB, type GetObjectStreamResult, type StorageAdapter } from "@/core";
 
 /**
  * The whole file in one storage call when its row says it holds at most
@@ -14,10 +14,8 @@ export async function readSmallFile(
   file: { driveId: string; path: string; key: string },
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  const row = db.$client
-    .query<{ size: number }, [string, string]>("SELECT size FROM files WHERE path = ? AND drive_id = ? AND is_deleted = 0")
-    .get(file.path, file.driveId);
-  if (!row || row.size > maxBytes) return null;
+  const size = await liveFileSize(db, file);
+  if (size === undefined || size > maxBytes) return null;
   try {
     const { body } = await s3.getObject(file.key, undefined, { range: { start: 0, end: maxBytes } });
     return body.length > maxBytes ? null : body;

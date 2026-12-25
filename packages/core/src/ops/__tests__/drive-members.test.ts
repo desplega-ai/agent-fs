@@ -10,19 +10,19 @@ import type { DriveMembersResult } from "../types.js";
 
 describe("drive-members", () => {
   test("a viewer sees only public members of the active drive", async () => {
-    const { ctx, db, userId, driveId } = createTestContext();
-    db.update(schema.users)
+    const { ctx, db, userId, driveId } = await createTestContext();
+    await db.update(schema.users)
       .set({ displayName: "Zed" })
       .where(eq(schema.users.id, userId))
       .run();
 
-    const viewer = createUser(db, { email: "alice@example.com" });
-    setDriveMember(db, {
+    const viewer = await createUser(db, { email: "alice@example.com" });
+    await setDriveMember(db, {
       driveId,
       userId: viewer.user.id,
       role: "viewer",
     });
-    const outsider = createUser(db, { email: "outsider@example.com" });
+    const outsider = await createUser(db, { email: "outsider@example.com" });
 
     const result = await dispatchOp(
       { ...ctx, userId: viewer.user.id },
@@ -49,11 +49,10 @@ describe("drive-members", () => {
   });
 
   test("rejects users without active-drive membership", async () => {
-    const { ctx, db } = createTestContext();
-    const outsider = createUser(db, { email: "outsider@example.com" });
+    const { ctx, db } = await createTestContext();
+    const outsider = await createUser(db, { email: "outsider@example.com" });
 
     await expect(
-      dispatchOp({ ...ctx, userId: outsider.user.id }, "drive-members", {})
-    ).rejects.toThrow(PermissionDeniedError);
+      dispatchOp({ ...ctx, userId: outsider.user.id }, "drive-members", {})).rejects.toThrow(PermissionDeniedError);
   });
 });

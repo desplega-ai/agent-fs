@@ -13,11 +13,11 @@ class FailingGetS3 extends MockS3Client {
   }
 }
 
-function setup(s3 = new MockS3Client()) {
+async function setup(s3 = new MockS3Client()) {
   const db = createTestDb();
   const app = createApp(db, s3);
-  const { user, apiKey } = createUser(db, { email: "errors@example.com" });
-  const orgId = listUserOrgs(db, user.id)[0].id;
+  const { user, apiKey } = await createUser(db, { email: "errors@example.com" });
+  const orgId = (await listUserOrgs(db, user.id))[0].id;
   const post = (body: string, key = apiKey) =>
     app.request(`/orgs/${orgId}/ops`, {
       method: "POST",
@@ -29,7 +29,7 @@ function setup(s3 = new MockS3Client()) {
 
 describe("POST /orgs/:orgId/ops client errors", () => {
   test("invalid params return 400 naming the field", async () => {
-    const res = await setup().post(JSON.stringify({ op: "cat" }));
+    const res = await (await setup()).post(JSON.stringify({ op: "cat" }));
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe("VALIDATION_ERROR");
@@ -37,7 +37,7 @@ describe("POST /orgs/:orgId/ops client errors", () => {
   });
 
   test("an unknown op returns 400", async () => {
-    const res = await setup().post(JSON.stringify({ op: "nonexistent" }));
+    const res = await (await setup()).post(JSON.stringify({ op: "nonexistent" }));
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe("VALIDATION_ERROR");
@@ -45,13 +45,13 @@ describe("POST /orgs/:orgId/ops client errors", () => {
   });
 
   test("a non-JSON body returns 400", async () => {
-    const res = await setup().post("not json");
+    const res = await (await setup()).post("not json");
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("VALIDATION_ERROR");
   });
 
   test.each([["[]"], ['"x"'], ["null"]])("a JSON body that is not an object (%s) returns 400", async (body) => {
-    const res = await setup().post(body);
+    const res = await (await setup()).post(body);
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("VALIDATION_ERROR");
   });
@@ -59,8 +59,8 @@ describe("POST /orgs/:orgId/ops client errors", () => {
   test("an oversized chunked body still returns 413, not 400", async () => {
     const db = createTestDb();
     const app = createApp(db, new MockS3Client());
-    const { user, apiKey } = createUser(db, { email: "big@example.com" });
-    const orgId = listUserOrgs(db, user.id)[0].id;
+    const { user, apiKey } = await createUser(db, { email: "big@example.com" });
+    const orgId = (await listUserOrgs(db, user.id))[0].id;
     const chunk = new Uint8Array(1024 * 1024).fill(0x20);
     let sent = 0;
     // No content-length, so bodyLimit counts bytes while the route reads them.
@@ -80,8 +80,8 @@ describe("POST /orgs/:orgId/ops client errors", () => {
   });
 
   test("a caller without access gets the permission error, not a schema description", async () => {
-    const { db, post } = setup();
-    const { apiKey: outsiderKey } = createUser(db, { email: "outsider@example.com" });
+    const { db, post } = await setup();
+    const { apiKey: outsiderKey } = await createUser(db, { email: "outsider@example.com" });
     const res = await post(JSON.stringify({ op: "cat" }), outsiderKey);
     expect([403, 404]).toContain(res.status);
   });
@@ -96,7 +96,7 @@ describe("POST /orgs/:orgId/ops internal errors", () => {
       ["/var/data", "EACCES"],
     ],
   ])("%s returns a generic 500", async (_, failure, leaked) => {
-    const { post } = setup(new FailingGetS3(failure));
+    const { post } = await setup(new FailingGetS3(failure));
     const written = await post(JSON.stringify({ op: "write", path: "/a.txt", content: "hi" }));
     expect(written.status).toBe(200);
 
@@ -110,7 +110,7 @@ describe("POST /orgs/:orgId/ops internal errors", () => {
 
 describe("storage unavailable", () => {
   test("an op whose storage is down returns 503 with Retry-After, not 500", async () => {
-    const { post } = setup(new FailingGetS3(new StorageUnavailableError("Storage is unreachable")));
+    const { post } = await setup(new FailingGetS3(new StorageUnavailableError("Storage is unreachable")));
     const res = await post(JSON.stringify({ op: "cat", path: "/a.txt" }));
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("5");

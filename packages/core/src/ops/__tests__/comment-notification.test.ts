@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { schema } from "../../db/index.js";
-import { createTestDb } from "../../test-utils.js";
+import { createTestDb, onPostgres } from "../../test-utils.js";
 import { ValidationError } from "../../errors.js";
 import { commentAdd, commentDelete } from "../comment.js";
 import {
@@ -20,7 +20,7 @@ const USER_B = "notification-user-b";
 const USER_C = "notification-user-c";
 const USER_D = "notification-user-d";
 
-function createFixture() {
+async function createFixture() {
   const db = createTestDb();
   const now = new Date();
 
@@ -30,25 +30,25 @@ function createFixture() {
     [USER_C, "notification-c@test.com"],
     [USER_D, "notification-d@test.com"],
   ] as const) {
-    db.insert(schema.users)
+    await db.insert(schema.users)
       .values({ id, email, apiKeyHash: id, createdAt: now })
       .run();
   }
 
-  db.insert(schema.orgs)
+  await db.insert(schema.orgs)
     .values([
       { id: ORG_1, name: "Notification Org 1", createdAt: now },
       { id: ORG_2, name: "Notification Org 2", createdAt: now },
     ])
     .run();
-  db.insert(schema.drives)
+  await db.insert(schema.drives)
     .values([
       { id: DRIVE_1, orgId: ORG_1, name: "Drive 1", createdAt: now },
       { id: DRIVE_2, orgId: ORG_1, name: "Drive 2", createdAt: now },
       { id: DRIVE_3, orgId: ORG_2, name: "Drive 3", createdAt: now },
     ])
     .run();
-  db.insert(schema.orgMembers)
+  await db.insert(schema.orgMembers)
     .values([
       { orgId: ORG_1, userId: USER_A, role: "editor" },
       { orgId: ORG_1, userId: USER_B, role: "viewer" },
@@ -57,7 +57,7 @@ function createFixture() {
       { orgId: ORG_2, userId: USER_D, role: "editor" },
     ])
     .run();
-  db.insert(schema.driveMembers)
+  await db.insert(schema.driveMembers)
     .values([
       { driveId: DRIVE_1, userId: USER_A, role: "editor" },
       { driveId: DRIVE_1, userId: USER_B, role: "viewer" },
@@ -89,24 +89,23 @@ function createFixture() {
 
 describe("comment notifications", () => {
   test("requires notification IDs or all=true when marking read", async () => {
-    const { ctxB1 } = createFixture();
+    const { ctxB1 } = await createFixture();
 
     await expect(commentNotificationRead(ctxB1, {})).rejects.toThrow(
       ValidationError
     );
     await expect(
-      commentNotificationRead(ctxB1, { ids: ["notification-id"], all: true })
-    ).rejects.toThrow(ValidationError);
+      commentNotificationRead(ctxB1, { ids: ["notification-id"], all: true })).rejects.toThrow(ValidationError);
   });
 
   test("emits one targeted notification per other current drive member", async () => {
-    const { db, ctxA1, ctxB1, ctxB2 } = createFixture();
+    const { db, ctxA1, ctxB1, ctxB2 } = await createFixture();
     const comment = await commentAdd(ctxA1, {
       path: "/docs/notification.md",
       body: "Please review this",
     });
 
-    const events = db
+    const events = await db
       .select()
       .from(schema.events)
       .where(eq(schema.events.type, "comment_notification"))
@@ -140,7 +139,7 @@ describe("comment notifications", () => {
 
     // The existing target-less lifecycle event remains audit-only and is not
     // interpreted as an unread notification by the new API.
-    const auditEvent = db
+    const auditEvent = await db
       .select()
       .from(schema.events)
       .where(
@@ -154,7 +153,7 @@ describe("comment notifications", () => {
   });
 
   test("notifies for replies and includes the parent ID", async () => {
-    const { ctxA1, ctxB1 } = createFixture();
+    const { ctxA1, ctxB1 } = await createFixture();
     const root = await commentAdd(ctxA1, {
       path: "/docs/thread.md",
       body: "Root",
@@ -176,9 +175,9 @@ describe("comment notifications", () => {
   });
 
   test("includes the actor display name when the actor has one", async () => {
-    const { db, ctxA1, ctxB1 } = createFixture();
+    const { db, ctxA1, ctxB1 } = await createFixture();
     await commentAdd(ctxA1, { path: "/docs/unnamed.md", body: "Before" });
-    db.update(schema.users)
+    await db.update(schema.users)
       .set({ displayName: "Ada Lovelace" })
       .where(eq(schema.users.id, USER_A))
       .run();
@@ -194,7 +193,7 @@ describe("comment notifications", () => {
       });
     }
 
-    db.update(schema.users)
+    await db.update(schema.users)
       .set({ displayName: null })
       .where(eq(schema.users.id, USER_A))
       .run();
@@ -203,7 +202,7 @@ describe("comment notifications", () => {
   });
 
   test("marks selected or all active-drive notifications as read", async () => {
-    const { db, ctxA1, ctxB1 } = createFixture();
+    const { db, ctxA1, ctxB1 } = await createFixture();
     await commentAdd(ctxA1, { path: "/docs/one.md", body: "One" });
     await commentAdd(ctxA1, { path: "/docs/two.md", body: "Two" });
 
@@ -222,7 +221,7 @@ describe("comment notifications", () => {
     expect(partiallyRead.notifications.filter((item) => item.read)).toHaveLength(1);
     const readNotification = partiallyRead.notifications.find((item) => item.read)!;
     const unreadNotification = partiallyRead.notifications.find((item) => !item.read)!;
-    db.update(schema.events)
+    await db.update(schema.events)
       .set({ createdAt: new Date(Date.now() + 60_000) })
       .where(eq(schema.events.id, readNotification.id))
       .run();
@@ -240,7 +239,7 @@ describe("comment notifications", () => {
   });
 
   test("pages through unread, then read, newest first, for every page size and kind", async () => {
-    const { db, ctxA1, ctxB1 } = createFixture();
+    const { db, ctxA1, ctxB1 } = await createFixture();
     const start = Date.now() - 1_000_000;
     for (let i = 0; i < 9; i++) {
       const comment = await commentAdd(ctxA1, {
@@ -249,7 +248,7 @@ describe("comment notifications", () => {
         mentions: i % 3 === 0 ? [USER_B] : undefined,
       });
       for (const type of ["comment_notification", "comment_mention"]) {
-        db.update(schema.events)
+        await db.update(schema.events)
           .set({
             createdAt: new Date(start + i * 10_000 + (type === "comment_mention" ? 5_000 : 0)),
             status: i % 2 === 0 ? "ack" : "created",
@@ -260,14 +259,12 @@ describe("comment notifications", () => {
     }
 
     for (const kinds of [["comment"], ["mention"], ["comment", "mention"], ["mention", "mention"]] as const) {
-      const expected = db.select({ id: schema.events.id, status: schema.events.status, createdAt: schema.events.createdAt })
+      const expected = (await db.select({ id: schema.events.id, type: schema.events.type, status: schema.events.status, createdAt: schema.events.createdAt })
         .from(schema.events)
         .where(eq(schema.events.target, USER_B))
-        .all()
-        .filter(({ id }) => {
-          const type = db.select({ type: schema.events.type }).from(schema.events).where(eq(schema.events.id, id)).get()!.type;
-          return kinds.some((kind) => type === (kind === "mention" ? "comment_mention" : "comment_notification"));
-        })
+        .all())
+        .filter(({ type }) =>
+          kinds.some((kind) => type === (kind === "mention" ? "comment_mention" : "comment_notification")))
         .sort((a, b) =>
           Number(a.status === "ack") - Number(b.status === "ack") || b.createdAt.getTime() - a.createdAt.getTime());
       const unread = expected.filter(({ status }) => status === "created");
@@ -286,8 +283,8 @@ describe("comment notifications", () => {
     }
   });
 
-  test("reads a page from the inbox index without sorting the inbox", async () => {
-    const { db, ctxB1 } = createFixture();
+  test.skipIf(onPostgres)("reads a page from the inbox index without sorting the inbox", async () => {
+    const { db, ctxB1 } = await createFixture();
     const client = (db as any).$client;
     const query = client.query;
     const statements: string[] = [];
@@ -309,7 +306,7 @@ describe("comment notifications", () => {
   });
 
   test("read operations cannot cross user, drive, or org boundaries", async () => {
-    const { db, ctxA1, ctxB1, ctxB2, ctxB3, ctxC2, ctxD3 } = createFixture();
+    const { db, ctxA1, ctxB1, ctxB2, ctxB3, ctxC2, ctxD3 } = await createFixture();
     await commentAdd(ctxA1, { path: "/drive-1.md", body: "Drive 1" });
     await commentAdd(ctxC2, { path: "/drive-2.md", body: "Drive 2" });
     await commentAdd(ctxD3, { path: "/drive-3.md", body: "Drive 3" });
@@ -331,11 +328,11 @@ describe("comment notifications", () => {
     ).toEqual({ markedRead: 0 });
 
     expect(
-      db
+      (await db
         .select({ status: schema.events.status })
         .from(schema.events)
         .where(eq(schema.events.id, drive1Notification.id))
-        .get()?.status
+        .get())?.status
     ).toBe("created");
     expect(
       await commentNotificationRead(ctxB1, { ids: [drive1Notification.id] })
@@ -343,7 +340,7 @@ describe("comment notifications", () => {
   });
 
   test("does not return notifications whose comments were deleted", async () => {
-    const { ctxA1, ctxB1 } = createFixture();
+    const { ctxA1, ctxB1 } = await createFixture();
     const comment = await commentAdd(ctxA1, {
       path: "/docs/deleted.md",
       body: "Delete me",

@@ -1,6 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
-import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { schema } from "../../../core/src/db/index.js";
 import { createApp } from "../app.js";
 
@@ -27,7 +26,7 @@ beforeAll(async () => {
   const me = await (await app.request("/auth/me", { headers: auth })).json();
   driveId = me.defaultDriveId;
   const now = new Date();
-  db.insert(schema.webhookSubscriptions)
+  await db.insert(schema.webhookSubscriptions)
     .values({
       id: "hook",
       orgId,
@@ -36,19 +35,17 @@ beforeAll(async () => {
       eventTypes: JSON.stringify(["file.changed"]),
       secretCiphertext: "dummy-ciphertext",
       enabled: true,
-      createdBy: db.select().from(schema.users).all()[0]!.id,
+      createdBy: (await db.select().from(schema.users).all())[0]!.id,
       createdAt: now,
       updatedAt: now,
     })
     .run();
 });
 
-const lastData = () =>
-  JSON.parse(
-    (db as unknown as { $client: Database }).$client
-      .query<{ payload: string }, []>("SELECT payload FROM webhook_deliveries ORDER BY rowid DESC LIMIT 1")
-      .get()!.payload,
-  ).data as { path: string; source?: string };
+const webhookData = async (path: string): Promise<{ path: string; source?: string }> =>
+  ((await rawDb(db).query("SELECT payload FROM webhook_deliveries").all()) as { payload: string }[])
+    .map(({ payload }) => JSON.parse(payload).data)
+    .find((data) => data.path === path);
 
 async function write(path: string, source?: string) {
   const response = await app.request(`/orgs/${orgId}/ops`, {
@@ -61,9 +58,7 @@ async function write(path: string, source?: string) {
     body: JSON.stringify({ op: "write", path, content: path }),
   });
   expect(response.status).toBe(200);
-  const data = lastData();
-  expect(data.path).toBe(path);
-  return data;
+  return webhookData(path);
 }
 
 describe("X-Agent-FS-Source", () => {
@@ -75,7 +70,7 @@ describe("X-Agent-FS-Source", () => {
       body: "bytes",
     });
     expect(raw.status).toBe(200);
-    expect(lastData()).toMatchObject({ path: "/raw.bin", source: "task:2" });
+    expect(await webhookData("/raw.bin")).toMatchObject({ path: "/raw.bin", source: "task:2" });
   });
 
   test("no value, a long one or one that is not printable ASCII gives no source", async () => {

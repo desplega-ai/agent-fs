@@ -12,7 +12,7 @@ const isMissing = (error: unknown) =>
 export async function listLocalObjects(
   root: string,
   prefix: string,
-  options?: { delimiter?: string; maxKeys?: number; maxDepth?: number },
+  options?: { delimiter?: string; maxKeys?: number; maxDepth?: number; abortSignal?: AbortSignal },
 ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
   const base = resolve(root);
   const start = resolve(base, prefix.slice(0, prefix.lastIndexOf("/") + 1));
@@ -36,6 +36,7 @@ export async function listLocalObjects(
   const keyFor = (path: string) => relative(base, path).split(sep).join("/");
 
   async function* walk(directory: string, group: boolean): AsyncGenerator<string> {
+    options?.abortSignal?.throwIfAborted();
     const real = await realpath(directory).catch((error) => {
       if (isMissing(error)) return undefined;
       throw error;
@@ -48,6 +49,7 @@ export async function listLocalObjects(
     });
     entries.sort((a, b) => byKey(a.name + (a.isDirectory() ? "/" : ""), b.name + (b.isDirectory() ? "/" : "")));
     for (const entry of entries) {
+      options?.abortSignal?.throwIfAborted();
       if (!entry.isDirectory() && !entry.isFile()) continue;
       if (entry.isFile() && (entry.name.endsWith(".meta.json") || entry.name.endsWith(".fls-part"))) continue;
       const path = join(directory, entry.name);

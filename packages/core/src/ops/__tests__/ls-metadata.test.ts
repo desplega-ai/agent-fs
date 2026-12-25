@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { schema } from "../../db/index.js";
 import { LocalStorageAdapter } from "../../storage/local-adapter.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, recordQueries } from "../../test-utils.js";
 import { ls } from "../ls.js";
 import { getS3Key } from "../versioning.js";
 
@@ -20,15 +18,11 @@ afterEach(async () => {
   for (const root of directories.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-function setup() {
-  const { ctx } = createTestContext();
-  const sqlite = (ctx.db as unknown as { $client: Database }).$client;
+async function setup() {
+  const { ctx, db } = await createTestContext();
+  const sqlite = db.$client;
   databases.push(sqlite);
-  const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
-  ctx.db = drizzle(sqlite, {
-    schema,
-    logger: { logQuery: (sql, params) => queries.push({ sql, params: params as SQLQueryBindings[] }) },
-  });
+  const queries = recordQueries(db) as Array<{ sql: string; params: SQLQueryBindings[] }>;
   const insert = sqlite.prepare(
     "INSERT INTO files (path, drive_id, size, author, created_at, modified_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
@@ -43,7 +37,7 @@ function setup() {
 
 describe("ls metadata", () => {
   test.each(["/", "/résumé_%/東京/"])("preserves storage entries and exact metadata paths under %s", async (prefix) => {
-    const { ctx, sqlite, metadata, object } = setup();
+    const { ctx, sqlite, metadata, object } = await setup();
     sqlite.prepare("INSERT INTO drives (id, org_id, name, created_at) VALUES (?, ?, ?, ?)")
       .run("other-drive", ctx.orgId, "Other", 0);
     const names = ["100%.txt", "a_b.txt", "café.txt", "cafe\u0301.txt", "東京.txt", "O'Brien.txt", "Case.txt"];
@@ -77,7 +71,7 @@ describe("ls metadata", () => {
   });
 
   test("does not read metadata when storage has no file objects", async () => {
-    const { ctx, queries, metadata, object } = setup();
+    const { ctx, queries, metadata, object } = await setup();
     metadata("/stale/deep/file.txt");
     ctx.s3.listObjects = async () => ({ objects: [object("/"), object("/marker/")], prefixes: [] });
 
@@ -86,7 +80,7 @@ describe("ls metadata", () => {
   });
 
   test("large folders use bounded SQL parameters and retain metadata on every batch", async () => {
-    const { ctx, sqlite, queries, metadata, object } = setup();
+    const { ctx, sqlite, queries, metadata, object } = await setup();
     // Exceeds SQLite's usual 32,766-variable limit if one statement binds every path.
     const count = 33_000;
     const objects = Array.from({ length: count }, (_, i) => object(`/large/file-${i}.txt`));
@@ -113,7 +107,7 @@ describe("ls metadata", () => {
   });
 
   test.each(["/", "/focus_%/résumé/"])("metadata work stays bounded as unrelated descendants grow under %s", async (prefix) => {
-    const { ctx, sqlite, queries, metadata, object } = setup();
+    const { ctx, sqlite, queries, metadata, object } = await setup();
     metadata(prefix + "visible.txt");
     metadata(prefix + "nested/first.txt");
     ctx.s3.listObjects = async () => ({
@@ -156,7 +150,7 @@ describe("ls metadata", () => {
   });
 
   test("local storage retains immediate files, untracked folders, and deleted metadata fallback", async () => {
-    const { ctx, metadata } = setup();
+    const { ctx, metadata } = await setup();
     const root = await mkdtemp(join(tmpdir(), "afs-ls-metadata-"));
     directories.push(root);
     ctx.s3 = new LocalStorageAdapter({ root });

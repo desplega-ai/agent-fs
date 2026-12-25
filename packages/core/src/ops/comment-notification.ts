@@ -1,5 +1,5 @@
 import { and, count, desc, eq, inArray } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { creationOrder, schema } from "../db/index.js";
 import { ValidationError } from "../errors.js";
 import type {
   CommentNotificationEntry,
@@ -41,7 +41,7 @@ export async function commentNotificationList(
     (kind) => NOTIFICATION_TYPES[kind]
   );
 
-  const unread = ctx.db
+  const unread = await ctx.db
     .select({ value: count() })
     .from(schema.events)
     .innerJoin(
@@ -63,9 +63,9 @@ export async function commentNotificationList(
   // Newest first within one status. The inbox index is already in that order
   // for one type and status, so a page reads only its own rows; one query over
   // both statuses sorted the user's whole inbox on every poll.
-  const page = (status: "created" | "ack", limit: number, offset: number) =>
-    limit <= 0 ? [] : types
-      .flatMap((type) => ctx.db
+  const page = async (status: "created" | "ack", limit: number, offset: number) => {
+    if (limit <= 0) return [];
+    const perType = await Promise.all(types.map((type) => ctx.db
         .select({
           id: schema.events.id,
           type: schema.events.type,
@@ -86,19 +86,22 @@ export async function commentNotificationList(
           )
         )
         .where(and(...notificationScope(ctx, [type]), eq(schema.events.status, status)))
-        .orderBy(desc(schema.events.createdAt))
+        .orderBy(desc(schema.events.createdAt), creationOrder(schema.events))
         .limit(offset + limit)
-        .all())
+        .all()));
+    return perType
+      .flat()
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(offset, offset + limit);
+  };
 
   // Keep every unread item reachable even when the inbox contains more than
   // one page of already-read history: all unread first, then the read ones.
   const limit = params.limit ?? DEFAULT_LIMIT;
   const offset = params.offset ?? 0;
-  const rows = page("created", limit, offset);
+  const rows = await page("created", limit, offset);
   if (!params.unreadOnly) {
-    rows.push(...page("ack", limit - rows.length, Math.max(0, offset - unreadCount)));
+    rows.push(...await page("ack", limit - rows.length, Math.max(0, offset - unreadCount)));
   }
 
   const notifications: CommentNotificationEntry[] = rows.map((row) => ({
@@ -117,10 +120,10 @@ export async function commentNotificationList(
   // directory a client could resolve them from is admin-only.
   const actorIds = [...new Set(notifications.map((entry) => entry.actor))];
   if (actorIds.length) {
-    const users = ctx.db
+    const users = await ctx.db
       .select({ id: schema.users.id, displayName: schema.users.displayName })
       .from(schema.users)
-      .where(inArray(schema.users.id, actorIds))
+      .where(ctx.db.oneOf(schema.users.id, actorIds))
       .all();
     const names = new Map(users.map((user) => [user.id, user.displayName]));
     for (const entry of notifications) {
@@ -163,13 +166,13 @@ export async function commentNotificationRead(
     if (ids.length === 0) {
       return { markedRead: 0 };
     }
-    conditions.push(inArray(schema.events.id, ids));
+    conditions.push(ctx.db.oneOf(schema.events.id, ids));
   }
 
   // Resolve IDs through the comments join first. Events do not carry drive_id,
   // so updating only by event ID/target would allow a known ID from another
   // drive to cross the active drive boundary.
-  const scopedIds = ctx.db
+  const scopedIds = (await ctx.db
     .select({ id: schema.events.id })
     .from(schema.events)
     .innerJoin(
@@ -180,18 +183,18 @@ export async function commentNotificationRead(
       )
     )
     .where(and(...conditions))
-    .all()
+    .all())
     .map((row) => row.id);
 
   let markedRead = 0;
   for (let offset = 0; offset < scopedIds.length; offset += READ_BATCH_SIZE) {
     const batch = scopedIds.slice(offset, offset + READ_BATCH_SIZE);
-    const updated = ctx.db
+    const updated = await ctx.db
       .update(schema.events)
       .set({ status: "ack" })
       .where(
         and(
-          inArray(schema.events.id, batch),
+          ctx.db.oneOf(schema.events.id, batch),
           eq(schema.events.orgId, ctx.orgId),
           eq(schema.events.target, ctx.userId),
           inArray(schema.events.type, types),

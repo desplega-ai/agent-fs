@@ -19,7 +19,7 @@ afterEach(() => {
 
 describe("sql op result size", () => {
   test("a small computed result is returned in full", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const res = await sql(ctx, {
       query: "SELECT i, repeat('x', 100) AS v FROM range(5) t(i)",
       maxRows: 10,
@@ -30,7 +30,7 @@ describe("sql op result size", () => {
   });
 
   test("large computed values are truncated to the result size limit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     // 10 rows x 8 MiB of computed text = 80 MiB of values, no bound files.
     // Row count is well under maxRows, so only a byte budget can bound it.
     let res: Awaited<ReturnType<typeof sql>> | null = null;
@@ -51,7 +51,7 @@ describe("sql op result size", () => {
 
   test("escaped and multi-byte characters count toward the limit", async () => {
     process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(MiB);
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     // Each value is 64 KiB of characters but about 384 KiB of JSON (\u0001).
     for (const ch of ["chr(1)", "'€'"]) {
       const res = await sql(ctx, {
@@ -65,7 +65,7 @@ describe("sql op result size", () => {
 
   test("a single row over the limit is rejected", async () => {
     process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = "1000";
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(sql(ctx, { query: "SELECT repeat('x', 5000) AS v" })).rejects.toThrow(
       /result size limit/
     );
@@ -78,7 +78,7 @@ describe("sql op result size", () => {
     ["a struct with a field that no object can hold", "{'__proto__': 'long text', 'ab': 1, 'c': [1]}", 37],
     ["a list of lists", "[[1], [1, 1]]", 40],
   ])("the size of %s counts to the byte", async (_, value, size) => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(size);
     expect((await sql(ctx, { query: `SELECT ${value} AS v` })).rowCount).toBe(1);
     process.env.AGENT_FS_SQL_MAX_RESULT_BYTES = String(size - 1);
@@ -86,7 +86,7 @@ describe("sql op result size", () => {
   });
 
   test("a huge list is converted in steps, and only up to the limit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const turns = spyOn(globalThis, "setImmediate");
     try {
       // 9 bytes an item: about 900 KB, with a turn for other requests every 64 KB.
@@ -107,7 +107,7 @@ describe("sql op result size", () => {
 describe("sql op concurrency", () => {
   test("queries beyond the concurrency limit are rejected", async () => {
     process.env.AGENT_FS_SQL_MAX_CONCURRENT = "1";
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const first = sql(ctx, { query: "SELECT 1 AS n" });
     await expect(sql(ctx, { query: "SELECT 2 AS n" })).rejects.toThrow(
       /Too many SQL queries running/
@@ -122,7 +122,7 @@ describe("sql op glob listing deadline", () => {
   test("a stalled glob listing times out and frees its slot", async () => {
     process.env.AGENT_FS_SQL_MAX_CONCURRENT = "4";
     process.env.AGENT_FS_SQL_TIMEOUT_MS = "100";
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const realList = ctx.s3.listObjects.bind(ctx.s3);
     // Storage never answers the listing, as a hung S3 page would.
     ctx.s3.listObjects = () => new Promise(() => {});
@@ -142,7 +142,7 @@ describe("sql op glob listing deadline", () => {
 
 test("a query that timed out stops looking up its paths", async () => {
   process.env.AGENT_FS_SQL_TIMEOUT_MS = "1";
-  const { ctx } = createTestContext();
+  const { ctx } = await createTestContext();
   const query = Array.from({ length: 5_000 }, (_, i) => `SELECT * FROM '/${i}.csv'`).join(" UNION ALL ");
   const select = spyOn(ctx.db, "select");
   await expect(sql(ctx, { query })).rejects.toThrow("Query timed out after 1ms");
@@ -156,7 +156,7 @@ test("a query that timed out stops looking up its paths", async () => {
 
 describe("sql op total input size", () => {
   test("bound documents over the total byte limit are refused", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const content = `id,v\n${"1,abcdefgh\n".repeat(10)}`;
     for (const name of ["a", "b", "c"]) {
       await write(ctx, { path: `/lake/${name}.csv`, content });
@@ -171,8 +171,7 @@ describe("sql op total input size", () => {
       sql(ctx, {
         query: "SELECT 1",
         tables: { a: "/lake/a.csv", b: "/lake/b.csv", c: "/lake/c.csv" },
-      })
-    ).rejects.toThrow(/in total, limit/);
+      })).rejects.toThrow(/in total, limit/);
     const ok = await sql(ctx, {
       query: "SELECT count(*) AS n FROM a, b",
       tables: { a: "/lake/a.csv", b: "/lake/b.csv" },

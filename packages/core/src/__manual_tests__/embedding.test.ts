@@ -46,11 +46,11 @@ beforeAll(async () => {
   await s3.enableVersioning();
 
   const now = new Date();
-  db.insert(schema.users).values({ id: USER_ID, email: "embed@test.com", apiKeyHash: "test", createdAt: now }).run();
-  db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
-  db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
-  db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_ID, role: "admin" }).run();
-  db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_ID, role: "admin" }).run();
+  await db.insert(schema.users).values({ id: USER_ID, email: "embed@test.com", apiKeyHash: "test", createdAt: now }).run();
+  await db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
+  await db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_ID, role: "admin" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_ID, role: "admin" }).run();
 
   provider = new OpenAIEmbeddingProvider(OPENAI_KEY!);
   ctx = { db, s3, orgId: ORG_ID, driveId: DRIVE_ID, userId: USER_ID, embeddingProvider: provider };
@@ -132,7 +132,7 @@ describe.skipIf(SKIP)("Full embedding pipeline + semantic search", () => {
         path,
         driveId: DRIVE_ID,
         content,
-        version: readCurrentVersion(db, { path, driveId: DRIVE_ID }) ?? null,
+        version: await readCurrentVersion(db, { path, driveId: DRIVE_ID }) ?? null,
       });
     }
 

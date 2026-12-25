@@ -16,9 +16,9 @@ import type {
 
 /** Owner context plus a second drive member ("bob") in the same drive. */
 async function setup() {
-  const t = createTestContext();
-  const bob = createUser(t.db, { email: "bob@example.com" });
-  setDriveMember(t.db, { driveId: t.driveId, userId: bob.user.id, role: "editor" });
+  const t = await createTestContext();
+  const bob = await createUser(t.db, { email: "bob@example.com" });
+  await setDriveMember(t.db, { driveId: t.driveId, userId: bob.user.id, role: "editor" });
   const bobCtx: OpContext = { ...t.ctx, userId: bob.user.id };
   await dispatchOp(t.ctx, "write", { path: "/docs/a.md", content: "a" });
   await dispatchOp(t.ctx, "write", { path: "/docs/b.md", content: "b" });
@@ -27,7 +27,7 @@ async function setup() {
 }
 
 /** Make every UPDATE and DELETE on favorites fail, as a broken favorites table would. */
-function breakFavoritesWrites(db: ReturnType<typeof createTestContext>["db"]): void {
+function breakFavoritesWrites(db: Awaited<ReturnType<typeof createTestContext>>["db"]): void {
   const sqlite = (db as any).$client as Database;
   sqlite.run("CREATE TRIGGER favorites_no_update BEFORE UPDATE ON favorites BEGIN SELECT RAISE(ABORT, 'favorites update broken'); END");
   sqlite.run("CREATE TRIGGER favorites_no_delete BEFORE DELETE ON favorites BEGIN SELECT RAISE(ABORT, 'favorites delete broken'); END");
@@ -107,14 +107,14 @@ describe("favorites", () => {
     const { ctx, db, orgId } = await setup();
     await dispatchOp(ctx, "favorite-add", { path: "/notes.md" });
     const { createDrive } = await import("../../identity/drives.js");
-    const other = createDrive(db, { orgId, name: "other" });
-    setDriveMember(db, { driveId: other.id, userId: ctx.userId, role: "admin" });
+    const other = await createDrive(db, { orgId, name: "other" });
+    await setDriveMember(db, { driveId: other.id, userId: ctx.userId, role: "admin" });
     expect(await list({ ...ctx, driveId: other.id })).toEqual([]);
   });
 
   test("a non-member of the drive cannot list or add favorites", async () => {
     const { ctx, db } = await setup();
-    const outsider = createUser(db, { email: "outsider@example.com" });
+    const outsider = await createUser(db, { email: "outsider@example.com" });
     const outsiderCtx = { ...ctx, userId: outsider.user.id };
     await expect(dispatchOp(outsiderCtx, "favorite-list", {})).rejects.toBeInstanceOf(PermissionDeniedError);
     await expect(dispatchOp(outsiderCtx, "favorite-add", { path: "/notes.md" })).rejects.toBeInstanceOf(PermissionDeniedError);
@@ -122,8 +122,8 @@ describe("favorites", () => {
 
   test("a viewer can star files", async () => {
     const { ctx, db, driveId } = await setup();
-    const viewer = createUser(db, { email: "viewer@example.com" });
-    setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
+    const viewer = await createUser(db, { email: "viewer@example.com" });
+    await setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
     const viewerCtx = { ...ctx, userId: viewer.user.id };
     await dispatchOp(viewerCtx, "favorite-add", { path: "/notes.md" });
     expect(await list(viewerCtx)).toEqual(["file:/notes.md"]);
@@ -189,7 +189,7 @@ describe("favorites", () => {
   test("remove works on a star whose target is gone", async () => {
     const { ctx, db, driveId, userId } = await setup();
     const { schema } = await import("../../db/index.js");
-    db.insert(schema.favorites)
+    await db.insert(schema.favorites)
       .values({ userId, driveId, path: "/ghost", kind: "directory", createdAt: new Date() })
       .run();
     const r = (await dispatchOp(ctx, "favorite-remove", { path: "/ghost" })) as FavoriteRemoveResult;

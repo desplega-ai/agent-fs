@@ -28,11 +28,11 @@ import {
 import type { ShareCreateResult } from "../share.js";
 import type { OpContext } from "../types.js";
 
-let t: ReturnType<typeof createTestContext>;
+let t: Awaited<ReturnType<typeof createTestContext>>;
 let ctx: OpContext;
 
 beforeEach(async () => {
-  t = createTestContext();
+  t = await createTestContext();
   ctx = { ...t.ctx, apiUrl: "https://api.example.test" };
   await dispatchOp(ctx, "write", { path: "/docs/hello.md", content: "# Hello" });
 });
@@ -110,7 +110,7 @@ describe("share-create", () => {
   test("stores only the token hash, with org, drive and path pinned", async () => {
     const r = await create({ maxViews: 3 });
     const token = tokenOf(r);
-    const rows = t.db.select().from(schema.shares).all();
+    const rows = await t.db.select().from(schema.shares).all();
     expect(rows).toHaveLength(1);
     const row = rows[0];
     expect(row.tokenHash).toBe(hashShareToken(token));
@@ -126,16 +126,16 @@ describe("share-create", () => {
     await expect(dispatchOp(ctx, "share-create", { path: "/nope.md" })).rejects.toMatchObject({
       code: "NOT_FOUND",
     });
-    expect(t.db.select().from(schema.shares).all()).toHaveLength(0);
+    expect(await t.db.select().from(schema.shares).all()).toHaveLength(0);
   });
 
   test("a viewer can create a link; a non-member cannot", async () => {
-    const viewer = createUser(t.db, { email: "viewer@example.com" });
-    setDriveMember(t.db, { driveId: t.driveId, userId: viewer.user.id, role: "viewer" });
+    const viewer = await createUser(t.db, { email: "viewer@example.com" });
+    await setDriveMember(t.db, { driveId: t.driveId, userId: viewer.user.id, role: "viewer" });
     const r = await create({}, { ...ctx, userId: viewer.user.id });
     expect(r.id).toBeTruthy();
 
-    const stranger = createUser(t.db, { email: "stranger@example.com" });
+    const stranger = await createUser(t.db, { email: "stranger@example.com" });
     await expect(create({}, { ...ctx, userId: stranger.user.id })).rejects.toMatchObject({
       code: "PERMISSION_DENIED",
     });
@@ -149,37 +149,37 @@ describe("links that never expire", () => {
     const r = await create({ expiresIn: null });
     expect(r.expiresIn).toBeNull();
     expect(r.expiresAt).toBeNull();
-    const share = findShareByToken(t.db, tokenOf(r))!;
+    const share = (await findShareByToken(t.db, tokenOf(r)))!;
     expect(share.neverExpires).toBe(true);
     expect(share.expiresAt.getTime()).toBe(SHARE_NEVER_EXPIRES_AT.getTime());
     expect(getShareState(share, tenYearsOn())).toBe("active");
-    expect(consumeShareView(t.db, tokenOf(r), tenYearsOn())).not.toBeNull();
+    expect(await consumeShareView(t.db, tokenOf(r), tenYearsOn())).not.toBeNull();
   });
 
   test("only null means never: an omitted or finite expiry is unchanged", async () => {
-    const byDefault = findShareByToken(t.db, tokenOf(await create()))!;
+    const byDefault = (await findShareByToken(t.db, tokenOf(await create())))!;
     expect(byDefault.neverExpires).toBe(false);
     expect(getShareState(byDefault, tenYearsOn())).toBe("expired");
     const week = await create({ expiresIn: 604_800 });
     expect(week.expiresIn).toBe(604_800);
     expect(typeof week.expiresAt).toBe("string");
-    expect(findShareByToken(t.db, tokenOf(week))!.neverExpires).toBe(false);
+    expect((await findShareByToken(t.db, tokenOf(week)))!.neverExpires).toBe(false);
   });
 
   test("a view limit and a revoke still end it", async () => {
     const oneOff = await create({ expiresIn: null, maxViews: 1 });
-    expect(consumeShareView(t.db, tokenOf(oneOff), tenYearsOn())).not.toBeNull();
-    expect(getShareState(findShareByToken(t.db, tokenOf(oneOff))!, tenYearsOn())).toBe("exhausted");
+    expect(await consumeShareView(t.db, tokenOf(oneOff), tenYearsOn())).not.toBeNull();
+    expect(getShareState((await findShareByToken(t.db, tokenOf(oneOff)))!, tenYearsOn())).toBe("exhausted");
 
     const revoked = await create({ expiresIn: null });
     await dispatchOp(ctx, "share-revoke", { id: revoked.id });
-    expect(getShareState(findShareByToken(t.db, tokenOf(revoked))!)).toBe("revoked");
+    expect(getShareState((await findShareByToken(t.db, tokenOf(revoked)))!)).toBe("revoked");
   });
 
   test("the view grant keeps its one-hour TTL and URLs keep their own cap", async () => {
     const r = await create({ expiresIn: null, maxViews: 2 });
     const now = new Date();
-    const opened = openShareView(t.db, tokenOf(r), now)!;
+    const opened = (await openShareView(t.db, tokenOf(r), now))!;
     const nowSeconds = Math.floor(now.getTime() / 1000) * 1000;
     expect(opened.grant!.expiresAt.getTime()).toBe(nowSeconds + SHARE_VIEW_GRANT_TTL_SECONDS * 1000);
     expect(capUrlTtlSeconds(opened.share, 300, now)).toBe(300);
@@ -190,43 +190,43 @@ describe("consumeShareView", () => {
   test("unlimited link: counts every view", async () => {
     const token = tokenOf(await create());
     for (let i = 1; i <= 5; i++) {
-      const share = consumeShareView(t.db, token);
+      const share = await consumeShareView(t.db, token);
       expect(share?.views).toBe(i);
     }
   });
 
   test("maxViews=1 is one-off: the second view is refused", async () => {
     const token = tokenOf(await create({ maxViews: 1 }));
-    expect(consumeShareView(t.db, token)?.views).toBe(1);
-    expect(consumeShareView(t.db, token)).toBeNull();
-    expect(getShareState(findShareByToken(t.db, token)!)).toBe("exhausted");
+    expect((await consumeShareView(t.db, token))?.views).toBe(1);
+    expect(await consumeShareView(t.db, token)).toBeNull();
+    expect(getShareState((await findShareByToken(t.db, token))!)).toBe("exhausted");
   });
 
   test("never hands out more views than maxViews", async () => {
     const token = tokenOf(await create({ maxViews: 3 }));
-    const results = Array.from({ length: 10 }, () => consumeShareView(t.db, token));
+    const results = await Promise.all(Array.from({ length: 10 }, () => consumeShareView(t.db, token)));
     expect(results.filter(Boolean)).toHaveLength(3);
-    expect(findShareByToken(t.db, token)!.views).toBe(3);
+    expect((await findShareByToken(t.db, token))!.views).toBe(3);
   });
 
   test("refuses an expired link", async () => {
     const token = tokenOf(await create());
-    t.db.update(schema.shares).set({ expiresAt: new Date(Date.now() - 1000) }).run();
-    expect(consumeShareView(t.db, token)).toBeNull();
-    expect(getShareState(findShareByToken(t.db, token)!)).toBe("expired");
+    await t.db.update(schema.shares).set({ expiresAt: new Date(Date.now() - 1000) }).run();
+    expect(await consumeShareView(t.db, token)).toBeNull();
+    expect(getShareState((await findShareByToken(t.db, token))!)).toBe("expired");
   });
 
   test("refuses a revoked link", async () => {
     const r = await create();
     await dispatchOp(ctx, "share-revoke", { id: r.id });
-    expect(consumeShareView(t.db, tokenOf(r))).toBeNull();
-    expect(getShareState(findShareByToken(t.db, tokenOf(r))!)).toBe("revoked");
+    expect(await consumeShareView(t.db, tokenOf(r))).toBeNull();
+    expect(getShareState((await findShareByToken(t.db, tokenOf(r)))!)).toBe("revoked");
   });
 
-  test("refuses unknown and malformed tokens", () => {
-    expect(consumeShareView(t.db, generateShareToken())).toBeNull();
-    expect(consumeShareView(t.db, "short")).toBeNull();
-    expect(consumeShareView(t.db, "' OR 1=1 --")).toBeNull();
+  test("refuses unknown and malformed tokens", async () => {
+    expect(await consumeShareView(t.db, generateShareToken())).toBeNull();
+    expect(await consumeShareView(t.db, "short")).toBeNull();
+    expect(await consumeShareView(t.db, "' OR 1=1 --")).toBeNull();
   });
 });
 
@@ -235,20 +235,20 @@ describe("openShareView", () => {
 
   test("unlimited link: counts the view and mints no grant (the token already opens the page)", async () => {
     const token = tokenOf(await create());
-    const opened = openShareView(t.db, token)!;
+    const opened = (await openShareView(t.db, token))!;
     expect(opened.share.views).toBe(1);
     expect(opened.grant).toBeNull();
-    expect(grantRows()).toHaveLength(0);
+    expect(await grantRows()).toHaveLength(0);
   });
 
   test("view-limited link: the counted view carries its own grant, stored only as a hash", async () => {
     const token = tokenOf(await create({ maxViews: 2 }));
-    const opened = openShareView(t.db, token)!;
+    const opened = (await openShareView(t.db, token))!;
     expect(opened.share.views).toBe(1);
     expect(isWellFormedShareToken(opened.grant!.token)).toBe(true);
     expect(opened.grant!.token).not.toBe(token);
 
-    const rows = grantRows();
+    const rows = await grantRows();
     expect(rows).toHaveLength(1);
     expect(rows[0].grantHash).toBe(hashShareToken(opened.grant!.token));
     expect(JSON.stringify(rows)).not.toContain(opened.grant!.token);
@@ -257,47 +257,47 @@ describe("openShareView", () => {
 
   test("one grant per counted view, never more than maxViews", async () => {
     const token = tokenOf(await create({ maxViews: 3 }));
-    const results = Array.from({ length: 10 }, () => openShareView(t.db, token));
+    const results = await Promise.all(Array.from({ length: 10 }, () => openShareView(t.db, token)));
     expect(results.filter(Boolean)).toHaveLength(3);
-    expect(grantRows()).toHaveLength(3);
+    expect(await grantRows()).toHaveLength(3);
     expect(new Set(results.filter(Boolean).map((r) => r!.grant!.token)).size).toBe(3);
   });
 
   test("a refused view (used up, revoked, expired) mints nothing", async () => {
     const one = await create({ maxViews: 1 });
-    expect(openShareView(t.db, tokenOf(one))).not.toBeNull();
-    expect(openShareView(t.db, tokenOf(one))).toBeNull();
+    expect(await openShareView(t.db, tokenOf(one))).not.toBeNull();
+    expect(await openShareView(t.db, tokenOf(one))).toBeNull();
 
     const revoked = await create({ maxViews: 5 });
     await dispatchOp(ctx, "share-revoke", { id: revoked.id });
-    expect(openShareView(t.db, tokenOf(revoked))).toBeNull();
+    expect(await openShareView(t.db, tokenOf(revoked))).toBeNull();
 
     const expired = await create({ maxViews: 5 });
-    t.db.update(schema.shares).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.shares.id, expired.id)).run();
-    expect(openShareView(t.db, tokenOf(expired))).toBeNull();
+    await t.db.update(schema.shares).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.shares.id, expired.id)).run();
+    expect(await openShareView(t.db, tokenOf(expired))).toBeNull();
 
-    expect(grantRows()).toHaveLength(1);
+    expect(await grantRows()).toHaveLength(1);
   });
 
   test("the grant lives for the view TTL, and never past the share itself", async () => {
     const now = new Date();
     const long = await create({ maxViews: 2, expiresIn: 86_400 });
-    const g1 = openShareView(t.db, tokenOf(long), now)!.grant!;
+    const g1 = (await openShareView(t.db, tokenOf(long), now))!.grant!;
     expect(g1.expiresAt.getTime()).toBeLessThanOrEqual(now.getTime() + SHARE_VIEW_GRANT_TTL_SECONDS * 1000);
     expect(g1.expiresAt.getTime()).toBeGreaterThan(now.getTime() + (SHARE_VIEW_GRANT_TTL_SECONDS - 2) * 1000);
 
     const short = await create({ maxViews: 2, expiresIn: 60 });
-    const shareExpiry = findShareByToken(t.db, tokenOf(short))!.expiresAt;
-    const g2 = openShareView(t.db, tokenOf(short), now)!.grant!;
+    const shareExpiry = (await findShareByToken(t.db, tokenOf(short)))!.expiresAt;
+    const g2 = (await openShareView(t.db, tokenOf(short), now))!.grant!;
     expect(g2.expiresAt.getTime()).toBeLessThanOrEqual(shareExpiry.getTime());
   });
 
   test("purges grants that have already expired", async () => {
     const token = tokenOf(await create({ maxViews: 5 }));
-    openShareView(t.db, token);
-    t.db.update(schema.shareViewGrants).set({ expiresAt: new Date(Date.now() - 5000) }).run();
-    openShareView(t.db, token);
-    expect(grantRows()).toHaveLength(1);
+    await openShareView(t.db, token);
+    await t.db.update(schema.shareViewGrants).set({ expiresAt: new Date(Date.now() - 5000) }).run();
+    await openShareView(t.db, token);
+    expect(await grantRows()).toHaveLength(1);
   });
 });
 
@@ -305,83 +305,83 @@ describe("authorizeShareBytes", () => {
   const gone = { ok: false, reason: "gone" } as const;
   const needGrant = { ok: false, reason: "grant_required" } as const;
 
-  test("unknown and malformed tokens are not found", () => {
-    expect(authorizeShareBytes(t.db, generateShareToken(), null)).toEqual({ ok: false, reason: "not_found" });
-    expect(authorizeShareBytes(t.db, "short", null)).toEqual({ ok: false, reason: "not_found" });
+  test("unknown and malformed tokens are not found", async () => {
+    expect(await authorizeShareBytes(t.db, generateShareToken(), null)).toEqual({ ok: false, reason: "not_found" });
+    expect(await authorizeShareBytes(t.db, "short", null)).toEqual({ ok: false, reason: "not_found" });
   });
 
   test("unlimited link: the token alone is enough while it is active", async () => {
     const r = await create();
     const token = tokenOf(r);
-    expect(authorizeShareBytes(t.db, token, null).ok).toBe(true);
+    expect((await authorizeShareBytes(t.db, token, null)).ok).toBe(true);
 
-    const share = findShareByToken(t.db, token)!;
-    expect(authorizeShareBytes(t.db, token, null, new Date(share.expiresAt.getTime() + 1000))).toEqual(gone);
+    const share = (await findShareByToken(t.db, token))!;
+    expect(await authorizeShareBytes(t.db, token, null, new Date(share.expiresAt.getTime() + 1000))).toEqual(gone);
     await dispatchOp(ctx, "share-revoke", { id: r.id });
-    expect(authorizeShareBytes(t.db, token, null)).toEqual(gone);
+    expect(await authorizeShareBytes(t.db, token, null)).toEqual(gone);
   });
 
   test("view-limited link: the bare token never opens the bytes, before or after the view", async () => {
     const token = tokenOf(await create({ maxViews: 1 }));
-    expect(authorizeShareBytes(t.db, token, null)).toEqual(needGrant);
-    openShareView(t.db, token);
-    expect(authorizeShareBytes(t.db, token, null)).toEqual(gone); // used up
-    expect(authorizeShareBytes(t.db, token, "")).toEqual(gone);
+    expect(await authorizeShareBytes(t.db, token, null)).toEqual(needGrant);
+    await openShareView(t.db, token);
+    expect(await authorizeShareBytes(t.db, token, null)).toEqual(gone); // used up
+    expect(await authorizeShareBytes(t.db, token, "")).toEqual(gone);
   });
 
   test("view-limited link: the grant from the counted view opens the bytes, even once the link is used up", async () => {
     const token = tokenOf(await create({ maxViews: 1 }));
-    const { grant } = openShareView(t.db, token)!;
-    expect(getShareState(findShareByToken(t.db, token)!)).toBe("exhausted");
-    expect(authorizeShareBytes(t.db, token, grant!.token).ok).toBe(true);
+    const { grant } = (await openShareView(t.db, token))!;
+    expect(getShareState((await findShareByToken(t.db, token))!)).toBe("exhausted");
+    expect((await authorizeShareBytes(t.db, token, grant!.token)).ok).toBe(true);
   });
 
   test("a grant is bound to its own share", async () => {
     const a = tokenOf(await create({ maxViews: 1 }));
     const b = tokenOf(await create({ maxViews: 1 }));
-    const gA = openShareView(t.db, a)!.grant!;
-    openShareView(t.db, b);
-    expect(authorizeShareBytes(t.db, b, gA.token)).toEqual(gone);
-    expect(authorizeShareBytes(t.db, a, gA.token).ok).toBe(true);
+    const gA = (await openShareView(t.db, a))!.grant!;
+    await openShareView(t.db, b);
+    expect(await authorizeShareBytes(t.db, b, gA.token)).toEqual(gone);
+    expect((await authorizeShareBytes(t.db, a, gA.token)).ok).toBe(true);
   });
 
   test("a guessed, malformed or truncated grant is refused", async () => {
     const token = tokenOf(await create({ maxViews: 3 }));
-    const { grant } = openShareView(t.db, token)!;
+    const { grant } = (await openShareView(t.db, token))!;
     for (const bad of [generateShareToken(), "short", "' OR 1=1 --", grant!.token.slice(0, 42), token]) {
-      expect(authorizeShareBytes(t.db, token, bad).ok).toBe(false);
+      expect((await authorizeShareBytes(t.db, token, bad)).ok).toBe(false);
     }
   });
 
   test("a grant stops working at its own expiry", async () => {
     const token = tokenOf(await create({ maxViews: 1 }));
     const now = new Date();
-    const { grant } = openShareView(t.db, token, now)!;
+    const { grant } = (await openShareView(t.db, token, now))!;
     const justBefore = new Date(grant!.expiresAt.getTime() - 1000);
-    expect(authorizeShareBytes(t.db, token, grant!.token, justBefore).ok).toBe(true);
-    expect(authorizeShareBytes(t.db, token, grant!.token, grant!.expiresAt).ok).toBe(false);
-    expect(authorizeShareBytes(t.db, token, grant!.token, new Date(grant!.expiresAt.getTime() + 60_000))).toEqual(gone);
+    expect((await authorizeShareBytes(t.db, token, grant!.token, justBefore)).ok).toBe(true);
+    expect((await authorizeShareBytes(t.db, token, grant!.token, grant!.expiresAt)).ok).toBe(false);
+    expect(await authorizeShareBytes(t.db, token, grant!.token, new Date(grant!.expiresAt.getTime() + 60_000))).toEqual(gone);
   });
 
   test("revoking or expiring the share kills its grants immediately", async () => {
     const r = await create({ maxViews: 5 });
     const token = tokenOf(r);
-    const { grant } = openShareView(t.db, token)!;
-    expect(authorizeShareBytes(t.db, token, grant!.token).ok).toBe(true);
+    const { grant } = (await openShareView(t.db, token))!;
+    expect((await authorizeShareBytes(t.db, token, grant!.token)).ok).toBe(true);
 
-    const share = findShareByToken(t.db, token)!;
-    expect(authorizeShareBytes(t.db, token, grant!.token, new Date(share.expiresAt.getTime() + 1000))).toEqual(gone);
+    const share = (await findShareByToken(t.db, token))!;
+    expect(await authorizeShareBytes(t.db, token, grant!.token, new Date(share.expiresAt.getTime() + 1000))).toEqual(gone);
 
     await dispatchOp(ctx, "share-revoke", { id: r.id });
-    expect(authorizeShareBytes(t.db, token, grant!.token)).toEqual(gone);
+    expect(await authorizeShareBytes(t.db, token, grant!.token)).toEqual(gone);
   });
 
   test("an independent client holding only the spent token is refused while the viewer's grant still works", async () => {
     const token = tokenOf(await create({ maxViews: 1 }));
-    const viewer = openShareView(t.db, token)!;
-    expect(openShareView(t.db, token)).toBeNull(); // the second client cannot open a view
-    expect(authorizeShareBytes(t.db, token, null).ok).toBe(false); // ...nor fetch bytes
-    expect(authorizeShareBytes(t.db, token, viewer.grant!.token).ok).toBe(true);
+    const viewer = (await openShareView(t.db, token))!;
+    expect(await openShareView(t.db, token)).toBeNull(); // the second client cannot open a view
+    expect((await authorizeShareBytes(t.db, token, null)).ok).toBe(false); // ...nor fetch bytes
+    expect((await authorizeShareBytes(t.db, token, viewer.grant!.token)).ok).toBe(true);
   });
 });
 
@@ -416,18 +416,17 @@ describe("share-revoke", () => {
   });
 
   test("only the creator or a drive admin can revoke", async () => {
-    const editor = createUser(t.db, { email: "editor@example.com" });
-    setDriveMember(t.db, { driveId: t.driveId, userId: editor.user.id, role: "editor" });
-    const viewer = createUser(t.db, { email: "viewer2@example.com" });
-    setDriveMember(t.db, { driveId: t.driveId, userId: viewer.user.id, role: "viewer" });
+    const editor = await createUser(t.db, { email: "editor@example.com" });
+    await setDriveMember(t.db, { driveId: t.driveId, userId: editor.user.id, role: "editor" });
+    const viewer = await createUser(t.db, { email: "viewer2@example.com" });
+    await setDriveMember(t.db, { driveId: t.driveId, userId: viewer.user.id, role: "viewer" });
 
     const byEditor = await create({}, { ...ctx, userId: editor.user.id });
 
     // A different non-admin member cannot revoke it...
     await expect(
-      dispatchOp({ ...ctx, userId: viewer.user.id }, "share-revoke", { id: byEditor.id })
-    ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-    expect(getShareState(findShareByToken(t.db, tokenOf(byEditor))!)).toBe("active");
+      dispatchOp({ ...ctx, userId: viewer.user.id }, "share-revoke", { id: byEditor.id })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(getShareState((await findShareByToken(t.db, tokenOf(byEditor)))!)).toBe("active");
 
     // ...the creator can (as a mere viewer would be able to for their own link)...
     const byViewer = await create({}, { ...ctx, userId: viewer.user.id });
@@ -441,9 +440,8 @@ describe("share-revoke", () => {
     const r = await create();
     // Same user and org, but the call is scoped to a different drive.
     await expect(
-      dispatchOp({ ...ctx, driveId: "some-other-drive" }, "share-revoke", { id: r.id }, { skipAuth: true })
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(getShareState(findShareByToken(t.db, tokenOf(r))!)).toBe("active");
+      dispatchOp({ ...ctx, driveId: "some-other-drive" }, "share-revoke", { id: r.id }, { skipAuth: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(getShareState((await findShareByToken(t.db, tokenOf(r)))!)).toBe("active");
   });
 });
 
@@ -463,7 +461,7 @@ describe("site shares (folders)", () => {
       expect(r.sharePath).toMatch(/^\/site\/[A-Za-z0-9_-]{43}\/$/);
       expect(r.url).toBe(`https://api.example.test${r.sharePath}`);
       expect(r.maxViews).toBeNull();
-      expect(findShareByToken(t.db, siteTokenOf(r))!.kind).toBe("site");
+      expect((await findShareByToken(t.db, siteTokenOf(r)))!.kind).toBe("site");
     }
     // A folder with only sub-folders is still a folder.
     expect((await create({ path: "/site/sub" })).kind).toBe("site");
@@ -472,7 +470,7 @@ describe("site shares (folders)", () => {
   test("a file stays a file share", async () => {
     const r = await create();
     expect(r.kind).toBe("file");
-    expect(findShareByToken(t.db, tokenOf(r))!.kind).toBe("file");
+    expect((await findShareByToken(t.db, tokenOf(r)))!.kind).toBe("file");
   });
 
   test("the drive root can be shared as a site", async () => {
@@ -486,12 +484,12 @@ describe("site shares (folders)", () => {
       code: "NOT_FOUND",
       message: expect.stringContaining("File or folder not found"),
     });
-    expect(t.db.select().from(schema.shares).all()).toHaveLength(0);
+    expect(await t.db.select().from(schema.shares).all()).toHaveLength(0);
   });
 
   test("maxViews is refused for a folder and creates no row", async () => {
     await expect(create({ path: "/site", maxViews: 1 })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
-    expect(t.db.select().from(schema.shares).all()).toHaveLength(0);
+    expect(await t.db.select().from(schema.shares).all()).toHaveLength(0);
   });
 
   test("share-revoke by path matches the folder with or without the trailing slash", async () => {
@@ -511,7 +509,7 @@ describe("site shares (folders)", () => {
   });
 
   test("siteObjectKey decodes once, stays inside the folder, and refuses file shares", async () => {
-    const site = findShareByToken(t.db, siteTokenOf(await create({ path: "/site" })))!;
+    const site = (await findShareByToken(t.db, siteTokenOf(await create({ path: "/site" }))))!;
     const base = `${t.orgId}/drives/${t.driveId}/site/`;
     expect(siteObjectKey(site, "index.html")).toBe(`${base}index.html`);
     expect(siteObjectKey(site, "sub/a%20b.html")).toBe(`${base}sub/a b.html`);
@@ -522,10 +520,10 @@ describe("site shares (folders)", () => {
       expect(siteObjectKey(site, bad)).toBeNull();
     }
 
-    const root = findShareByToken(t.db, siteTokenOf(await create({ path: "/" })))!;
+    const root = (await findShareByToken(t.db, siteTokenOf(await create({ path: "/" }))))!;
     expect(siteObjectKey(root, "site/index.html")).toBe(`${base}index.html`);
 
-    const file = findShareByToken(t.db, tokenOf(await create()))!;
+    const file = (await findShareByToken(t.db, tokenOf(await create())))!;
     expect(siteObjectKey(file, "x")).toBeNull();
   });
 });
@@ -551,7 +549,7 @@ describe("presignShareUrl", () => {
 
   async function shareExpiringIn(seconds: number) {
     const r = await create();
-    const row = findShareByToken(t.db, tokenOf(r))!;
+    const row = (await findShareByToken(t.db, tokenOf(r)))!;
     return { ...row, expiresAt: new Date(Math.floor(Date.now() / 1000) * 1000 + seconds * 1000) };
   }
 
@@ -621,32 +619,32 @@ describe("password links", () => {
     const r = await create({ password: "correct horse battery" });
     expect(r.protected).toBe(true);
     expect(r.password).toBeUndefined();
-    const row = rowOf(r.id);
-    expect(row.passwordHash).toStartWith("$2b$10$");
+    const row = await rowOf(r.id);
+    expect(row!.passwordHash).toStartWith("$2b$10$");
     expect(JSON.stringify(row)).not.toContain("correct horse battery");
-    expect(await Bun.password.verify("correct horse battery", row.passwordHash!)).toBe(true);
-    expect(await Bun.password.verify("wrong horse battery", row.passwordHash!)).toBe(false);
+    expect(await Bun.password.verify("correct horse battery", row!.passwordHash!)).toBe(true);
+    expect(await Bun.password.verify("wrong horse battery", row!.passwordHash!)).toBe(false);
   });
 
   test("generatePassword returns a readable 80-bit password once, and only its hash is stored", async () => {
     const r = await create({ generatePassword: true });
     expect(r.protected).toBe(true);
     expect(r.password).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
-    expect(await Bun.password.verify(r.password!, rowOf(r.id).passwordHash!)).toBe(true);
+    expect(await Bun.password.verify(r.password!, (await rowOf(r.id))!.passwordHash!)).toBe(true);
     expect(generateSharePassword()).not.toBe(generateSharePassword());
   });
 
   test("a link without a password is unprotected", async () => {
     const r = await create();
     expect(r.protected).toBe(false);
-    expect(rowOf(r.id).passwordHash).toBeNull();
+    expect((await rowOf(r.id))!.passwordHash).toBeNull();
   });
 
   test("passwords past bcrypt's 72-byte limit still differ after byte 72", async () => {
     const a = "a".repeat(100) + "x".repeat(100);
     const b = "a".repeat(100) + "y".repeat(100);
     const r = await create({ password: a });
-    expect(await Bun.password.verify(b, rowOf(r.id).passwordHash!)).toBe(false);
+    expect(await Bun.password.verify(b, (await rowOf(r.id))!.passwordHash!)).toBe(false);
   });
 
   test("rejects a short password, both flags together, and a password on a folder", async () => {
@@ -656,25 +654,25 @@ describe("password links", () => {
     });
     await dispatchOp(ctx, "write", { path: "/site/index.html", content: "<h1>hi</h1>" });
     await expect(create({ path: "/site", generatePassword: true })).rejects.toMatchObject({ name: "ValidationError" });
-    expect(t.db.select().from(schema.shares).all().filter((s) => s.passwordHash)).toHaveLength(0);
+    expect((await t.db.select().from(schema.shares).all()).filter((s) => s.passwordHash)).toHaveLength(0);
   });
 
   test("unlock counts one view and mints a 12h session that the byte routes accept", async () => {
     const r = await create({ password: "correct horse battery", maxViews: 1 });
     const token = tokenOf(r);
     const now = new Date();
-    expect(authorizeShareBytes(t.db, token, null, now)).toMatchObject({ ok: false, reason: "grant_required" });
+    expect(await authorizeShareBytes(t.db, token, null, now)).toMatchObject({ ok: false, reason: "grant_required" });
 
-    const opened = unlockShare(t.db, token, now)!;
+    const opened = (await unlockShare(t.db, token, now))!;
     expect(opened.share.views).toBe(1);
     const ttl = opened.grant!.expiresAt.getTime() - now.getTime();
     expect(ttl).toBeLessThanOrEqual(SHARE_UNLOCK_TTL_SECONDS * 1000);
     expect(ttl).toBeGreaterThan(SHARE_UNLOCK_TTL_SECONDS * 1000 - 2_000);
 
     // The last view is spent, yet the session that spent it keeps working until it expires.
-    expect(authorizeShareBytes(t.db, token, opened.grant!.token, now).ok).toBe(true);
-    expect(unlockShare(t.db, token, now)).toBeNull();
-    expect(authorizeShareBytes(t.db, token, opened.grant!.token, new Date(opened.grant!.expiresAt.getTime() + 1)))
+    expect((await authorizeShareBytes(t.db, token, opened.grant!.token, now)).ok).toBe(true);
+    expect(await unlockShare(t.db, token, now)).toBeNull();
+    expect(await authorizeShareBytes(t.db, token, opened.grant!.token, new Date(opened.grant!.expiresAt.getTime() + 1)))
       .toMatchObject({ ok: false });
   });
 });

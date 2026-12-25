@@ -1,12 +1,11 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { CREATE_TABLES_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
-import { schema } from "../index.js";
+import { SqliteDatabase } from "@/storage-sqlite";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 import { findShareByToken, generateShareToken, hashShareToken } from "../../ops/share.js";
 
-test("an existing DB without shares.kind gets the column, and old rows read as file", () => {
+test("an existing DB without shares.kind gets the column, and old rows read as file", async () => {
   const raw = new Database(":memory:");
   try {
     const oldSql = CREATE_TABLES_SQL.replace("  kind TEXT NOT NULL DEFAULT 'file',\n", "");
@@ -25,8 +24,8 @@ test("an existing DB without shares.kind gets the column, and old rows read as f
     const col = (raw.prepare("PRAGMA table_info(shares)").all() as Array<{ name: string; notnull: number; dflt_value: string }>)
       .find((c) => c.name === "kind");
     expect(col).toMatchObject({ notnull: 1, dflt_value: "'file'" });
-    const db = drizzle(raw, { schema }) as any;
-    expect(findShareByToken(db, token)!.kind).toBe("file");
+    const db = new SqliteDatabase(raw, ":memory:");
+    expect((await findShareByToken(db, token))!.kind).toBe("file");
   } finally {
     raw.close();
   }

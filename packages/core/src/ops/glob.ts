@@ -1,4 +1,4 @@
-import { eq, and, gte, lt, sql } from "drizzle-orm";
+import { eq, and, gte, lt } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, GlobParams, GlobResult, GlobMatch } from "./types.js";
 import { getS3Key } from "./versioning.js";
@@ -78,7 +78,8 @@ export async function glob(
     ctx.orgId,
     ctx.driveId,
     prefix,
-    () => ctx.s3.listObjects(s3Prefix),
+    (abortSignal) => ctx.s3.listObjects(s3Prefix, { abortSignal }),
+    ctx.signal,
   );
 
   const isMatch = globToMatcher(params.pattern);
@@ -95,13 +96,13 @@ export async function glob(
     matches.push({ path: prefix + relativePath, size: obj.size, modifiedAt: obj.lastModified });
   }
 
-  // Take size and date from SQLite where it has the file. A few matches are looked
+  // Take size and date from the database where it has the file. A few matches are looked
   // up one by one. Many matches read the folder's index range, up to its last "/"
   // bumped to "0": a row costs less there than a lookup.
   const { path } = schema.files;
   const byPath = new Map(matches.map((match) => [match.path, match]));
   const fewMatches = matches.length * 4 < objects.length;
-  const dbFiles = ctx.db
+  const dbFiles = await ctx.db
     .select({ path, size: schema.files.size, modifiedAt: schema.files.modifiedAt })
     .from(schema.files)
     .where(
@@ -109,7 +110,7 @@ export async function glob(
         eq(schema.files.driveId, ctx.driveId),
         eq(schema.files.isDeleted, false),
         fewMatches
-          ? sql`${path} IN (SELECT value FROM json_each(${JSON.stringify([...byPath.keys()])}))`
+          ? ctx.db.oneOf(path, [...byPath.keys()])
           : and(gte(path, prefix), lt(path, prefix.slice(0, -1) + "0"))
       )
     )

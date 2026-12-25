@@ -300,7 +300,6 @@ function sqlLabels(sql: string): Attributes {
   let labels = parsedSql.get(sql);
   if (!labels) {
     labels = {
-      "db.system": "sqlite",
       "db.operation": /^\s*([a-z]+)/i.exec(sql)?.[1]?.toUpperCase() ?? "OTHER",
       "db.sql.table": MAIN_TABLE.exec(sql)?.[1]?.toLowerCase(),
     };
@@ -310,7 +309,7 @@ function sqlLabels(sql: string): Attributes {
   return labels;
 }
 
-export function recordSql(sql: string, start: number, error?: unknown): void {
+export function recordSql(engine: "sqlite" | "postgres", sql: string, start: number, error?: unknown): void {
   const end = performance.now();
   const labels = sqlLabels(sql);
   recordDuration("agentfs.db.statement.duration", end - start, error ? { ...labels, "error.type": errorType(error) } : labels);
@@ -320,7 +319,7 @@ export function recordSql(sql: string, start: number, error?: unknown): void {
   const span = tracer.startSpan(`${labels["db.operation"]}${table ? ` ${table}` : ""}`, {
     kind: api.SpanKind.CLIENT,
     startTime: start,
-    attributes: cleanAttributes({ ...labels, "db.statement": sql.replace(/\s+/g, " ").trim() }),
+    attributes: cleanAttributes({ ...labels, "db.system": engine === "postgres" ? "postgresql" : engine, "db.statement": sql.replace(/\s+/g, " ").trim() }),
   });
   if (error) recordError(span, error);
   span.end(end);

@@ -117,12 +117,12 @@ const driveMembership = perConnection((db) =>
     .prepare()
 );
 
-export function getUserOrgRole(
+export async function getUserOrgRole(
   db: DB,
   userId: string,
   orgId: string
-): Role | null {
-  const member = db
+): Promise<Role | null> {
+  const member = await db
     .select()
     .from(schema.orgMembers)
     .where(
@@ -136,12 +136,12 @@ export function getUserOrgRole(
   return (member?.role as Role) ?? null;
 }
 
-export function getUserDriveRole(
+export async function getUserDriveRole(
   db: DB,
   userId: string,
   driveId: string
-): Role | null {
-  const member = driveMembership(db).get({ driveId, userId });
+): Promise<Role | null> {
+  const member = await driveMembership(db).get({ driveId, userId });
   return (member?.role as Role) ?? null;
 }
 
@@ -149,11 +149,11 @@ export function getUserDriveRole(
  * Require an explicit drive membership with at least `requiredRole`.
  * Returns the user's actual drive role on success.
  */
-export function requireDriveRole(
+export async function requireDriveRole(
   db: DB,
   params: { userId: string; driveId: string; requiredRole: Role }
-): Role {
-  const userRole = getUserDriveRole(db, params.userId, params.driveId);
+): Promise<Role> {
+  const userRole = await getUserDriveRole(db, params.userId, params.driveId);
 
   if (!userRole) {
     throw new PermissionDeniedError("You do not have access to this drive", {
@@ -180,22 +180,22 @@ export function requireDriveRole(
   return userRole;
 }
 
-export function checkPermission(
+export async function checkPermission(
   db: DB,
   params: { userId: string; driveId: string; requiredRole: Role }
-): void {
-  requireDriveRole(db, params);
+): Promise<void> {
+  await requireDriveRole(db, params);
 }
 
 /**
  * Require an explicit org membership with at least `requiredRole`.
  * Returns the user's actual org role on success.
  */
-export function requireOrgRole(
+export async function requireOrgRole(
   db: DB,
   params: { userId: string; orgId: string; requiredRole: Role }
-): Role {
-  const userRole = getUserOrgRole(db, params.userId, params.orgId);
+): Promise<Role> {
+  const userRole = await getUserOrgRole(db, params.userId, params.orgId);
 
   if (!userRole) {
     throw new PermissionDeniedError(
@@ -227,20 +227,20 @@ export function requireOrgRole(
  * or 'admin' membership in the drive's owning org.
  * Returns the role that satisfied the check.
  */
-export function requireDriveAdmin(
+export async function requireDriveAdmin(
   db: DB,
   params: { userId: string; driveId: string }
-): Role {
-  const drive = driveById(db).get({ driveId: params.driveId });
+): Promise<Role> {
+  const drive = await driveById(db).get({ driveId: params.driveId });
 
   if (!drive) {
     throw new NotFoundError(`Drive not found: ${params.driveId}`);
   }
 
-  const driveRole = getUserDriveRole(db, params.userId, params.driveId);
+  const driveRole = await getUserDriveRole(db, params.userId, params.driveId);
   if (driveRole === "admin") return driveRole;
 
-  const orgRole = getUserOrgRole(db, params.userId, drive.orgId);
+  const orgRole = await getUserOrgRole(db, params.userId, drive.orgId);
   if (orgRole === "admin") return orgRole;
 
   throw new PermissionDeniedError(
@@ -259,11 +259,11 @@ export function requireDriveAdmin(
  * so cross-tenant callers cannot probe drive existence).
  * Returns the drive on success.
  */
-export function assertDriveInOrg(
+export async function assertDriveInOrg(
   db: DB,
   params: { driveId: string; orgId: string }
-): { id: string; orgId: string; name: string; isDefault: boolean } {
-  const drive = driveById(db).get({ driveId: params.driveId });
+): Promise<{ id: string; orgId: string; name: string; isDefault: boolean }> {
+  const drive = await driveById(db).get({ driveId: params.driveId });
 
   if (!drive || drive.orgId !== params.orgId) {
     throw new NotFoundError(`Drive not found in org: ${params.driveId}`, {

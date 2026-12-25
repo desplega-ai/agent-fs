@@ -160,8 +160,8 @@ export function traceMethods<T extends object>(
  * Record one SQL statement that ran since `start` (`performance.now()`). Pass the
  * text with its placeholders, never the values.
  */
-export function recordSql(sql: string, start: number, error?: unknown): void {
-  impl?.recordSql(sql, start, error);
+export function recordSql(engine: "sqlite" | "postgres", sql: string, start: number, error?: unknown): void {
+  impl?.recordSql(engine, sql, start, error);
 }
 
 /** Report what `read` returns at every metric export. */

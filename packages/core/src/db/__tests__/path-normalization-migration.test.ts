@@ -3,15 +3,19 @@ import type { Database } from "bun:sqlite";
 import { eq } from "drizzle-orm";
 import { createTestContext } from "../../test-utils.js";
 import { schema } from "../index.js";
-import { runMigrations } from "../migrate.js";
-import { runPathNormalizationMigration } from "../path-normalization-migration.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
+import { runPathNormalizationMigration as migratePaths } from "@/storage-sqlite";
+import { normalizePath } from "../../ops/paths.js";
 import { getS3Key } from "../../ops/versioning.js";
 import { stat } from "../../ops/stat.js";
 import { log } from "../../ops/log.js";
 import { diff } from "../../ops/diff.js";
 import { fts } from "../../ops/fts.js";
 
-function rawDb(db: ReturnType<typeof createTestContext>["db"]): Database {
+const runPathNormalizationMigration = (sqlite: Database, opts?: { log?: (message: string) => void }) =>
+  migratePaths(sqlite, { normalizePath, ...opts });
+
+function rawDb(db: Awaited<ReturnType<typeof createTestContext>>["db"]): Database {
   return (db as any).$client as Database;
 }
 
@@ -74,8 +78,8 @@ function bareCount(sqlite: Database, table: string, column = "path"): number {
 }
 
 describe("file path normalization migration", () => {
-  test("does not run through createDatabase additive migrations", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("does not run through createDatabase additive migrations", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertFile(sqlite, driveId, "cli-safe.md", userId, 1);
     insertVersion(sqlite, {
@@ -93,8 +97,8 @@ describe("file path normalization migration", () => {
     });
   });
 
-  test("normalizes the pre-0.13.1 internal FTS table", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("normalizes the pre-0.13.1 internal FTS table", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     sqlite.exec("DROP TRIGGER files_fts_docs_ai");
     sqlite.exec("DROP TRIGGER files_fts_docs_ad");
@@ -121,8 +125,8 @@ describe("file path normalization migration", () => {
     expect(runPathNormalizationMigration(sqlite)).toBeNull();
   });
 
-  test("detects and renames bare rows that exist only in both index tables", () => {
-    const { db, driveId } = createTestContext();
+  test("detects and renames bare rows that exist only in both index tables", async () => {
+    const { db, driveId } = await createTestContext();
     const sqlite = rawDb(db);
     const chunkId = sqlite
       .query(
@@ -153,7 +157,7 @@ describe("file path normalization migration", () => {
   });
 
   test("merges by created_at then insertion id and keeps the latest form indexes", async () => {
-    const { ctx, db, s3, driveId, orgId, userId } = createTestContext({
+    const { ctx, db, s3, driveId, orgId, userId } = await createTestContext({
       versioningEnabled: true,
     });
     const sqlite = rawDb(db);
@@ -326,8 +330,8 @@ describe("file path normalization migration", () => {
     }
   });
 
-  test.each([true, false])("preserves skipped merged files only when FTS exists: %s", (hasFts) => {
-    const { db, driveId, userId } = createTestContext();
+  test.each([true, false])("preserves skipped merged files only when FTS exists: %s", async (hasFts) => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertFile(sqlite, driveId, "skipped.md", userId, 1);
     insertFile(sqlite, driveId, "/skipped.md", userId, 2, 100, "skipped");
@@ -339,8 +343,8 @@ describe("file path normalization migration", () => {
     expect(sqlite.prepare("SELECT count(*) AS n FROM content_chunks").get()).toEqual({ n: 0 });
   });
 
-  test("uses the latest delete version and removes both forms of index data", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("uses the latest delete version and removes both forms of index data", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertVersion(sqlite, {
       driveId,
@@ -400,8 +404,8 @@ describe("file path normalization migration", () => {
     });
   });
 
-  test("renames the latest bare form indexes and deletes stale canonical indexes", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("renames the latest bare form indexes and deletes stale canonical indexes", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertVersion(sqlite, {
       driveId,
@@ -455,8 +459,8 @@ describe("file path normalization migration", () => {
     ]);
   });
 
-  test("marks a split path pending when the latest form has no index rows", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("marks a split path pending when the latest form has no index rows", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertVersion(sqlite, {
       driveId,
@@ -496,8 +500,8 @@ describe("file path normalization migration", () => {
     });
   });
 
-  test("keeps a binary winner unindexed when its form has no index rows", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("keeps a binary winner unindexed when its form has no index rows", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertVersion(sqlite, {
       driveId,
@@ -526,8 +530,8 @@ describe("file path normalization migration", () => {
     });
   });
 
-  test("keeps the newest files form indexes when neither form has versions", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("keeps the newest files form indexes when neither form has versions", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertFile(sqlite, driveId, "/metadata-only.md", userId, 10);
     insertFile(sqlite, driveId, "metadata-only.md", userId, 20);
@@ -564,8 +568,8 @@ describe("file path normalization migration", () => {
     ]);
   });
 
-  test("skips trailing-slash and repeated-slash paths with one summary log", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("skips trailing-slash and repeated-slash paths with one summary log", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     for (const path of ["dir/", "a//b"]) {
       insertFile(sqlite, driveId, path, userId, 1);
@@ -592,8 +596,8 @@ describe("file path normalization migration", () => {
     expect(messages[0]).toContain('"dir/"');
   });
 
-  test("rolls back every change when a trigger fails midway", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("rolls back every change when a trigger fails midway", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     for (const path of ["a.md", "b.md"]) {
       insertFile(sqlite, driveId, path, userId, 1);
@@ -626,8 +630,8 @@ describe("file path normalization migration", () => {
     ).toEqual(beforeVersions);
   });
 
-  test("finds every bare path in every table without scanning an index", () => {
-    const { db, driveId, userId, orgId } = createTestContext();
+  test("finds every bare path in every table without scanning an index", async () => {
+    const { db, driveId, userId, orgId } = await createTestContext();
     const sqlite = rawDb(db);
     sqlite.exec("PRAGMA foreign_keys=OFF");
     const insert: Record<string, (drive: string, path: string) => void> = {
@@ -675,8 +679,8 @@ describe("file path normalization migration", () => {
     expect(plans.some((detail) => detail.startsWith("SEARCH"))).toBe(true);
   });
 
-  test("detects new bare rows after an earlier successful run", () => {
-    const { db, driveId, userId } = createTestContext();
+  test("detects new bare rows after an earlier successful run", async () => {
+    const { db, driveId, userId } = await createTestContext();
     const sqlite = rawDb(db);
     insertFile(sqlite, driveId, "first.md", userId, 1);
     insertVersion(sqlite, {
@@ -699,7 +703,7 @@ describe("file path normalization migration", () => {
     expect(runPathNormalizationMigration(sqlite)?.renamedPaths).toBe(1);
     expect(runPathNormalizationMigration(sqlite)).toBeNull();
     expect(
-      db.select({ path: schema.files.path }).from(schema.files).orderBy(schema.files.path).all()
+      await db.select({ path: schema.files.path }).from(schema.files).orderBy(schema.files.path).all()
     ).toEqual([{ path: "/first.md" }, { path: "/second.md" }]);
   });
 });

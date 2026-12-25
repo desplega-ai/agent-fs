@@ -1,4 +1,5 @@
 import type { S3Object } from "../storage/adapter.js";
+import { waitForSearch } from "@/storage/cancellation.js";
 
 const TTL_MS = 3_000;
 const MAX_ENTRIES = 100;
@@ -20,6 +21,9 @@ interface PendingListing {
   driveId: string;
   invalidated: boolean;
   promise: Promise<DriveListing>;
+  controller: AbortController;
+  /** Callers that still wait for it. */
+  readers: number;
 }
 
 const cache = new Map<string, CachedListing>();
@@ -29,11 +33,13 @@ function listingKey(orgId: string, driveId: string, prefix: string): string {
   return JSON.stringify([orgId, driveId, prefix]);
 }
 
+/** Callers share one listing. It stops when the last of them gives up through its `signal`. */
 export function getCachedDriveListing(
   orgId: string,
   driveId: string,
   prefix: string,
-  load: () => Promise<DriveListing>,
+  load: (abortSignal: AbortSignal) => Promise<DriveListing>,
+  signal?: AbortSignal,
 ): Promise<DriveListing> {
   const key = listingKey(orgId, driveId, prefix);
   const cached = cache.get(key);
@@ -46,12 +52,27 @@ export function getCachedDriveListing(
   }
   if (cached) cache.delete(key);
 
-  const existing = pending.get(key);
-  if (existing) return existing.promise;
+  const request = pending.get(key) ?? startListing(orgId, driveId, key, load);
+  request.readers++;
+  return waitForSearch(request.promise, signal, () => {
+    if (--request.readers > 0) return;
+    // It can still finish. No write reaches it from here on, so it must not enter the cache.
+    request.invalidated = true;
+    if (pending.get(key) === request) pending.delete(key);
+    request.controller.abort();
+  });
+}
 
+function startListing(
+  orgId: string,
+  driveId: string,
+  key: string,
+  load: (abortSignal: AbortSignal) => Promise<DriveListing>,
+): PendingListing {
+  const controller = new AbortController();
   let request: PendingListing;
   const promise = Promise.resolve()
-    .then(load)
+    .then(() => load(controller.signal))
     .then((listing) => {
       if (!request.invalidated) {
         cache.delete(key);
@@ -71,9 +92,9 @@ export function getCachedDriveListing(
       if (pending.get(key) === request) pending.delete(key);
     });
 
-  request = { orgId, driveId, invalidated: false, promise };
+  request = { orgId, driveId, invalidated: false, promise, controller, readers: 0 };
   pending.set(key, request);
-  return promise;
+  return request;
 }
 
 /** Invalidate cached and in-flight listings after a versioned drive write. */

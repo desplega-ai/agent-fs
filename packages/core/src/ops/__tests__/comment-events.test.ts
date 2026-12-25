@@ -10,16 +10,16 @@ import { write } from "../write.js";
 
 describe("comment change events", () => {
   test("add, reply, update, resolve, reopen, and delete publish one event each", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const received: DriveEvent[] = [];
-    const stored: Array<{ body: string; resolved: boolean; isDeleted: boolean } | undefined> = [];
+    const reads: Array<Promise<{ body: string; resolved: boolean; isDeleted: boolean } | undefined>> = [];
     const raw = (db as unknown as { $client: Database }).$client;
     const committed: boolean[] = [];
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => {
       received.push(event);
       committed.push(!raw.inTransaction);
       if (event.type === "comment.changed") {
-        stored.push(db.select().from(schema.comments).where(eq(schema.comments.id, event.commentId)).get());
+        reads.push(db.select().from(schema.comments).where(eq(schema.comments.id, event.commentId)).get());
       }
     });
     try {
@@ -44,6 +44,7 @@ describe("comment change events", () => {
         type: "comment.changed", driveId: ctx.driveId, path: "/docs/a.md",
         commentId, parentId, action, actor: ctx.userId, at: expect.any(String),
       })));
+      const stored = await Promise.all(reads);
       expect(stored.map((row) => row?.body)).toEqual(["Root", "Reply", "Updated", "Root", "Root", "Updated", "Root"]);
       expect(stored.map((row) => row?.resolved)).toEqual([false, false, false, true, false, false, false]);
       expect(stored.map((row) => row?.isDeleted)).toEqual([false, false, false, false, false, true, true]);
@@ -55,7 +56,7 @@ describe("comment change events", () => {
   });
 
   test("failed mutations publish nothing", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const root = await commentAdd(ctx, { path: "/a.md", body: "Root" });
     const reply = await commentAdd(ctx, { parentId: root.id, body: "Reply" });
     const received: DriveEvent[] = [];
@@ -72,7 +73,7 @@ describe("comment change events", () => {
   });
 
   test("a transaction rollback publishes nothing", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const raw = (db as unknown as { $client: Database }).$client;
     raw.exec("CREATE TRIGGER fail_comment_insert BEFORE INSERT ON comments BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
     const received: DriveEvent[] = [];
@@ -86,7 +87,7 @@ describe("comment change events", () => {
   });
 
   test("rm publishes deleted events for affected root comments", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/removed.md", content: "content" });
     const root = await commentAdd(ctx, { path: "/removed.md", body: "Root" });
     await commentAdd(ctx, { parentId: root.id, body: "Reply" });

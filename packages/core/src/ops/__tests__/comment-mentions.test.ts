@@ -15,10 +15,10 @@ const MEMBER_B_ID = "mention-member-b";
 const MEMBER_C_ID = "mention-member-c";
 const OUTSIDER_ID = "mention-outsider";
 
-function createFixture() {
+async function createFixture() {
   const db = createTestDb();
   const now = new Date();
-  db.insert(schema.users)
+  await db.insert(schema.users)
     .values([
       {
         id: AUTHOR_ID,
@@ -50,13 +50,13 @@ function createFixture() {
       },
     ])
     .run();
-  db.insert(schema.orgs)
+  await db.insert(schema.orgs)
     .values({ id: ORG_ID, name: "Mention Org", createdAt: now })
     .run();
-  db.insert(schema.drives)
+  await db.insert(schema.drives)
     .values({ id: DRIVE_ID, orgId: ORG_ID, name: "Mention Drive", createdAt: now })
     .run();
-  db.insert(schema.driveMembers)
+  await db.insert(schema.driveMembers)
     .values([
       { driveId: DRIVE_ID, userId: AUTHOR_ID, role: "editor" },
       { driveId: DRIVE_ID, userId: MEMBER_B_ID, role: "viewer" },
@@ -82,7 +82,7 @@ function createFixture() {
 
 describe("comment mentions", () => {
   test("resolves user IDs and emails case-insensitively without duplicates", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/mentions.md",
       body: "Please review",
@@ -90,35 +90,35 @@ describe("comment mentions", () => {
     });
 
     expect(
-      db.select()
+      await db.select()
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
     ).toHaveLength(1);
     expect(
-      db.select()
+      (await db.select()
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
-        .get()?.userId
+        .get())?.userId
     ).toBe(MEMBER_B_ID);
     expect(
-      db.select({ createdAt: schema.events.createdAt })
+      (await db.select({ createdAt: schema.events.createdAt })
         .from(schema.events)
         .where(eq(schema.events.type, "comment_mention"))
-        .get()?.createdAt
+        .get())?.createdAt
     ).toEqual(
-      db.select({ createdAt: schema.comments.createdAt })
+      (await db.select({ createdAt: schema.comments.createdAt })
         .from(schema.comments)
         .where(eq(schema.comments.id, comment.id))
-        .get()?.createdAt
+        .get())?.createdAt
     );
   });
 
   test("rejects an email that case-insensitively matches multiple members", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const ambiguousUserId = "mention-member-b-case-variant";
     const target = "MEMBER-B@TEST.COM";
-    db.insert(schema.users)
+    await db.insert(schema.users)
       .values({
         id: ambiguousUserId,
         email: "Member-B@Test.com",
@@ -126,7 +126,7 @@ describe("comment mentions", () => {
         createdAt: new Date(),
       })
       .run();
-    db.insert(schema.driveMembers)
+    await db.insert(schema.driveMembers)
       .values({ driveId: DRIVE_ID, userId: ambiguousUserId, role: "viewer" })
       .run();
 
@@ -142,7 +142,7 @@ describe("comment mentions", () => {
     expect(error).toBeInstanceOf(ValidationError);
     expect(error.message).toContain(target);
     expect(error.suggestion).toContain("user ID");
-    expect(db.select().from(schema.comments).all()).toEqual([]);
+    expect(await db.select().from(schema.comments).all()).toEqual([]);
 
     const byId = await commentAdd(author, {
       path: "/unambiguous.md",
@@ -150,7 +150,7 @@ describe("comment mentions", () => {
       mentions: [ambiguousUserId],
     });
     expect(
-      db.select({ userId: schema.commentMentions.userId })
+      await db.select({ userId: schema.commentMentions.userId })
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, byId.id))
         .all()
@@ -158,7 +158,7 @@ describe("comment mentions", () => {
   });
 
   test("rejects unknown or non-member targets before creating a comment", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
 
     for (const target of [OUTSIDER_ID, "unknown@test.com"]) {
       await expect(
@@ -166,35 +166,32 @@ describe("comment mentions", () => {
           path: "/invalid.md",
           body: "Invalid mention",
           mentions: [target],
-        })
-      ).rejects.toThrow(ValidationError);
+        })).rejects.toThrow(ValidationError);
       await expect(
         commentAdd(author, {
           path: "/invalid.md",
           body: "Invalid mention",
           mentions: [target],
-        })
-      ).rejects.toThrow(target);
+        })).rejects.toThrow(target);
     }
 
-    expect(db.select().from(schema.comments).all()).toEqual([]);
+    expect(await db.select().from(schema.comments).all()).toEqual([]);
   });
 
   test("rejects more than 20 mentions through dispatchOp", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
 
     await expect(
       dispatchOp(author, "comment-add", {
         path: "/too-many.md",
         body: "Too many mentions",
         mentions: Array(21).fill(MEMBER_B_ID),
-      })
-    ).rejects.toThrow();
-    expect(db.select().from(schema.comments).all()).toEqual([]);
+      })).rejects.toThrow();
+    expect(await db.select().from(schema.comments).all()).toEqual([]);
   });
 
   test("drops mentions of the comment author", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/self.md",
       body: "Self mention",
@@ -202,13 +199,13 @@ describe("comment mentions", () => {
     });
 
     expect(
-      db.select()
+      await db.select()
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
     ).toEqual([]);
     expect(
-      db.select()
+      await db.select()
         .from(schema.events)
         .where(eq(schema.events.type, "comment_mention"))
         .all()
@@ -216,7 +213,7 @@ describe("comment mentions", () => {
   });
 
   test("lists and reads targeted mention notifications separately", async () => {
-    const { author, memberB } = createFixture();
+    const { author, memberB } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/notification.md",
       body: "Please decide",
@@ -263,7 +260,7 @@ describe("comment mentions", () => {
   });
 
   test("read all defaults to comments and can explicitly clear mentions", async () => {
-    const { author, memberB } = createFixture();
+    const { author, memberB } = await createFixture();
     await commentAdd(author, {
       path: "/read-all.md",
       body: "Please decide",
@@ -283,7 +280,7 @@ describe("comment mentions", () => {
   });
 
   test("updates the mention set and notifies only newly added members", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/update.md",
       body: "Initial",
@@ -292,7 +289,7 @@ describe("comment mentions", () => {
 
     await commentUpdate(author, { id: comment.id, body: "Body only" });
     expect(
-      db.select({ userId: schema.commentMentions.userId })
+      await db.select({ userId: schema.commentMentions.userId })
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
@@ -314,8 +311,8 @@ describe("comment mentions", () => {
         )
       )
       .all();
-    expect(mentionEvents().filter((event) => event.target === MEMBER_B_ID)).toHaveLength(1);
-    expect(mentionEvents().filter((event) => event.target === MEMBER_C_ID)).toHaveLength(1);
+    expect((await mentionEvents()).filter((event) => event.target === MEMBER_B_ID)).toHaveLength(1);
+    expect((await mentionEvents()).filter((event) => event.target === MEMBER_C_ID)).toHaveLength(1);
 
     await commentUpdate(author, {
       id: comment.id,
@@ -324,17 +321,17 @@ describe("comment mentions", () => {
     });
 
     expect(
-      db.select({ userId: schema.commentMentions.userId })
+      await db.select({ userId: schema.commentMentions.userId })
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
     ).toEqual([{ userId: MEMBER_C_ID }]);
-    expect(mentionEvents()).toHaveLength(2);
-    expect(mentionEvents().find((event) => event.target === MEMBER_B_ID)?.status).toBe("deleted");
+    expect(await mentionEvents()).toHaveLength(2);
+    expect((await mentionEvents()).find((event) => event.target === MEMBER_B_ID)?.status).toBe("deleted");
   });
 
   test("validates updates before changing the body", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/update-invalid.md",
       body: "Original body",
@@ -345,10 +342,9 @@ describe("comment mentions", () => {
         id: comment.id,
         body: "Changed body",
         mentions: [OUTSIDER_ID],
-      })
-    ).rejects.toThrow(ValidationError);
+      })).rejects.toThrow(ValidationError);
     expect(
-      db.select({ body: schema.comments.body })
+      await db.select({ body: schema.comments.body })
         .from(schema.comments)
         .where(eq(schema.comments.id, comment.id))
         .get()
@@ -356,7 +352,7 @@ describe("comment mentions", () => {
   });
 
   test("clears mentions and drops self-mentions on update", async () => {
-    const { db, author } = createFixture();
+    const { db, author } = await createFixture();
     const comment = await commentAdd(author, {
       path: "/update-clear.md",
       body: "Initial",
@@ -369,7 +365,7 @@ describe("comment mentions", () => {
       mentions: [AUTHOR_ID],
     });
     expect(
-      db.select({ userId: schema.commentMentions.userId })
+      await db.select({ userId: schema.commentMentions.userId })
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
@@ -386,7 +382,7 @@ describe("comment mentions", () => {
       mentions: [],
     });
     expect(
-      db.select({ userId: schema.commentMentions.userId })
+      await db.select({ userId: schema.commentMentions.userId })
         .from(schema.commentMentions)
         .where(eq(schema.commentMentions.commentId, comment.id))
         .all()
@@ -394,7 +390,7 @@ describe("comment mentions", () => {
   });
 
   test("returns mention profiles for roots and replies", async () => {
-    const { author, memberB } = createFixture();
+    const { author, memberB } = await createFixture();
     const root = await commentAdd(author, {
       path: "/thread.md",
       body: "Root",

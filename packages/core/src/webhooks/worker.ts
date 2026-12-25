@@ -13,8 +13,8 @@
 // before the send, so a process that dies mid-send leaves a row whose lease
 // expires and is then sent again with the same webhook-id (the events.id).
 
-import type { Database } from "bun:sqlite";
-import type { DB } from "../db/index.js";
+import { and, eq, sql, type SQL } from "drizzle-orm";
+import { schema, type DB } from "../db/index.js";
 import { getWebhookSecretKey } from "./crypto/key.js";
 import { decryptSecret } from "./crypto/secrets-cipher.js";
 import { webhookEgressConfig, webhookFetch } from "./egress.js";
@@ -91,8 +91,15 @@ export interface ClaimedDelivery {
   leaseUntil: number;
 }
 
-function rawOf(db: DB): Database {
-  return (db as unknown as { $client: Database }).$client;
+const { webhookDeliveries, webhookSubscriptions } = schema;
+
+/** The claim still holds: not re-claimed after its lease expired, nor failed by a disable meanwhile. */
+function heldBy(claim: ClaimedDelivery): SQL {
+  return and(
+    eq(webhookDeliveries.id, claim.id),
+    eq(webhookDeliveries.status, "pending"),
+    eq(webhookDeliveries.leaseUntil, new Date(claim.leaseUntil))
+  )!;
 }
 
 /** `round(d × U[0.8, 1.2))`: ±20% around one scheduled delay. */
@@ -112,52 +119,57 @@ function pollMsFromEnv(env: NodeJS.ProcessEnv): number {
   return DEFAULT_WEBHOOK_POLL_MS;
 }
 
-// Named index: without statistics the planner takes idx_webhook_deliveries_prune
-// for `status = 'pending'`, then reads and sorts the whole backlog for each batch.
-export const CLAIM_DELIVERIES_SQL = `UPDATE webhook_deliveries
-    SET lease_until = $lease, attempts = attempts + 1, last_attempt_at = $now
+/**
+ * Named index: without statistics the planner takes idx_webhook_deliveries_prune
+ * for `status = 'pending'`, then reads and sorts the whole backlog for each batch.
+ *
+ * The conditions outside the subquery repeat the ones that another claim
+ * changes. On Postgres two claims can select the same row; the second one waits
+ * for the first and then tests only the outer conditions again.
+ */
+export function claimDeliveriesSql(db: DB, opts: { now: number; batch: number }): SQL {
+  const { now } = opts;
+  return sql`UPDATE webhook_deliveries
+    SET lease_until = ${now + LEASE_MS}, attempts = attempts + 1, last_attempt_at = ${now}
   WHERE id IN (
-    SELECT d.id FROM webhook_deliveries d INDEXED BY idx_webhook_deliveries_due
+    SELECT d.id FROM webhook_deliveries d ${db.useIndex("idx_webhook_deliveries_due")}
       JOIN webhook_subscriptions s ON s.id = d.subscription_id
-     WHERE d.status = 'pending' AND d.next_attempt_at <= $now
-       AND (d.lease_until IS NULL OR d.lease_until < $now)
+     WHERE d.status = 'pending' AND d.next_attempt_at <= ${now}
+       AND (d.lease_until IS NULL OR d.lease_until < ${now})
        AND s.enabled = 1
      ORDER BY d.next_attempt_at
-     LIMIT $batch)
+     LIMIT ${opts.batch})
+    AND ${db.filterOnly(webhookDeliveries.status, "pending")}
+    AND (lease_until IS NULL OR lease_until < ${now})
  RETURNING id, subscription_id, event_id, payload, attempts`;
+}
 
 /**
  * Lease up to `batch` due deliveries of enabled subscriptions: a pending row
  * whose `next_attempt_at` has passed and whose lease is unset or expired. The
  * claim counts the attempt, so a crash mid-send still uses one up.
  */
-export function claimDueDeliveries(db: DB, opts: { now: number; batch: number }): ClaimedDelivery[] {
-  const leaseUntil = opts.now + LEASE_MS;
-  const rows = rawOf(db)
-    .query(CLAIM_DELIVERIES_SQL)
-    .all({ $lease: leaseUntil, $now: opts.now, $batch: opts.batch }) as Array<{
+export async function claimDueDeliveries(db: DB, opts: { now: number; batch: number }): Promise<ClaimedDelivery[]> {
+  const rows = await db.all<{
     id: string;
     subscription_id: string;
     event_id: string;
     payload: string;
     attempts: number;
-  }>;
+  }>(claimDeliveriesSql(db, opts));
   return rows.map((r) => ({
     id: r.id,
     subscriptionId: r.subscription_id,
     eventId: r.event_id,
     payload: r.payload,
     attempts: r.attempts,
-    leaseUntil,
+    leaseUntil: opts.now + LEASE_MS,
   }));
 }
 
 /** Enabled subscriptions, for the "worker disabled" boot warning. */
-export function countEnabledWebhookSubscriptions(db: DB): number {
-  const row = rawOf(db)
-    .query("SELECT COUNT(*) AS n FROM webhook_subscriptions WHERE enabled = 1")
-    .get() as { n: number } | null;
-  return row?.n ?? 0;
+export async function countEnabledWebhookSubscriptions(db: DB): Promise<number> {
+  return db.$count(webhookSubscriptions, eq(webhookSubscriptions.enabled, true));
 }
 
 type Outcome = "delivered" | "retrying" | "failed" | "released" | "deferred";
@@ -168,15 +180,18 @@ type Outcome = "delivered" | "retrying" | "failed" | "released" | "deferred";
  * subscription's failure counters stay as they are, so a lost key never
  * exhausts retries or auto-disables a hook. Fenced like `recordResult`.
  */
-function deferClaim(db: DB, claim: ClaimedDelivery, error: string, now: number): Outcome | null {
-  const changed = rawOf(db)
-    .query(
-      `UPDATE webhook_deliveries
-          SET attempts = attempts - 1, next_attempt_at = $next, lease_until = NULL, last_error = $error
-        WHERE id = $id AND status = 'pending' AND lease_until = $lease`
-    )
-    .run({ $id: claim.id, $lease: claim.leaseUntil, $next: now + SERVER_ERROR_RETRY_MS, $error: error }).changes;
-  return changed === 0 ? null : "deferred";
+async function deferClaim(db: DB, claim: ClaimedDelivery, error: string, now: number): Promise<Outcome | null> {
+  const { changes } = await db
+    .update(webhookDeliveries)
+    .set({
+      attempts: sql`${webhookDeliveries.attempts} - 1`,
+      nextAttemptAt: new Date(now + SERVER_ERROR_RETRY_MS),
+      leaseUntil: null,
+      lastError: error,
+    })
+    .where(heldBy(claim))
+    .run();
+  return changes === 0 ? null : "deferred";
 }
 
 /**
@@ -184,109 +199,72 @@ function deferClaim(db: DB, claim: ClaimedDelivery, error: string, now: number):
  * the lease this tick set: if the row was re-claimed after the lease expired,
  * or failed by a disable meanwhile, this stale result changes nothing.
  */
-function recordResult(
+async function recordResult(
   db: DB,
   claim: ClaimedDelivery,
   result: SendWebhookResult,
   ctx: { now: number; schedule: readonly number[]; random: () => number; autoDisableMs: number; stopped: boolean }
-): Outcome | null {
-  const { now } = ctx;
-  const fence = "WHERE id = $id AND status = 'pending' AND lease_until = $lease";
-  const fenceParams = { $id: claim.id, $lease: claim.leaseUntil };
+): Promise<Outcome | null> {
+  const now = new Date(ctx.now);
   const statusCode = result.statusCode ?? null;
   const error = result.error ?? null;
 
-  return db.transaction((tx) => {
-    const raw = rawOf(db);
+  return db.transaction(async (tx) => {
+    /** False when the claim no longer holds; nothing else may change then. */
+    const settle = async (set: Partial<typeof webhookDeliveries.$inferInsert>): Promise<boolean> =>
+      (await tx.update(webhookDeliveries).set({ ...set, leaseUntil: null }).where(heldBy(claim)).run()).changes > 0;
+    const subscription = eq(webhookSubscriptions.id, claim.subscriptionId);
 
     if (result.ok) {
-      const changed = raw
-        .query(
-          `UPDATE webhook_deliveries
-              SET status = 'delivered', delivered_at = $now, last_status_code = $code,
-                  last_error = NULL, lease_until = NULL
-            ${fence}`
-        )
-        .run({ ...fenceParams, $now: now, $code: statusCode }).changes;
-      if (changed === 0) return null;
-      raw
-        .query(
-          `UPDATE webhook_subscriptions
-              SET consecutive_failures = 0, failing_since = NULL, last_success_at = $now
-            WHERE id = $sub`
-        )
-        .run({ $now: now, $sub: claim.subscriptionId });
+      if (!(await settle({ status: "delivered", deliveredAt: now, lastStatusCode: statusCode, lastError: null }))) return null;
+      await tx
+        .update(webhookSubscriptions)
+        .set({ consecutiveFailures: 0, failingSince: null, lastSuccessAt: now })
+        .where(subscription)
+        .run();
       return "delivered";
     }
 
     // Stop cut the send short: the receiver may or may not have it. Release
     // the lease without blaming the receiver; the next process resends it.
-    if (ctx.stopped) {
-      const changed = raw
-        .query(`UPDATE webhook_deliveries SET lease_until = NULL ${fence}`)
-        .run(fenceParams).changes;
-      return changed === 0 ? null : "released";
-    }
+    if (ctx.stopped) return (await settle({})) ? "released" : null;
 
     if (statusCode === 410) {
-      const changed = raw
-        .query(
-          `UPDATE webhook_deliveries
-              SET status = 'failed', last_status_code = 410,
-                  last_error = '410 Gone: subscription disabled', lease_until = NULL
-            ${fence}`
-        )
-        .run(fenceParams).changes;
-      if (changed === 0) return null;
-      raw
-        .query("UPDATE webhook_subscriptions SET last_failure_at = $now WHERE id = $sub")
-        .run({ $now: now, $sub: claim.subscriptionId });
-      disableSubscription(tx as unknown as DB, claim.subscriptionId, "gone", new Date(now));
-      console.warn(`[webhooks] subscription ${claim.subscriptionId} answered 410 Gone; disabled`);
+      const gone = { status: "failed", lastStatusCode: 410, lastError: "410 Gone: subscription disabled" } as const;
+      if (!(await settle(gone))) return null;
+      await tx.update(webhookSubscriptions).set({ lastFailureAt: now }).where(subscription).run();
+      await disableSubscription(tx, claim.subscriptionId, "gone", now);
+      tx.afterCommit(() => console.warn(`[webhooks] subscription ${claim.subscriptionId} answered 410 Gone; disabled`));
       return "failed";
     }
 
     // Any other failure: retry on schedule, or give up after the last one.
     const retryIndex = claim.attempts - 1;
     const outcome: Outcome = retryIndex < ctx.schedule.length ? "retrying" : "failed";
-    const changed =
-      outcome === "retrying"
-        ? raw
-            .query(
-              `UPDATE webhook_deliveries
-                  SET next_attempt_at = $next, lease_until = NULL,
-                      last_status_code = $code, last_error = $error
-                ${fence}`
-            )
-            .run({
-              ...fenceParams,
-              $next: now + webhookRetryJitter(ctx.schedule[retryIndex], ctx.random),
-              $code: statusCode,
-              $error: error,
-            }).changes
-        : raw
-            .query(
-              `UPDATE webhook_deliveries
-                  SET status = 'failed', lease_until = NULL,
-                      last_status_code = $code, last_error = $error
-                ${fence}`
-            )
-            .run({ ...fenceParams, $code: statusCode, $error: error }).changes;
-    if (changed === 0) return null;
+    const settled = await settle({
+      ...(outcome === "retrying"
+        ? { nextAttemptAt: new Date(ctx.now + webhookRetryJitter(ctx.schedule[retryIndex], ctx.random)) }
+        : { status: "failed" as const }),
+      lastStatusCode: statusCode,
+      lastError: error,
+    });
+    if (!settled) return null;
 
-    const sub = raw
-      .query(
-        `UPDATE webhook_subscriptions
-            SET consecutive_failures = consecutive_failures + 1,
-                failing_since = COALESCE(failing_since, $now), last_failure_at = $now
-          WHERE id = $sub
-        RETURNING failing_since, enabled`
-      )
-      .get({ $now: now, $sub: claim.subscriptionId }) as { failing_since: number; enabled: number } | null;
-    if (sub && sub.enabled && now - sub.failing_since >= ctx.autoDisableMs) {
-      disableSubscription(tx as unknown as DB, claim.subscriptionId, "failing", new Date(now));
-      console.warn(
-        `[webhooks] subscription ${claim.subscriptionId} failing for ${Math.round((now - sub.failing_since) / 1000)} s; disabled`
+    const sub = await tx
+      .update(webhookSubscriptions)
+      .set({
+        consecutiveFailures: sql`${webhookSubscriptions.consecutiveFailures} + 1`,
+        failingSince: sql`COALESCE(${webhookSubscriptions.failingSince}, ${ctx.now})`,
+        lastFailureAt: now,
+      })
+      .where(subscription)
+      .returning({ failingSince: webhookSubscriptions.failingSince, enabled: webhookSubscriptions.enabled })
+      .get();
+    const failingMs = sub?.failingSince ? ctx.now - sub.failingSince.getTime() : 0;
+    if (sub?.enabled && failingMs >= ctx.autoDisableMs) {
+      await disableSubscription(tx, claim.subscriptionId, "failing", now);
+      tx.afterCommit(() =>
+        console.warn(`[webhooks] subscription ${claim.subscriptionId} failing for ${Math.round(failingMs / 1000)} s; disabled`)
       );
       return "failed";
     }
@@ -305,7 +283,7 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
   const summary: WebhookTickSummary = { claimed: 0, delivered: 0, retrying: 0, failed: 0, released: 0, deferred: 0 };
   if (opts.signal?.aborted) return summary;
 
-  const claims = claimDueDeliveries(db, { now: now(), batch: opts.batch ?? DEFAULT_WEBHOOK_BATCH });
+  const claims = await claimDueDeliveries(db, { now: now(), batch: opts.batch ?? DEFAULT_WEBHOOK_BATCH });
   summary.claimed = claims.length;
   if (claims.length === 0) return summary;
 
@@ -315,16 +293,17 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
 
   // Each subscription's url and secret, decrypted once per tick.
   const subs = new Map<string, { url: string; secret: string } | { error: string }>();
-  const raw = rawOf(db);
   for (const subscriptionId of new Set(claims.map((c) => c.subscriptionId))) {
-    const row = raw
-      .query("SELECT url, secret_ciphertext FROM webhook_subscriptions WHERE id = ?")
-      .get(subscriptionId) as { url: string; secret_ciphertext: string } | null;
+    const row = await db
+      .select({ url: webhookSubscriptions.url, secretCiphertext: webhookSubscriptions.secretCiphertext })
+      .from(webhookSubscriptions)
+      .where(eq(webhookSubscriptions.id, subscriptionId))
+      .get();
     if (!row) continue; // Deleted after the claim; its deliveries cascaded away.
     try {
       subs.set(subscriptionId, {
         url: row.url,
-        secret: decryptSecret(row.secret_ciphertext, getWebhookSecretKey(db)),
+        secret: decryptSecret(row.secretCiphertext, await getWebhookSecretKey(db)),
       });
     } catch (err) {
       const error = `cannot decrypt the signing secret: ${err instanceof Error ? err.message : String(err)}`;
@@ -341,7 +320,7 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
         const sub = subs.get(claim.subscriptionId);
         if (!sub) return;
         if ("error" in sub) {
-          const outcome = deferClaim(db, claim, sub.error, now());
+          const outcome = await deferClaim(db, claim, sub.error, now());
           if (outcome) summary[outcome] += 1;
           return;
         }
@@ -366,7 +345,7 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
             return sent;
           }, { kind: "client" });
         }
-        const outcome = recordResult(db, claim, result, {
+        const outcome = await recordResult(db, claim, result, {
           now: now(),
           schedule,
           random,
@@ -389,9 +368,11 @@ export async function processDueWebhooks(db: DB, opts: WebhookTickOptions = {}):
 
 // IN rather than `!= 'pending'` (the same set, by the status CHECK): the
 // planner can only search idx_webhook_deliveries_prune with an IN.
-export const PRUNE_DELIVERIES_SQL = `DELETE FROM webhook_deliveries WHERE rowid IN (
-    SELECT rowid FROM webhook_deliveries
-     WHERE status IN ('delivered', 'failed') AND created_at < $cutoff LIMIT $batch)`;
+export function pruneDeliveriesSql(cutoff: number): SQL {
+  return sql`DELETE FROM webhook_deliveries WHERE id IN (
+    SELECT id FROM webhook_deliveries
+     WHERE status IN ('delivered', 'failed') AND created_at < ${cutoff} LIMIT ${PRUNE_BATCH})`;
+}
 
 /** Rows deleted per turn of the event loop: SQLite runs on the thread that serves every request. */
 export const PRUNE_BATCH = 500;
@@ -407,7 +388,7 @@ export async function pruneWebhookDeliveries(
 ): Promise<number> {
   const cutoff = (opts.now ?? Date.now()) - DELIVERY_RETENTION_MS;
   for (let deleted = 0; ; ) {
-    const { changes } = rawOf(db).query(PRUNE_DELIVERIES_SQL).run({ $cutoff: cutoff, $batch: PRUNE_BATCH });
+    const { changes } = await db.run(pruneDeliveriesSql(cutoff));
     deleted += changes;
     if (changes < PRUNE_BATCH) return deleted;
     await new Promise((resolve) => setImmediate(resolve));
@@ -421,6 +402,8 @@ let interval: ReturnType<typeof setInterval> | undefined;
 let pruneInterval: ReturnType<typeof setInterval> | undefined;
 let earlyTick: ReturnType<typeof setTimeout> | undefined;
 let processing: Promise<void> | undefined;
+/** The latest {@link hourly} run. */
+let upkeep: Promise<void> | undefined;
 let stopController: AbortController | undefined;
 let unregisterEnqueued: (() => void) | undefined;
 let workerDb: DB | undefined;
@@ -448,14 +431,14 @@ async function tick(): Promise<void> {
   if (full) scheduleEarlyTick();
 }
 
-function prune(): void {
+async function prune(): Promise<void> {
   if (!workerDb) return;
-  pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)(), signal: stopController?.signal }).then(
-    (deleted) => {
-      if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
-    },
-    (err) => console.error("[webhooks] delivery prune failed:", err)
-  );
+  try {
+    const deleted = await pruneWebhookDeliveries(workerDb, { now: (workerOpts.now ?? Date.now)(), signal: stopController?.signal });
+    if (deleted > 0) console.log(`[webhooks] pruned ${deleted} deliveries older than 30 days`);
+  } catch (err) {
+    console.error("[webhooks] delivery prune failed:", err);
+  }
 }
 
 /** Fail the pending deliveries of disabled hooks that a crash or an error left behind. */
@@ -464,7 +447,8 @@ async function finishDisables(): Promise<void> {
   const signal = stopController?.signal;
   if (!db) return;
   try {
-    const disabled = rawOf(db).query("SELECT id FROM webhook_subscriptions WHERE enabled = 0").all() as Array<{ id: string }>;
+    const disabled = await db.select({ id: webhookSubscriptions.id }).from(webhookSubscriptions)
+      .where(eq(webhookSubscriptions.enabled, false)).all();
     for (const { id } of disabled) {
       await failPendingDeliveries(db, id, signal);
       await Bun.sleep(0);
@@ -476,8 +460,7 @@ async function finishDisables(): Promise<void> {
 }
 
 function hourly(): void {
-  prune();
-  void finishDisables();
+  upkeep = prune().then(finishDisables);
 }
 
 function scheduleEarlyTick(): void {
@@ -527,7 +510,7 @@ export async function stopWebhookWorker(): Promise<void> {
   earlyTick = undefined;
   unregisterEnqueued?.();
   unregisterEnqueued = undefined;
-  if (processing) await processing;
+  await Promise.all([processing, upkeep]);
   workerDb = undefined;
   workerOpts = {};
 }

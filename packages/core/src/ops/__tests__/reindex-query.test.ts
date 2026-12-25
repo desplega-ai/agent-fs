@@ -3,7 +3,8 @@ import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { eq, and, or, isNull } from "drizzle-orm";
-import { createDatabase, schema } from "../../db/index.js";
+import { schema } from "../../db/index.js";
+import { createTestDb } from "../../test-utils.js";
 
 /**
  * Tests that the reindex query correctly includes files with pending, failed, and NULL
@@ -15,15 +16,15 @@ const DRIVE_ID = "test-drive";
 const ORG_ID = "test-org";
 const USER_ID = "test-user";
 
-let db: ReturnType<typeof createDatabase>;
+let db: ReturnType<typeof createTestDb>;
 
-beforeAll(() => {
-  db = createDatabase(TEST_DB);
+beforeAll(async () => {
+  db = createTestDb(TEST_DB);
 
   const now = new Date();
-  db.insert(schema.users).values({ id: USER_ID, email: "test@example.com", apiKeyHash: "test", createdAt: now }).run();
-  db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
-  db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
+  await db.insert(schema.users).values({ id: USER_ID, email: "test@example.com", apiKeyHash: "test", createdAt: now }).run();
+  await db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
 
   // Insert files with various embedding statuses
   const baseFile = {
@@ -35,12 +36,12 @@ beforeAll(() => {
     isDeleted: false,
   };
 
-  db.insert(schema.files).values({ ...baseFile, path: "/pending.md", embeddingStatus: "pending" }).run();
-  db.insert(schema.files).values({ ...baseFile, path: "/failed.md", embeddingStatus: "failed" }).run();
-  db.insert(schema.files).values({ ...baseFile, path: "/null.md", embeddingStatus: null }).run();
-  db.insert(schema.files).values({ ...baseFile, path: "/indexed.md", embeddingStatus: "indexed" }).run();
-  db.insert(schema.files).values({ ...baseFile, path: "/skipped.md", embeddingStatus: "skipped" }).run();
-  db.insert(schema.files).values({ ...baseFile, path: "/deleted.md", embeddingStatus: "pending", isDeleted: true }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/pending.md", embeddingStatus: "pending" }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/failed.md", embeddingStatus: "failed" }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/null.md", embeddingStatus: null }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/indexed.md", embeddingStatus: "indexed" }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/skipped.md", embeddingStatus: "skipped" }).run();
+  await db.insert(schema.files).values({ ...baseFile, path: "/deleted.md", embeddingStatus: "pending", isDeleted: true }).run();
 }, 30_000);
 
 afterAll(() => {
@@ -48,9 +49,9 @@ afterAll(() => {
 });
 
 describe("reindex query", () => {
-  test("includes files with pending, failed, and NULL embedding status", () => {
+  test("includes files with pending, failed, and NULL embedding status", async () => {
     // This mirrors the query in packages/core/src/ops/reindex.ts
-    const files = db
+    const files = await db
       .select({ path: schema.files.path })
       .from(schema.files)
       .where(
@@ -71,8 +72,8 @@ describe("reindex query", () => {
     expect(paths).toEqual(["/failed.md", "/null.md", "/pending.md"]);
   });
 
-  test("excludes indexed and skipped files", () => {
-    const files = db
+  test("excludes indexed and skipped files", async () => {
+    const files = await db
       .select({ path: schema.files.path })
       .from(schema.files)
       .where(
@@ -93,8 +94,8 @@ describe("reindex query", () => {
     expect(paths).not.toContain("/skipped.md");
   });
 
-  test("excludes deleted files even with pending status", () => {
-    const files = db
+  test("excludes deleted files even with pending status", async () => {
+    const files = await db
       .select({ path: schema.files.path })
       .from(schema.files)
       .where(

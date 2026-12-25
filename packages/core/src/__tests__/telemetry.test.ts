@@ -1,6 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { Database } from "bun:sqlite";
 import {
   isTelemetryEnabled,
   getOrCreateInstallId,
@@ -11,7 +10,8 @@ import {
   SHUTDOWN_FLUSH_TIMEOUT_MS,
 } from "../telemetry.js";
 import { getConfig, getConfigPath } from "../config.js";
-import { createTestConfigDir, createTestDb } from "../test-utils.js";
+import { schema } from "../db/index.js";
+import { createTestConfigDir, createTestContext, createTestDb } from "../test-utils.js";
 
 const ENV_KEYS = [
   "ANONYMIZED_TELEMETRY",
@@ -117,11 +117,11 @@ describe("track", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("never throws when fetch rejects", () => {
+  test("never throws when fetch rejects", async () => {
     globalThis.fetch = (async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    expect(() => track("install_abc", "server.started")).not.toThrow();
+    await track("install_abc", "server.started");
   });
 });
 
@@ -136,11 +136,14 @@ describe("op counters", () => {
 });
 
 describe("startServerTelemetry", () => {
-  const sqliteOf = () => (createTestDb() as any).$client as Database;
+  // The counts are read before the event goes out, so it follows a few ticks later.
+  const started = async () => {
+    while (calls.length === 0) await Bun.sleep(1);
+  };
 
   test("sends server.started with aggregate counts only", async () => {
-    const stop = startServerTelemetry(sqliteOf());
-    await Bun.sleep(0);
+    const stop = startServerTelemetry(createTestDb());
+    await started();
     stop();
 
     expect(calls).toHaveLength(1);
@@ -155,23 +158,23 @@ describe("startServerTelemetry", () => {
 
   test("disabled: no event and no install ID written", () => {
     process.env.DO_NOT_TRACK = "1";
-    startServerTelemetry(sqliteOf())();
+    startServerTelemetry(createTestDb())();
     expect(calls).toHaveLength(0);
     expect(getConfig().telemetry?.installId).toBeUndefined();
   });
 
   describe("with more files than one count step reads", () => {
-    const largeDb = () => {
-      const sqlite = sqliteOf();
-      sqlite.exec("PRAGMA foreign_keys=OFF");
-      sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
-        INSERT INTO files (path, drive_id, size, author, created_at, modified_at, is_deleted)
-        SELECT '/' || i, 'd', 1, 'u', 1, 1, i % 10 = 0 FROM n`);
-      return sqlite;
+    const largeDb = async () => {
+      const { db, driveId, userId: author } = await createTestContext();
+      const at = new Date();
+      const files = Array.from({ length: 5000 }, (_, i) =>
+        ({ path: `/${i}`, driveId, size: 1, author, createdAt: at, modifiedAt: at, isDeleted: i % 10 === 0 }));
+      for (let i = 0; i < files.length; i += 1000) await db.insert(schema.files).values(files.slice(i, i + 1000)).run();
+      return db;
     };
 
     test("counts the live files and lets other work run meanwhile", async () => {
-      const stop = startServerTelemetry(largeDb());
+      const stop = startServerTelemetry(await largeDb());
       const returned = Date.now();
       await Bun.sleep(0);
       expect(calls).toHaveLength(0);
@@ -182,25 +185,29 @@ describe("startServerTelemetry", () => {
     });
 
     test("a stop before the count ends still sends both events, without the count", async () => {
-      const stop = startServerTelemetry(largeDb());
+      const stop = startServerTelemetry(await largeDb());
       recordOp("write");
       await stop();
       await Bun.sleep(100);
+      // Both read their counts at the same time, so on Postgres either can be first.
+      calls.sort((a, b) => (a.body.event < b.body.event ? 1 : -1));
       expect(calls.map((c) => c.body.event)).toEqual(["server.started", "server.heartbeat"]);
       expect(calls.map((c) => c.body.properties.files)).toEqual([undefined, undefined]);
       expect(calls[1].body.properties.ops_write).toBe(1);
     });
 
     test("a stop before the count ends waits until server.started is sent", async () => {
+      const db = await largeDb();
       let sent = false;
       globalThis.fetch = (async () => { await Bun.sleep(20); sent = true; }) as unknown as typeof fetch;
-      await startServerTelemetry(largeDb())();
+      await startServerTelemetry(db)();
       expect(sent).toBe(true);
     });
   });
 
   test("stop flushes pending ops as a final shutdown heartbeat", async () => {
-    const stop = startServerTelemetry(sqliteOf());
+    const stop = startServerTelemetry(createTestDb());
+    await started();
     recordOp("write");
     recordOp("write");
     await stop();
@@ -217,14 +224,15 @@ describe("startServerTelemetry", () => {
   });
 
   test("stop sends nothing extra when no ops were counted", async () => {
-    const stop = startServerTelemetry(sqliteOf());
+    const stop = startServerTelemetry(createTestDb());
+    await started();
     await stop();
     expect(calls.map((c) => c.body.event)).toEqual(["server.started"]);
   });
 
   test("stop is bounded when the endpoint hangs", async () => {
     globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
-    const stop = startServerTelemetry(sqliteOf());
+    const stop = startServerTelemetry(createTestDb());
     recordOp("read");
     const t0 = Date.now();
     await stop();
@@ -233,7 +241,7 @@ describe("startServerTelemetry", () => {
 
   test("disabled: stop flushes nothing", async () => {
     process.env.ANONYMIZED_TELEMETRY = "false";
-    const stop = startServerTelemetry(sqliteOf());
+    const stop = startServerTelemetry(createTestDb());
     recordOp("write");
     await stop();
     expect(calls).toHaveLength(0);

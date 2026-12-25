@@ -41,7 +41,7 @@ describe("storage deadline", () => {
   });
 
   test("a busy server does not fail a write that storage took", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     setWriteDeadlineMsForTests(200);
     const put = s3.putObject.bind(s3);
     s3.putObject = async (...args) => {
@@ -49,6 +49,21 @@ describe("storage deadline", () => {
       return put(...args);
     };
     expect(await dispatchOp(ctx, "write", { path: "/a.txt", content: "a" })).toMatchObject({ version: 1 });
+  });
+
+  test("a busy server does not fail a streamed read that storage answered", async () => {
+    const s3 = client(1, 200);
+    Object.assign(s3, { chunkWaitMs: 200 });
+    let sent = 0;
+    const source = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent++) return controller.close();
+        await blockLoop(3, 300);
+        controller.enqueue(new Uint8Array([1]));
+      },
+    }, { highWaterMark: 0 });
+    const paced = (s3 as any).paced(source, 1, 200, () => {});
+    expect(await new Response(paced).bytes()).toEqual(new Uint8Array([1]));
   });
 
   test("storage that never answers fails on a busy server too", async () => {

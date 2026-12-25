@@ -12,19 +12,21 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 type ListOptions = Parameters<OpContext["s3"]["listObjects"]>[1];
+/** What a request asks for, undefined for the flat listing. */
+const asked = ({ delimiter, maxKeys }: NonNullable<ListOptions> = {}) => (delimiter || maxKeys ? { delimiter, maxKeys } : undefined);
 
 /** The key order of a bucket. */
 const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 /** Lists `keys` the way a versioned bucket does: sorted, and with the prefixes of `emptied` keys still reported. */
-function setup(keys: string[], emptied: string[] = []) {
-  const { ctx, db } = createTestContext();
+async function setup(keys: string[], emptied: string[] = []) {
+  const { ctx, db } = await createTestContext();
   cleanups.push(() => db.$client.close());
   const root = getS3Key(ctx.orgId, ctx.driveId, "/");
   const requests: ListOptions[] = [];
   const load = { active: 0, peak: 0 };
   ctx.s3.listObjects = async (prefix, options) => {
-    requests.push(options);
+    requests.push(asked(options));
     load.peak = Math.max(load.peak, ++load.active);
     await Bun.sleep(0);
     load.active--;
@@ -65,8 +67,8 @@ const emptied = ["gone/file.txt", "gone/deep/file.txt", "half/gone/file.txt", "a
 
 describe("tree --depth", () => {
   test.each([1, 2, 3, 4])("the walk and the flat listing return the full tree cut at depth %i", async (depth) => {
-    const flat = setup(keys, emptied);
-    const walk = setup(keys, emptied);
+    const flat = await setup(keys, emptied);
+    const walk = await setup(keys, emptied);
     walk.addRows(10_000);
     walk.addRows(10_000, "/a");
     for (const { insert, ctx } of [flat, walk]) {
@@ -92,7 +94,7 @@ describe("tree --depth", () => {
   });
 
   test("a level with too many folders costs one flat listing, not one request per folder", async () => {
-    const { ctx, requests, addRows } = setup(Array.from({ length: 60 }, (_, i) => `folder-${i}/sub/file.txt`));
+    const { ctx, requests, addRows } = await setup(Array.from({ length: 60 }, (_, i) => `folder-${i}/sub/file.txt`));
     addRows(2_000);
     const result = await tree(ctx, { depth: 2 });
     expect(result.tree).toHaveLength(60);
@@ -101,14 +103,14 @@ describe("tree --depth", () => {
   });
 
   test("many emptied folders cost one flat listing, not one check per folder", async () => {
-    const { ctx, requests, addRows } = setup(["live/file.txt"], Array.from({ length: 60 }, (_, i) => `gone-${i}/file.txt`));
+    const { ctx, requests, addRows } = await setup(["live/file.txt"], Array.from({ length: 60 }, (_, i) => `gone-${i}/file.txt`));
     addRows(2_000);
     expect((await tree(ctx, { depth: 1 })).tree).toEqual([{ name: "live", type: "directory", children: [] }]);
     expect(requests).toEqual([{ delimiter: "/" }, undefined]);
   });
 
   test("files at the limit do not count: a walk could not avoid them", async () => {
-    const { ctx, requests, insert } = setup(["folder/a.txt"]);
+    const { ctx, requests, insert } = await setup(["folder/a.txt"]);
     for (let i = 0; i < 2_000; i++) insert.run(`/folder/${i}.txt`, ctx.driveId, 0);
     await tree(ctx, { depth: 2 });
     expect(requests).toEqual([undefined]);
@@ -118,7 +120,7 @@ describe("tree --depth", () => {
   });
 
   test("local storage returns the same tree from the walk and from the flat listing", async () => {
-    const { ctx, addRows } = setup([]);
+    const { ctx, addRows } = await setup([]);
     const root = await mkdtemp(join(tmpdir(), "afs-tree-walk-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     ctx.s3 = new LocalStorageAdapter({ root });
@@ -128,7 +130,7 @@ describe("tree --depth", () => {
     const full = (await tree(ctx, {})).tree;
     const list = ctx.s3.listObjects.bind(ctx.s3);
     const requests: ListOptions[] = [];
-    ctx.s3.listObjects = (prefix, options) => { requests.push(options); return list(prefix, options); };
+    ctx.s3.listObjects = (prefix, options) => { requests.push(asked(options)); return list(prefix, options); };
     for (const depth of [1, 2, 3, 4]) expect((await tree(ctx, { depth })).tree).toEqual(prune(full, depth));
     expect(requests).toEqual([undefined, undefined, undefined, undefined]);
     requests.length = 0;

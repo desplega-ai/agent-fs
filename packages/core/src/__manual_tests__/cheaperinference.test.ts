@@ -25,11 +25,11 @@ describe.skipIf(!enabled)("Cheaper Inference live embeddings", () => {
       expect(vector.every(Number.isFinite)).toBe(true);
     }
 
-    const { ctx, db, driveId } = createTestContext();
+    const { ctx, db, driveId } = await createTestContext();
     try {
       for (const document of documents) {
         await write(ctx, document);
-        const version = readCurrentVersion(db, { path: document.path, driveId }) ?? null;
+        const version = await readCurrentVersion(db, { path: document.path, driveId }) ?? null;
         expect(await indexFileEmbeddings(db, provider, { ...document, driveId, version })).toBe("indexed");
       }
       const found = await vecSearch({ ...ctx, embeddingProvider: provider }, { query: "Which animal makes a purring sound?" });

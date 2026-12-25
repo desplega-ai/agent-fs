@@ -22,6 +22,16 @@ Each run writes the raw samples as JSON and a table as Markdown. No Docker and n
 | `--concurrency` | `8` | Parallel calls behind the `ops/s` column |
 | `--out` | temp folder | Path of the result files, without the extension |
 
+## SQLite against Postgres
+
+```bash
+bun run scripts/bench/engines.ts --postgres postgres://postgres@127.0.0.1:5432/postgres
+```
+
+`engines.ts` seeds one SQLite database, copies it to Postgres with `agent-fs db copy` and sends the same requests to one daemon per engine, 1 and 32 at a time. A third daemon reaches Postgres through a proxy that adds `--network` milliseconds (default 1) to every answer. The daemons take turns, case by case. The Postgres user must be allowed to create databases. The script drops the ones it made.
+
+Other options: `--size` (default `large`), `--rounds` (default 3), `--seconds` per case and round (default 2), `--out` for the raw samples as JSON.
+
 ## Read the table
 
 - **p50, p95, p99 ms** run from the request to the last byte of the answer. The p95 needs 20 samples and the p99 needs 100. They stay empty below that.

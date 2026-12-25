@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDatabase, createStorageAdapter, getS3Key, initOtel, observeGauge, shutdownOtel, startFtsSearchWorker, traceEmbeddingProvider, withSpan } from "@/core";
+import { createStorageAdapter, getS3Key, initOtel, observeGauge, shutdownOtel, traceEmbeddingProvider, withSpan } from "@/core";
 import type { EmbeddingProvider } from "@/core";
+import { traceDatabase } from "@/core/db/trace-db.js";
 import { flushOtel } from "@/core/otel.js";
-import { stopFtsSearchWorker } from "@/core/search/fts-worker.js";
 import { processDueWebhooks } from "@/core/webhooks/worker.js";
+import { startFtsSearchWorker, stopFtsSearchWorker } from "@/storage-sqlite/fts-worker.js";
+import { createTestDb, onPostgres, rawDb } from "../../../core/src/test-utils.js";
 import { createApp } from "../app.js";
 import { dispatchIpc } from "../ipc/handlers.js";
 import { CLIENT, ERROR, SERVER, startOtlpCollector, type Span } from "./otlp-collector.js";
@@ -40,8 +41,8 @@ beforeAll(async () => {
   await initOtel("api");
 
   const dbPath = join(home, "test.db");
-  const db = createDatabase(dbPath);
-  const sqlite = (db as unknown as { $client: Database }).$client;
+  const db = traceDatabase(createTestDb(dbPath));
+  const raw = rawDb(db);
   const s3 = createStorageAdapter({ provider: "local", root: join(home, "files") });
   let embedded = () => {};
   const indexed = new Promise<void>((resolve) => (embedded = resolve));
@@ -55,7 +56,7 @@ beforeAll(async () => {
       return texts.map(() => vector);
     },
   } satisfies EmbeddingProvider);
-  startFtsSearchWorker(sqlite, dbPath, { log() {} });
+  if (!onPostgres) startFtsSearchWorker(db.$client, dbPath, { log() {} });
   observeGauge("agentfs.embedding.queue.depth", "test", () => 3);
 
   const app = createApp(db, s3, provider);
@@ -134,19 +135,31 @@ beforeAll(async () => {
   await expect((async () => { while (!(await cut.read()).done); })()).rejects.toThrow("truncated");
 
   await withSpan("sql failure", async () => {
-    expect(() => sqlite.run("INSERT INTO meta SELECT value, ? FROM no_such_table", ["bound-secret"])).toThrow();
+    await expect(raw.query("INSERT INTO meta SELECT value, ? FROM no_such_table").run("bound-secret")).rejects.toThrow();
   });
+  let release = Promise.resolve();
+  await new Promise<void>((opened) => {
+    release = db.transaction(async () => {
+      opened();
+      await Bun.sleep(PAUSE_MS);
+    });
+  });
+  await withSpan("behind a transaction", async () => {
+    await raw.query("SELECT 1").get();
+  });
+  await release;
   await withSpan("missing object", async () => {
     await s3.headObject("no/such/key").catch(() => {});
   });
   // Outside a span: a background loop. Only the metric counts it.
-  sqlite.query("SELECT 'background' AS loop").get();
+  await raw.query("SELECT 'background' AS loop").get();
 
   await shutdownOtel();
   // Off again: neither may reach the collector or fail.
-  sqlite.query("SELECT 'after shutdown' AS loop").get();
-  stopFtsSearchWorker(sqlite);
-  sqlite.close();
+  await raw.query("SELECT 'after shutdown' AS loop").get();
+  if (onPostgres) return;
+  stopFtsSearchWorker(db.$client);
+  await db.close();
 }, 30_000);
 
 afterAll(async () => {
@@ -165,7 +178,8 @@ const find = (name: string, traceId?: string): Span => {
   return span;
 };
 const childrenOf = (parent: Span) => spans.filter((s) => s.parentSpanId === parent.spanId);
-const isSql = (s: Span) => s.attributes["db.system"] === "sqlite";
+const isSql = (s: Span) => "db.system" in s.attributes;
+const ms = (s: Span) => Number(BigInt(s.endTimeUnixNano) - BigInt(s.startTimeUnixNano)) / 1e6;
 
 describe("storage", () => {
   test("a call is a CLIENT span under its op, with a size and no key", () => {
@@ -186,7 +200,6 @@ describe("storage", () => {
 
 describe("a streamed download", () => {
   const GET = "GET /orgs/{orgId}/drives/{driveId}/files/*";
-  const ms = (s: Span) => Number(BigInt(s.endTimeUnixNano) - BigInt(s.startTimeUnixNano)) / 1e6;
   const both = (n: number, method = GET) => [find(method, trace(n)), find("storage getObjectStream", trace(n))] as const;
 
   test("lasts until its last byte, and the metrics only until the answer", () => {
@@ -224,7 +237,7 @@ describe("a streamed download", () => {
 });
 
 describe("search", () => {
-  test("a full-text query reports the wait for the worker and the scan apart", () => {
+  test.skipIf(onPostgres)("a full-text query reports the wait for the worker and the scan apart", () => {
     const [query] = childrenOf(find("op fts", trace(2))).filter((s) => !isSql(s));
     expect(query).toMatchObject({ name: "search fts", kind: CLIENT, attributes: { "agentfs.search.kind": "fts", "agentfs.search.worker": true } });
     const { "agentfs.search.queue_ms": queue, "agentfs.search.scan_ms": scan } = query!.attributes as Record<string, number>;
@@ -271,18 +284,28 @@ describe("SQL", () => {
   test("statements are children of the op, in order, with placeholders", () => {
     const statements = childrenOf(find("op write", trace(1))).filter(isSql);
     const names = statements.map((s) => s.name);
-    // query() and transaction() use a private Bun method: these three prove it is still covered.
     expect(names.some((n) => n.startsWith("BEGIN"))).toBe(true);
     expect(names).toContain("INSERT files");
     expect(names).toContain("COMMIT");
     const insert = statements.find((s) => s.name === "INSERT files")!;
-    expect(insert.attributes).toMatchObject({ "db.operation": "INSERT", "db.sql.table": "files" });
-    expect(insert.attributes["db.statement"]).toMatch(/^insert into "files" .*\?/);
+    expect(insert.attributes).toMatchObject({ "db.system": onPostgres ? "postgresql" : "sqlite", "db.operation": "INSERT", "db.sql.table": "files" });
+    expect(insert.attributes["db.statement"]).toMatch(onPostgres ? /^insert into "files" .*\$1/ : /^insert into "files" .*\?/);
   });
 
   test("a failed statement names its code, not its message", () => {
     const [failed] = childrenOf(find("sql failure"));
-    expect(failed).toMatchObject({ name: "INSERT meta", status: { code: ERROR }, attributes: { "error.type": "SQLITE_ERROR" } });
+    expect(failed).toMatchObject({ name: "INSERT meta", status: { code: ERROR }, attributes: { "error.type": onPostgres ? "ERR_POSTGRES_SERVER_ERROR" : "SQLITE_ERROR" } });
+  });
+
+  test.skipIf(onPostgres)("the wait for another request's transaction is not part of a statement", () => {
+    const waiting = find("behind a transaction");
+    expect(ms(waiting)).toBeGreaterThan(PAUSE_MS / 2);
+    expect(ms(childrenOf(waiting)[0]!)).toBeLessThan(PAUSE_MS / 2);
+  });
+
+  test.skipIf(!onPostgres)("the statements of an index query are its children", () => {
+    const query = find("search fts", trace(2));
+    expect(childrenOf(query).map((s) => s.attributes["db.system"])).toEqual(["postgresql"]);
   });
 
   test("a statement outside a span opens no trace", () => {

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { write } from "../../ops/write.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { embedChunks } from "../vector-cache.js";
 
@@ -33,15 +32,15 @@ describe("embedChunks", () => {
     const changed = [...paragraphs];
     changed[3] = "new ".padEnd(1498, "text ");
     const index = async (versions: string[][]) => {
-      const { ctx, db } = createTestContext();
+      const { ctx, db } = await createTestContext();
       const { provider, calls } = fakeProvider();
       ctx.embeddingProvider = provider;
-      const raw = (db as any).$client as Database;
+      const raw = rawDb(db);
       for (const version of versions) {
         await write(ctx, { path: "/a.md", content: version.join("\n\n") });
-        while (raw.prepare("SELECT 1 FROM files WHERE embedding_status = 'pending'").get()) await Bun.sleep(1);
+        while (await raw.prepare("SELECT 1 FROM files WHERE embedding_status = 'pending'").get()) await Bun.sleep(1);
       }
-      const rows = raw.prepare(
+      const rows = await raw.prepare(
         "SELECT c.chunk_index, c.content, v.embedding FROM content_chunks c JOIN chunk_vectors v ON v.chunk_id = c.id ORDER BY c.chunk_index"
       ).all();
       return { calls, rows };

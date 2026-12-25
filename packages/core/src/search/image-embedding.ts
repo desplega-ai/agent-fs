@@ -1,14 +1,25 @@
-import type { Database } from "bun:sqlite";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { getEmbeddingExcludeDrives } from "../config.js";
 import { runDetached } from "../otel.js";
 import type { OpContext } from "../ops/types.js";
-import type { DB } from "../db/index.js";
-import { IMAGE_VECTOR_TYPES_SQL } from "../db/raw.js";
+import { FILE_QUEUES } from "@/storage";
+import { schema, type DB } from "../db/index.js";
 import type { StorageAdapter } from "../storage/adapter.js";
 import { getS3Key } from "../ops/versioning.js";
 import { EmbeddingInitializationError, type EmbeddingProvider } from "./embeddings/provider.js";
-import { DEFAULT_CPU_SHARE, embeddingFormat, storedFormat, migrationCpuShare, pauseForCpuShare, processCpuMs } from "./embedding-migration.js";
-import { deleteChunks, readCurrentVersion, withEmbeddingMigrationSlot, withEmbeddingSlot } from "./pipeline.js";
+import {
+  DEFAULT_CPU_SHARE,
+  clearMeta,
+  embeddingFormat,
+  migrationCpuShare,
+  parseMarker,
+  pauseForCpuShare,
+  processCpuMs,
+  readMeta,
+  storedFormat,
+  writeMeta,
+} from "./embedding-migration.js";
+import { deleteChunks, fileAtVersion, readCurrentVersion, withEmbeddingMigrationSlot, withEmbeddingSlot } from "./pipeline.js";
 import { PDF_PAGE_IMAGES, canRenderPdfPages, renderPdfPages } from "./pdf.js";
 import { toUnitVector } from "./vectors.js";
 
@@ -44,39 +55,35 @@ export interface PendingImageEmbeddingsResult {
 
 /** Recover an interrupted file and queue supported files that have no image status. */
 export async function prepareImageEmbeddings(
-  sqlite: Database,
+  db: DB,
   provider: EmbeddingProvider
 ): Promise<boolean> {
   const pdfPageImages = await canRenderPdfPages(provider);
-  if (storedFormat(sqlite) !== embeddingFormat(provider)) return false;
+  if ((await storedFormat(db)) !== embeddingFormat(provider)) return false;
+  const { files } = schema;
   const excludedDrives = getEmbeddingExcludeDrives();
-  const current = sqlite.prepare("SELECT value FROM meta WHERE key = ?").get(CURRENT_KEY) as { value: string } | null;
-  sqlite.transaction(() => {
-    if (current) {
-      try {
-        const file = JSON.parse(current.value) as { driveId: string; path: string; version: string | null };
-        sqlite.prepare(
-          "UPDATE files SET image_embedding_status = ? WHERE drive_id = ? AND path = ? AND current_version_id IS ? AND is_deleted = 0"
-        ).run(excludedDrives.includes(file.driveId) ? null : "failed", file.driveId, file.path, file.version);
-      } catch {
-        // A malformed marker must not prevent startup.
+  const current = await readMeta(db, CURRENT_KEY);
+  await db.transaction(async (tx) => {
+    if (current !== undefined) {
+      const file = parseMarker(current);
+      if (file) {
+        await tx.update(files).set({ imageEmbeddingStatus: excludedDrives.includes(file.driveId) ? null : "failed" })
+          .where(fileAtVersion(file)).run();
       }
-      sqlite.prepare("DELETE FROM meta WHERE key = ?").run(CURRENT_KEY);
+      await clearMeta(tx, CURRENT_KEY);
     }
-    // The WHERE of idx_files_image_unqueued.
-    const unqueued = `image_embedding_status IS NULL AND is_deleted = 0 AND ${IMAGE_VECTOR_TYPES_SQL}`;
-    const mimes = (sqlite.prepare(`SELECT DISTINCT content_type AS mime FROM files WHERE ${unqueued}`).all() as { mime: string }[])
-      .map((row) => row.mime)
+    const unqueued = sql.raw(FILE_QUEUES.imageUnqueued);
+    const mimes = (await tx.selectDistinct({ mime: files.contentType }).from(files).where(unqueued).all())
+      .map((row) => row.mime!)
       .filter((mime) => mime === "application/pdf" ? pdfPageImages : !!provider.supportsMime?.(mime));
     if (mimes.length > 0) {
-      sqlite.prepare(
-        `UPDATE files SET image_embedding_status = 'pending' WHERE ${unqueued} AND content_type IN (${mimes.map(() => "?").join(",")}) AND drive_id NOT IN (SELECT value FROM json_each(?))`
-      ).run(...mimes, JSON.stringify(excludedDrives));
+      await tx.update(files).set({ imageEmbeddingStatus: "pending" })
+        .where(and(unqueued, inArray(files.contentType, mimes), notInArray(files.driveId, excludedDrives))).run();
     }
-  })();
-  return !!sqlite.prepare(
-    "SELECT 1 FROM files WHERE image_embedding_status = 'pending' AND is_deleted = 0 AND drive_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1"
-  ).get(JSON.stringify(excludedDrives));
+  });
+  return (await db.select({ path: files.path }).from(files)
+    .where(and(sql.raw(FILE_QUEUES.imagePending), notInArray(files.driveId, excludedDrives)))
+    .limit(1).get()) !== undefined;
 }
 
 export function runPendingImageEmbeddings(
@@ -89,75 +96,82 @@ export function runPendingImageEmbeddings(
     const result: PendingImageEmbeddingsResult = { indexed: 0, failed: 0, superseded: 0 };
     if (!provider.supportsMime?.("image/png") || !provider.embedParts) return result;
     const pdfPageImages = await canRenderPdfPages(provider);
-    const sqlite = (db as any).$client as Database;
+    const { files, drives, contentChunks } = schema;
     const log = opts.log ?? (() => {});
-    if (storedFormat(sqlite) !== embeddingFormat(provider)) {
+    if ((await storedFormat(db)) !== embeddingFormat(provider)) {
       log("Image embedding deferred because the provider format migration did not complete.");
       return result;
     }
     const cpuMs = opts.cpuMs ?? processCpuMs;
     const sleep = opts.sleep ?? ((ms: number) => Bun.sleep(ms));
-    const selectBatch = sqlite.prepare(
-      `SELECT drives.org_id AS orgId, files.drive_id AS driveId, files.path AS path,
-              files.current_version_id AS version, files.content_type AS mime
-       FROM files INNER JOIN drives ON drives.id = files.drive_id
-       WHERE files.image_embedding_status = 'pending' AND files.is_deleted = 0
-         AND (files.drive_id, files.path) > (?, ?)
-         AND files.drive_id NOT IN (SELECT value FROM json_each(?))
-       ORDER BY files.drive_id, files.path LIMIT ?`
-    );
-    const setStatus = sqlite.prepare(
-      "UPDATE files SET image_embedding_status = ? WHERE drive_id = ? AND path = ? AND current_version_id IS ? AND is_deleted = 0"
-    );
-    const setCurrent = sqlite.prepare(
-      "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    );
-    const clearCurrent = sqlite.prepare("DELETE FROM meta WHERE key = ?");
-    const insertChunk = sqlite.prepare(
-      "INSERT INTO content_chunks(file_path, drive_id, chunk_index, content, char_offset, token_count, page, kind) VALUES (?, ?, ?, '', 0, 0, ?, 'image') RETURNING id"
-    );
-    const insertVector = sqlite.prepare("INSERT INTO chunk_vectors(chunk_id, embedding) VALUES (?, ?)");
     let cursor = ["", ""];
     for (;;) {
-      const rows = selectBatch.all(cursor[0], cursor[1], JSON.stringify(getEmbeddingExcludeDrives()), opts.batchSize ?? 50) as ImageRow[];
+      const rows = await db
+        .select({
+          orgId: drives.orgId,
+          driveId: files.driveId,
+          path: files.path,
+          version: files.currentVersionId,
+          mime: files.contentType,
+        })
+        .from(files)
+        .innerJoin(drives, eq(drives.id, files.driveId))
+        .where(and(
+          sql.raw(FILE_QUEUES.imagePending),
+          sql`(${files.driveId}, ${files.path}) > (${cursor[0]}, ${cursor[1]})`,
+          notInArray(files.driveId, getEmbeddingExcludeDrives())
+        ))
+        .orderBy(files.driveId, files.path)
+        .limit(opts.batchSize ?? 50)
+        .all();
       if (rows.length === 0) break;
       for (const row of rows) {
         cursor = [row.driveId, row.path];
-        const version = readCurrentVersion(db, row);
-        if (version !== row.version) {
+        if ((await readCurrentVersion(db, row)) !== row.version) {
           result.superseded++;
           continue;
         }
+        const setStatus = (status: "indexed" | "failed" | null) =>
+          db.update(files).set({ imageEmbeddingStatus: status }).where(fileAtVersion(row)).run();
         if (!imageEligible(provider, row.mime ?? "", pdfPageImages, row.driveId)) {
-          setStatus.run(null, row.driveId, row.path, version);
+          await setStatus(null);
           continue;
         }
-        setCurrent.run(CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version }));
+        await writeMeta(db, CURRENT_KEY, JSON.stringify({ driveId: row.driveId, path: row.path, version: row.version }));
         try {
           const { parts, vectors } = await embedImageFile(s3, provider, row, { ...opts, cpuMs, sleep });
-          const replaced = sqlite.transaction(() => {
-            if (readCurrentVersion(db, row) !== version) return false;
-            deleteChunks(db, row, "image");
-            for (let i = 0; i < parts.length; i++) {
-              const chunk = insertChunk.get(row.path, row.driveId, i, parts[i].page) as { id: number };
-              insertVector.run(chunk.id, vectors[i]);
+          const replaced = await db.transaction(async (tx) => {
+            if ((await readCurrentVersion(tx, row)) !== row.version) return false;
+            await deleteChunks(tx, row, "image");
+            if (parts.length > 0) {
+              const chunks = await tx.insert(contentChunks)
+                .values(parts.map((part, i) => ({
+                  filePath: row.path,
+                  driveId: row.driveId,
+                  chunkIndex: i,
+                  content: "",
+                  charOffset: 0,
+                  tokenCount: 0,
+                  page: part.page,
+                  kind: "image" as const,
+                })))
+                .returning({ id: contentChunks.id, index: contentChunks.chunkIndex });
+              await tx.search.insertVectors(
+                chunks.map(({ id, index }) => ({ chunkId: id, driveId: row.driveId, vector: vectors[index] }))
+              );
             }
-            setStatus.run("indexed", row.driveId, row.path, version);
+            await setStatus("indexed");
             return true;
-          })();
+          }, { snapshot: true });
           if (replaced) result.indexed++;
           else result.superseded++;
         } catch (err) {
           if (err instanceof EmbeddingInitializationError) throw err;
-          if (readCurrentVersion(db, row) === version) {
-            setStatus.run("failed", row.driveId, row.path, version);
-            result.failed++;
-          } else {
-            result.superseded++;
-          }
+          if ((await setStatus("failed")).changes > 0) result.failed++;
+          else result.superseded++;
           log(`image embedding failed for ${row.path}: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
-          clearCurrent.run(CURRENT_KEY);
+          await clearMeta(db, CURRENT_KEY);
         }
       }
       log(`image embedding: ${result.indexed} embedded, ${result.failed} failed, ${result.superseded} superseded`);

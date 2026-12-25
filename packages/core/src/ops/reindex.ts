@@ -1,13 +1,13 @@
-import { eq, and, or, isNull, sql } from "drizzle-orm";
+import { eq, and, or, isNull } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { indexFileEmbeddings, readCurrentVersion } from "../search/pipeline.js";
-import { indexFile } from "../search/fts.js";
+import { readForSearch } from "./read-for-search.js";
 import { clearSearchData } from "./search-index.js";
 import { readHtmlUnderUploadCap } from "../search/embedding-migration.js";
 import { extractIndexableText, detectMimeType, isHtmlMimeType } from "./mime.js";
-import { likePrefix, normalizePath, normalizePrefix } from "./paths.js";
+import { normalizePath, normalizePrefix } from "./paths.js";
 import { queueImageEmbeddings } from "../search/image-embedding.js";
 
 export interface ReindexParams {
@@ -32,16 +32,16 @@ export async function reindex(
   if (params.path) {
     const prefix = normalizePrefix(params.path);
     // The path can name one file or a folder.
-    fileConditions.push(sql`(${schema.files.path} = ${normalizePath(params.path)} OR ${schema.files.path} LIKE ${likePrefix(prefix)} ESCAPE '\\')`);
+    fileConditions.push(or(eq(schema.files.path, normalizePath(params.path)), ctx.db.hasPrefix(schema.files.path, prefix))!);
   }
 
   if (ctx.embeddingProvider?.supportsMime?.("image/png")) {
-    ctx.db.update(schema.files).set({ imageEmbeddingStatus: "pending" })
+    await ctx.db.update(schema.files).set({ imageEmbeddingStatus: "pending" })
       .where(and(...fileConditions, eq(schema.files.imageEmbeddingStatus, "failed"))).run();
     queueImageEmbeddings(ctx);
   }
 
-  const files = ctx.db
+  const files = await ctx.db
     .select({ path: schema.files.path, version: schema.files.currentVersionId, contentType: schema.files.contentType })
     .from(schema.files)
     .where(and(...fileConditions, or(
@@ -63,31 +63,30 @@ export async function reindex(
       batch.map(async (file) => {
         const s3Key = getS3Key(ctx.orgId, ctx.driveId, file.path);
         const version = file.version ?? null;
-        const read = () => ctx.s3.getObject(s3Key);
+        const read = () => readForSearch(ctx.s3, s3Key);
         // An HTML page over the raw upload cap is not read: it leaves search, as after upload-finish.
         const result = isHtmlMimeType(file.contentType ?? detectMimeType(file.path))
           ? await readHtmlUnderUploadCap(ctx.db, { driveId: ctx.driveId, path: file.path, version }, read)
           : await read();
         // A write landed during the read: its own indexing owns the file.
-        if (readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
+        if (await readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
           return "skipped" as const;
         }
         if (result === null) {
-          clearSearchData(ctx, file.path, "text");
+          await clearSearchData(ctx, file.path, "text");
           return "skipped" as const;
         }
-        const contentType = result.contentType ?? detectMimeType(file.path);
-        const extracted = await extractIndexableText(result.body, contentType);
-        if (readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
+        const extracted = result.body && await extractIndexableText(result.body, result.contentType);
+        if (await readCurrentVersion(ctx.db, { path: file.path, driveId: ctx.driveId }) !== version) {
           return "skipped" as const;
         }
         if (extracted === null) {
-          clearSearchData(ctx, file.path, "text");
+          await clearSearchData(ctx, file.path, "text");
           return "skipped" as const;
         }
 
         // Re-index FTS5
-        indexFile(ctx.db, { path: file.path, driveId: ctx.driveId, content: extracted.text });
+        await ctx.db.search.putDocument({ path: file.path, driveId: ctx.driveId, content: extracted.text });
 
         // Re-index embeddings if provider available
         if (ctx.embeddingProvider) {

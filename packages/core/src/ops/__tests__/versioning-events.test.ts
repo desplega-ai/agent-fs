@@ -15,14 +15,16 @@ import { createVersion, getHeadVersionRow } from "../versioning.js";
 
 describe("file change events", () => {
   test("publishes each committed version from write, edit, append, cp, mv, revert, and rm", async () => {
-    const { ctx, db } = createTestContext({ versioningEnabled: true });
+    const { ctx, db } = await createTestContext({ versioningEnabled: true });
     const received: DriveEvent[] = [];
-    const committed: boolean[] = [];
+    const committed: Promise<boolean>[] = [];
     const raw = (db as unknown as { $client: Database }).$client;
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => {
       received.push(event);
-      committed.push(event.type === "file.changed" && !raw.inTransaction
-        && getHeadVersionRow(ctx, event.path)?.version === event.version);
+      if (event.type !== "file.changed") return;
+      const { path, version } = event;
+      const open = raw.inTransaction;
+      committed.push(getHeadVersionRow(ctx, path).then((head) => !open && head?.version === version));
     });
     try {
       await write(ctx, { path: "/a.md", content: "first" });
@@ -47,7 +49,7 @@ describe("file change events", () => {
         type: "file.changed", driveId: ctx.driveId, path, version, operation,
         actor: ctx.userId, at: expect.any(String),
       })));
-      expect(committed).toEqual(expected.map(() => true));
+      expect(await Promise.all(committed)).toEqual(expected.map(() => true));
       for (const event of received) expect(new Date(event.at).toISOString()).toBe(event.at);
     } finally {
       unsubscribe();
@@ -55,7 +57,7 @@ describe("file change events", () => {
   });
 
   test("deduplicated writes and expected-version conflicts publish nothing", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/a.md", content: "first" });
     const received: DriveEvent[] = [];
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => received.push(event));
@@ -70,7 +72,7 @@ describe("file change events", () => {
   });
 
   test("a concurrent version conflict publishes only the winning commit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/race.md", content: "first" });
     const received: DriveEvent[] = [];
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => received.push(event));
@@ -89,14 +91,14 @@ describe("file change events", () => {
   });
 
   test("a transaction rollback publishes nothing", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const raw = (db as unknown as { $client: Database }).$client;
     raw.exec("CREATE TRIGGER fail_file_insert BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
     const received: DriveEvent[] = [];
     const unsubscribe = subscribeDrive(ctx.driveId, (event) => received.push(event));
     try {
       await expect(createVersion(ctx, { path: "/failed.md", operation: "write", s3VersionId: "v1" })).rejects.toThrow("test rollback");
-      expect(db.select().from(schema.fileVersions).all()).toEqual([]);
+      expect(await db.select().from(schema.fileVersions).all()).toEqual([]);
       expect(received).toEqual([]);
     } finally {
       unsubscribe();

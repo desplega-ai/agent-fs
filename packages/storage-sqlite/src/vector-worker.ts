@@ -1,10 +1,9 @@
-import corePackage from "../../package.json";
+import ownPackage from "../package.json";
 import checkpointSource from "./hnsw-checkpoint.mjs" with { type: "text" };
 import hnswSource from "./hnsw.mjs" with { type: "text" };
-import { workerSearch, workerTimes } from "./cancellation.js";
-import { withSpan, type OtelSpan } from "../otel.js";
 import type { Database } from "bun:sqlite";
 import * as sqliteVec from "sqlite-vec";
+import { workerSearch, workerTimes, type SearchReport, type VectorHit, type VectorQuery } from "@/storage";
 
 /**
  * Runs the vector KNN query on a worker thread with its own read-only
@@ -20,15 +19,6 @@ import * as sqliteVec from "sqlite-vec";
  * Without a started worker (tests, in-memory databases), `runKnn` runs the
  * query inline on the caller's connection.
  */
-
-export type ChunkHit = { chunk_id: number; distance: number };
-
-export interface KnnParams {
-  query: Float32Array;
-  driveId: string;
-  excludedPaths: string[];
-  k: number;
-}
 
 const KNN_SQL = `SELECT chunk_id, distance
 FROM chunk_vectors
@@ -171,7 +161,7 @@ self.onmessage = (event) => {
 };
 `;
 
-type Pending = { resolve: (rows: ChunkHit[]) => void; reject: (err: Error) => void; span: OtelSpan; sentAt: number };
+type Pending = { resolve: (rows: VectorHit[]) => void; reject: (err: Error) => void; report?: SearchReport; sentAt: number };
 
 interface VectorWorker {
   worker: Worker;
@@ -242,7 +232,7 @@ export function startVectorSearchWorker(
     if (!pending) return;
     state.pending.delete(msg.id);
     if (msg.error) return pending.reject(new Error(msg.error));
-    pending.span.setAttributes(workerTimes(pending.sentAt, msg));
+    pending.report?.(workerTimes(pending.sentAt, msg));
     pending.resolve(msg.rows);
   };
   state.worker.onerror = (event: ErrorEvent) => fail(event.message || "error");
@@ -260,7 +250,7 @@ export function startVectorSearchWorker(
   const open = {
     type: "open",
     modulePath,
-    nativeVersion: corePackage.optionalDependencies.usearch,
+    nativeVersion: ownPackage.optionalDependencies.usearch,
     minChunks: opts.minChunks ?? 10_000,
     dbPath,
     extensionPath: sqliteVec.getLoadablePath(),
@@ -273,30 +263,29 @@ export function startVectorSearchWorker(
   workers.set(sqlite, state);
 }
 
-/** The KNN step of vector search: on the worker when one runs for `sqlite`, else inline. */
-export async function runKnn(sqlite: Database, params: KnnParams, signal?: AbortSignal): Promise<ChunkHit[]> {
-  return withSpan("search vector", (span) => queryKnn(sqlite, params, span, signal), {
-    kind: "client",
-    metric: "agentfs.search.duration",
-    childOnly: true,
-    attributes: { "agentfs.search.kind": "vector" },
-  });
+export function knnQuery(sqlite: Database, params: VectorQuery): VectorHit[] {
+  return sqlite
+    .prepare(KNN_SQL)
+    .all(params.query, params.driveId, JSON.stringify(params.excludedPaths), params.k) as VectorHit[];
 }
 
-async function queryKnn(sqlite: Database, params: KnnParams, span: OtelSpan, signal?: AbortSignal): Promise<ChunkHit[]> {
+/** The KNN step of vector search: on the worker when one runs for `sqlite`, else through `inline`. */
+export async function runKnn(
+  sqlite: Database,
+  params: VectorQuery,
+  inline: () => Promise<VectorHit[]>,
+  signal?: AbortSignal,
+  report?: SearchReport
+): Promise<VectorHit[]> {
   signal?.throwIfAborted();
   const excluded = JSON.stringify(params.excludedPaths);
   const state = workers.get(sqlite);
-  const inline = !state || state.broken;
-  span.setAttributes({ "agentfs.search.worker": !inline });
-  if (inline) {
-    return Promise.resolve(
-      sqlite.prepare(KNN_SQL).all(params.query, params.driveId, excluded, params.k) as ChunkHit[]
-    );
-  }
+  const onWorker = !!state && !state.broken;
+  report?.({ onWorker });
+  if (!onWorker) return inline();
   const id = state.nextId++;
-  return workerSearch(signal, (cancelled) => new Promise<ChunkHit[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject, span, sentAt: performance.timeOrigin + performance.now() });
+  return workerSearch(signal, (cancelled) => new Promise<VectorHit[]>((resolve, reject) => {
+    state.pending.set(id, { resolve, reject, report, sentAt: performance.timeOrigin + performance.now() });
     state.target().postMessage({ id, cancelled, query: params.query, driveId: params.driveId, excluded, k: params.k });
   }), () => state.pending.delete(id));
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { CREATE_TABLES_SQL } from "../raw.js";
-import { runMigrations } from "../migrate.js";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 
 test("existing text chunks and files gain image columns once without losing data", () => {
   const raw = new Database(":memory:");

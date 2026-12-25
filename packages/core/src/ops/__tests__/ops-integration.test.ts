@@ -4,7 +4,7 @@ import { createTestContext } from "../../test-utils.js";
 
 describe("write + cat operations", () => {
   test("write creates file and cat reads it back", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     const writeResult = await dispatchOp(ctx, "write", {
       path: "/hello.txt",
@@ -20,7 +20,7 @@ describe("write + cat operations", () => {
   });
 
   test("write with expectedVersion succeeds on match", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/ver.txt", content: "v1" });
 
@@ -33,7 +33,7 @@ describe("write + cat operations", () => {
   });
 
   test("write with wrong expectedVersion throws", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/ver.txt", content: "v1" });
 
@@ -42,22 +42,20 @@ describe("write + cat operations", () => {
         path: "/ver.txt",
         content: "v2",
         expectedVersion: 99,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
   });
 
   test("cat non-existent file throws", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await expect(
-      dispatchOp(ctx, "cat", { path: "/missing.txt" })
-    ).rejects.toThrow();
+      dispatchOp(ctx, "cat", { path: "/missing.txt" })).rejects.toThrow();
   });
 });
 
 describe("edit operation", () => {
   test("edit replaces string in file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/e.txt", content: "Hello World" });
 
@@ -73,7 +71,7 @@ describe("edit operation", () => {
   });
 
   test("edit throws when old_string not found", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/e2.txt", content: "Hello" });
 
@@ -82,14 +80,13 @@ describe("edit operation", () => {
         path: "/e2.txt",
         old_string: "NotInFile",
         new_string: "Replaced",
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
   });
 
   test.each(["echo $$", "x=$&y", "a $` b", "cost $' end", "$1 and $<name>"])(
     "edit stores new_string %p literally",
     async (newString) => {
-      const { ctx } = createTestContext();
+      const { ctx } = await createTestContext();
 
       await dispatchOp(ctx, "write", { path: "/lit.txt", content: "run: OLD\nrest" });
       await dispatchOp(ctx, "edit", {
@@ -107,7 +104,7 @@ describe("edit operation", () => {
     ["a non-empty", "ab"],
     ["an empty", ""],
   ])("edit rejects an empty old_string on %s file", async (_label, content) => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/empty-old.txt", content });
 
@@ -116,8 +113,7 @@ describe("edit operation", () => {
         path: "/empty-old.txt",
         old_string: "",
         new_string: "X",
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     const cat = await dispatchOp(ctx, "cat", { path: "/empty-old.txt" });
     expect((cat as any).content).toBe(content);
@@ -128,7 +124,7 @@ describe("edit operation", () => {
 
 describe("append operation", () => {
   test("append adds content to existing file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/app.txt", content: "Line 1" });
     await dispatchOp(ctx, "append", { path: "/app.txt", content: "\nLine 2" });
@@ -140,7 +136,7 @@ describe("append operation", () => {
 
 describe("rm operation", () => {
   test("rm soft-deletes file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/del.txt", content: "bye" });
     const result = await dispatchOp(ctx, "rm", { path: "/del.txt" });
@@ -155,7 +151,7 @@ describe("rm operation", () => {
 
 describe("mv and cp operations", () => {
   test("mv moves file from one path to another", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/src.txt", content: "data" });
     await dispatchOp(ctx, "mv", { from: "/src.txt", to: "/dest.txt" });
@@ -165,12 +161,11 @@ describe("mv and cp operations", () => {
 
     // Original should be gone
     await expect(
-      dispatchOp(ctx, "cat", { path: "/src.txt" })
-    ).rejects.toThrow();
+      dispatchOp(ctx, "cat", { path: "/src.txt" })).rejects.toThrow();
   });
 
   test("cp copies file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/orig.txt", content: "copy me" });
     await dispatchOp(ctx, "cp", { from: "/orig.txt", to: "/copy.txt" });
@@ -189,7 +184,7 @@ describe("expectedVersion across mutating ops", () => {
   //  - omitted expectedVersion → unconditional, still succeeds (backward compat)
 
   test("edit honors expectedVersion match / mismatch / omit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-edit.txt", content: "hello world" });
 
     // Stale
@@ -199,8 +194,7 @@ describe("expectedVersion across mutating ops", () => {
         old_string: "world",
         new_string: "there",
         expectedVersion: 99,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     // Match
     const ok = await dispatchOp(ctx, "edit", {
@@ -221,7 +215,7 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("append honors expectedVersion match / mismatch / omit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-app.txt", content: "a" });
 
     await expect(
@@ -229,8 +223,7 @@ describe("expectedVersion across mutating ops", () => {
         path: "/ev-app.txt",
         content: "b",
         expectedVersion: 99,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     const ok = await dispatchOp(ctx, "append", {
       path: "/ev-app.txt",
@@ -247,7 +240,7 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("mv honors source expectedVersion match / mismatch / omit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-src.txt", content: "x" });
 
     await expect(
@@ -255,8 +248,7 @@ describe("expectedVersion across mutating ops", () => {
         from: "/ev-src.txt",
         to: "/ev-dst.txt",
         expectedVersion: 99,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     const ok = await dispatchOp(ctx, "mv", {
       from: "/ev-src.txt",
@@ -275,7 +267,7 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("cp honors destination expectedVersion: 0 / mismatch / omit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-cp-src.txt", content: "z" });
 
     // expectedVersion: 0 → must not exist → succeeds first time
@@ -292,8 +284,7 @@ describe("expectedVersion across mutating ops", () => {
         from: "/ev-cp-src.txt",
         to: "/ev-cp-dst.txt",
         expectedVersion: 0,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     // Match: pass current dst version
     const overwrite = await dispatchOp(ctx, "cp", {
@@ -312,12 +303,11 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("rm honors expectedVersion match / mismatch / omit", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-rm.txt", content: "rm" });
 
     await expect(
-      dispatchOp(ctx, "rm", { path: "/ev-rm.txt", expectedVersion: 99 })
-    ).rejects.toThrow();
+      dispatchOp(ctx, "rm", { path: "/ev-rm.txt", expectedVersion: 99 })).rejects.toThrow();
 
     const ok = await dispatchOp(ctx, "rm", {
       path: "/ev-rm.txt",
@@ -333,7 +323,7 @@ describe("expectedVersion across mutating ops", () => {
 
   test("revert honors expectedVersion match / mismatch / omit", async () => {
     // revert needs S3 versioning to fetch the old body.
-    const { ctx } = createTestContext({ versioningEnabled: true });
+    const { ctx } = await createTestContext({ versioningEnabled: true });
     await dispatchOp(ctx, "write", { path: "/ev-rev.txt", content: "v1" });
     await dispatchOp(ctx, "edit", {
       path: "/ev-rev.txt",
@@ -347,8 +337,7 @@ describe("expectedVersion across mutating ops", () => {
         path: "/ev-rev.txt",
         version: 1,
         expectedVersion: 99,
-      })
-    ).rejects.toThrow();
+      })).rejects.toThrow();
 
     const ok = await dispatchOp(ctx, "revert", {
       path: "/ev-rev.txt",
@@ -367,7 +356,7 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("expectedVersion: 0 recreates a path whose file was moved away", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-re-a.txt", content: "one", expectedVersion: 0 });
     await dispatchOp(ctx, "mv", { from: "/ev-re-a.txt", to: "/ev-re-b.txt" });
 
@@ -386,12 +375,11 @@ describe("expectedVersion across mutating ops", () => {
 
     // A live file at the path still conflicts.
     await expect(
-      dispatchOp(ctx, "write", { path: "/ev-re-a.txt", content: "three", expectedVersion: 0 })
-    ).rejects.toThrow("Expected version 0 but file is at version 3");
+      dispatchOp(ctx, "write", { path: "/ev-re-a.txt", content: "three", expectedVersion: 0 })).rejects.toThrow("Expected version 0 but file is at version 3");
   });
 
   test("expectedVersion: 0 recreates a path whose file was removed", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-re-rm.txt", content: "one" });
     await dispatchOp(ctx, "rm", { path: "/ev-re-rm.txt", expectedVersion: 1 });
 
@@ -414,7 +402,7 @@ describe("expectedVersion across mutating ops", () => {
   });
 
   test("the tombstone's own version still matches a deleted path", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/ev-re-tomb.txt", content: "one" });
     await dispatchOp(ctx, "rm", { path: "/ev-re-tomb.txt" });
 
@@ -429,7 +417,7 @@ describe("expectedVersion across mutating ops", () => {
 
 describe("ls operation", () => {
   test("ls returns files in directory", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/docs/a.txt", content: "a" });
     await dispatchOp(ctx, "write", { path: "/docs/b.txt", content: "b" });
@@ -443,7 +431,7 @@ describe("ls operation", () => {
 
 describe("cat operation", () => {
   test("cat counts lines before a trailing newline", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/cat-trailing.txt", content: "a\nb\nc\n" });
 
     const exact = await dispatchOp(ctx, "cat", { path: "/cat-trailing.txt", limit: 3 });
@@ -463,7 +451,7 @@ describe("cat operation", () => {
   });
 
   test("cat keeps no-trailing-newline behavior", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/cat-no-trailing.txt", content: "a\nb\nc" });
 
     const all = await dispatchOp(ctx, "cat", { path: "/cat-no-trailing.txt" });
@@ -473,7 +461,7 @@ describe("cat operation", () => {
 
 describe("tail operation", () => {
   test("tail returns last N lines", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const content = "line1\nline2\nline3\nline4\nline5";
 
     await dispatchOp(ctx, "write", { path: "/lines2.txt", content });
@@ -483,7 +471,7 @@ describe("tail operation", () => {
   });
 
   test("tail counts lines before a trailing newline", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/lines-trailing.txt", content: "a\nb\nc\n" });
 
     const two = await dispatchOp(ctx, "tail", { path: "/lines-trailing.txt", lines: 2 });
@@ -497,7 +485,7 @@ describe("tail operation", () => {
   });
 
   test("tail keeps no-trailing-newline behavior", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/lines-no-trailing.txt", content: "a\nb\nc" });
 
     const result = await dispatchOp(ctx, "tail", { path: "/lines-no-trailing.txt", lines: 2 });
@@ -505,7 +493,7 @@ describe("tail operation", () => {
   });
 
   test("tail returns empty content for an empty file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/empty-tail.txt", content: "" });
 
     const result = await dispatchOp(ctx, "tail", { path: "/empty-tail.txt", lines: 2 });
@@ -515,7 +503,7 @@ describe("tail operation", () => {
 
 describe("stat operation", () => {
   test("stat returns file metadata", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/meta.txt", content: "hello" });
 
@@ -529,7 +517,7 @@ describe("stat operation", () => {
 
 describe("log operation", () => {
   test("log returns version history", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/hist.txt", content: "v1" });
     await dispatchOp(ctx, "edit", {
@@ -547,7 +535,7 @@ describe("log operation", () => {
 
 describe("diff operation", () => {
   test("diff shows changes between versions", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/d.txt", content: "old" });
     await dispatchOp(ctx, "edit", {
@@ -568,7 +556,7 @@ describe("diff operation", () => {
 
 describe("revert operation", () => {
   test("revert restores content from earlier version", async () => {
-    const { ctx } = createTestContext({ versioningEnabled: true });
+    const { ctx } = await createTestContext({ versioningEnabled: true });
 
     await dispatchOp(ctx, "write", { path: "/rev.txt", content: "original" });
     await dispatchOp(ctx, "edit", {
@@ -586,7 +574,7 @@ describe("revert operation", () => {
 
 describe("recent operation", () => {
   test("recent returns recently modified files", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/r1.txt", content: "a" });
     await dispatchOp(ctx, "write", { path: "/r2.txt", content: "b" });
@@ -599,7 +587,7 @@ describe("recent operation", () => {
 
 describe("grep operation", () => {
   test("grep finds matching content", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", {
       path: "/searchme.txt",
@@ -616,7 +604,7 @@ describe("grep operation", () => {
 
 describe("fts operation", () => {
   test("fts searches content via FTS5", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/docs/readme.md", content: "installation guide" });
     await dispatchOp(ctx, "write", { path: "/docs/api.md", content: "API reference" });
@@ -629,7 +617,7 @@ describe("fts operation", () => {
   });
 
   test("fts with path prefix filters results", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await dispatchOp(ctx, "write", { path: "/docs/a.txt", content: "shared keyword" });
     await dispatchOp(ctx, "write", { path: "/src/b.txt", content: "shared keyword" });
@@ -643,7 +631,7 @@ describe("fts operation", () => {
   });
 
   test("fts returns hint when no matches", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     const result = await dispatchOp(ctx, "fts", { pattern: "nonexistent" });
     expect((result as any).matches.length).toBe(0);
@@ -653,21 +641,20 @@ describe("fts operation", () => {
 
 describe("dispatch integration", () => {
   test("dispatchOp with unknown op throws", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
 
     await expect(
-      dispatchOp(ctx, "nonexistent", {})
-    ).rejects.toThrow("Unknown operation: nonexistent");
+      dispatchOp(ctx, "nonexistent", {})).rejects.toThrow("Unknown operation: nonexistent");
   });
 
   test("dispatchOp enforces RBAC", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const { createUser } = await import("../../identity/users.js");
     const { inviteToOrg } = await import("../../identity/orgs.js");
 
     // Create a viewer user
-    const viewer = createUser(db, { email: "viewer@example.com" });
-    inviteToOrg(db, {
+    const viewer = await createUser(db, { email: "viewer@example.com" });
+    await inviteToOrg(db, {
       orgId: ctx.orgId,
       email: "viewer@example.com",
       role: "viewer",
@@ -683,7 +670,6 @@ describe("dispatch integration", () => {
 
     // Viewer should NOT be able to write
     await expect(
-      dispatchOp(viewerCtx, "write", { path: "/blocked.txt", content: "no" })
-    ).rejects.toThrow();
+      dispatchOp(viewerCtx, "write", { path: "/blocked.txt", content: "no" })).rejects.toThrow();
   });
 });

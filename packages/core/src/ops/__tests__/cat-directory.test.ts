@@ -17,7 +17,7 @@ const reads = [
 
 describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   test("a folder throws VALIDATION_ERROR that names it a directory", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "hi\n" });
 
     const err = await read(ctx, "/notes").catch((e) => e);
@@ -29,7 +29,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   });
 
   test("a folder with a trailing slash is normalized and named a directory", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/deep/plan.md", content: "hi\n" });
 
     const err = await read(ctx, "/notes/").catch((e) => e);
@@ -38,7 +38,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   });
 
   test("the ls suggestion quotes a folder name with spaces or quotes", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/team notes/plan.md", content: "hi\n" });
     await write(ctx, { path: "/bob's notes/plan.md", content: "hi\n" });
 
@@ -52,7 +52,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   });
 
   test("a path that never existed throws NOT_FOUND", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "hi\n" });
 
     const err = await read(ctx, "/notes/missing.md").catch((e) => e);
@@ -63,7 +63,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   });
 
   test("a folder whose last file was removed throws NOT_FOUND", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/gone/a.md", content: "hi\n" });
     await rm(ctx, { path: "/gone/a.md" });
 
@@ -71,7 +71,7 @@ describe.each(reads)("%s on a folder or a missing path", (_name, read) => {
   });
 
   test("a file still reads", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await write(ctx, { path: "/notes/plan.md", content: "one\ntwo\n" });
 
     const result = await read(ctx, "/notes/plan.md");

@@ -10,7 +10,7 @@ afterEach(() => setWriteDeadlineMsForTests(15_000));
 
 describe("a write slower than the deadline", () => {
   test("answers 503 on time and still records what storage did", async () => {
-    const { ctx, db, s3 } = createTestContext();
+    const { ctx, db, s3 } = await createTestContext();
     setWriteDeadlineMsForTests(50);
     const put = s3.putObject.bind(s3);
     s3.putObject = async (...args) => {
@@ -23,13 +23,13 @@ describe("a write slower than the deadline", () => {
     expect(Date.now() - started).toBeLessThan(150);
 
     await Bun.sleep(300);
-    const head = db.select().from(schema.fileVersions).orderBy(desc(schema.fileVersions.version)).get();
+    const head = await db.select().from(schema.fileVersions).orderBy(desc(schema.fileVersions.version)).get();
     expect(head?.version).toBe(1);
     expect(head?.size).toBe(4);
   });
 
   test("a fast write is unaffected", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     setWriteDeadlineMsForTests(50);
     expect(await dispatchOp(ctx, "write", { path: "/b.txt", content: "b" })).toMatchObject({ version: 1 });
   });

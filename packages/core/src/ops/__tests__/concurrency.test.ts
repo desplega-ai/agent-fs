@@ -24,25 +24,25 @@ class SlowPutS3 extends MockS3Client {
   }
 }
 
-function slowContext() {
-  const base = createTestContext();
+async function slowContext() {
+  const base = await createTestContext();
   const slow = new SlowPutS3();
   return { ...base, slow, ctx: { ...base.ctx, s3: slow } };
 }
 
-function versionNumbers(db: ReturnType<typeof createTestContext>["db"], driveId: string, path: string) {
-  return db
+async function versionNumbers(db: Awaited<ReturnType<typeof createTestContext>>["db"], driveId: string, path: string) {
+  return (await db
     .select()
     .from(schema.fileVersions)
     .where(and(eq(schema.fileVersions.path, path), eq(schema.fileVersions.driveId, driveId)))
-    .all()
+    .all())
     .map((v) => v.version)
     .sort();
 }
 
 describe("concurrent mutations with slow storage", () => {
   test("write: slow first writer cannot bypass expectedVersion", async () => {
-    const { ctx, db, slow } = slowContext();
+    const { ctx, db, slow } = await slowContext();
     await write(ctx, { path: "/race.txt", content: "v1" });
     slow.delays.set("racerA", 30);
     slow.delays.set("racerB", 5);
@@ -56,13 +56,13 @@ describe("concurrent mutations with slow storage", () => {
     expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
     expect(rejected.length).toBe(1);
     expect(rejected[0].reason).toBeInstanceOf(EditConflictError);
-    expect(versionNumbers(db, ctx.driveId, "/race.txt")).toEqual([1, 2]);
+    expect(await versionNumbers(db, ctx.driveId, "/race.txt")).toEqual([1, 2]);
     const winner = results[0].status === "fulfilled" ? "racerA" : "racerB";
     expect((await cat(ctx, { path: "/race.txt" })).content).toBe(winner);
   });
 
   test("edit: slow first editor cannot bypass expectedVersion", async () => {
-    const { ctx, slow } = slowContext();
+    const { ctx, slow } = await slowContext();
     await write(ctx, { path: "/e.txt", content: "hello" });
     slow.delays.set("A", 30);
     slow.delays.set("B", 5);
@@ -78,7 +78,7 @@ describe("concurrent mutations with slow storage", () => {
   });
 
   test("append: concurrent appends both land", async () => {
-    const { ctx, slow } = slowContext();
+    const { ctx, slow } = await slowContext();
     await write(ctx, { path: "/log.txt", content: "base\n" });
     slow.delays.set("base\nA\n", 30);
     slow.delays.set("base\nB\n", 5);
@@ -97,7 +97,7 @@ describe("concurrent mutations with slow storage", () => {
   });
 
   test("mv in opposite directions does not deadlock", async () => {
-    const { ctx } = slowContext();
+    const { ctx } = await slowContext();
     await write(ctx, { path: "/a.txt", content: "a" });
     await write(ctx, { path: "/b.txt", content: "b" });
 
@@ -110,7 +110,7 @@ describe("concurrent mutations with slow storage", () => {
 
 describe("write op — concurrent writers + UNIQUE(path, drive_id, version)", () => {
   test("two concurrent writes with the same expectedVersion: exactly one wins", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
 
     // Seed v1 so both racers can target expectedVersion: 1.
     await write(ctx, { path: "/race.txt", content: "v1" });
@@ -143,7 +143,7 @@ describe("write op — concurrent writers + UNIQUE(path, drive_id, version)", ()
     expect(loser.reason).toBeInstanceOf(EditConflictError);
 
     // Exactly one new version row was created (v2). v1 is the seed.
-    const versions = db
+    const versions = await db
       .select()
       .from(schema.fileVersions)
       .where(
@@ -161,10 +161,10 @@ describe("write op — concurrent writers + UNIQUE(path, drive_id, version)", ()
   test("UNIQUE(path, drive_id, version) blocks duplicate version inserts directly", async () => {
     // Sanity check on the schema constraint itself: two version rows
     // with the same (path, drive_id, version) must fail at the DB layer.
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
 
     // First insert succeeds
-    db.insert(schema.fileVersions)
+    await db.insert(schema.fileVersions)
       .values({
         path: "/unique.txt",
         driveId: ctx.driveId,
@@ -182,8 +182,7 @@ describe("write op — concurrent writers + UNIQUE(path, drive_id, version)", ()
       .run();
 
     // Second insert at same (path, drive_id, version) must throw.
-    expect(() =>
-      db
+    await expect(db
         .insert(schema.fileVersions)
         .values({
           path: "/unique.txt",
@@ -199,7 +198,6 @@ describe("write op — concurrent writers + UNIQUE(path, drive_id, version)", ()
           contentHash: null,
           createdAt: new Date(),
         })
-        .run()
-    ).toThrow(/UNIQUE constraint failed/);
+        .run()).rejects.toThrow(/UNIQUE constraint failed/);
   });
 });

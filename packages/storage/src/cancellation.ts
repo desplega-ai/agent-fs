@@ -1,5 +1,3 @@
-import type { Attributes } from "../otel.js";
-
 /** Stop waiting immediately, even when a native call has already started. */
 export function waitForSearch<T>(work: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
   if (!signal) return work;
@@ -17,9 +15,9 @@ export function waitForSearch<T>(work: Promise<T>, signal?: AbortSignal, onAbort
   });
 }
 
-/** When a worker query was sent, started and how long it ran, for its span. Worker and main thread share the wall clock. */
-export function workerTimes(sentAt: number, msg: { startedAt: number; ranMs: number }): Attributes {
-  return { "agentfs.search.queue_ms": Math.max(0, msg.startedAt - sentAt), "agentfs.search.scan_ms": msg.ranMs };
+/** How long a worker query waited and ran. Worker and main thread share the wall clock. */
+export function workerTimes(sentAt: number, msg: { startedAt: number; ranMs: number }): { queueMs: number; scanMs: number } {
+  return { queueMs: Math.max(0, msg.startedAt - sentAt), scanMs: msg.ranMs };
 }
 
 /** A cancel message would sit behind the very job we want the worker to skip. */

@@ -9,6 +9,7 @@ import { profileCommands } from "./commands/profile.js";
 import { authCommands } from "./commands/auth.js";
 import { daemonCommands } from "./commands/daemon.js";
 import { configCommands } from "./commands/config-cmd.js";
+import { dbCommands } from "./commands/db.js";
 import { driveCommands } from "./commands/drive.js";
 import { orgCommands } from "./commands/org.js";
 import { commentCommands } from "./commands/comment.js";
@@ -132,7 +133,7 @@ async function getDriveId(orgId?: string): Promise<string> {
 // Commands that take no org or drive context. They must keep working with
 // the API offline, so the flags are left alone for them.
 const LOCAL_COMMANDS = new Set([
-  "docs", "auth", "profile", "daemon", "config", "org", "init", "onboard",
+  "docs", "auth", "profile", "daemon", "config", "db", "org", "init", "onboard",
   "invite", "umount", "open", "update", "mcp", "server", "upload",
   "mount status", "drive current", "drive switch",
 ]);
@@ -193,6 +194,7 @@ async function registerCommands(only?: string): Promise<void> {
   await add("profile", () => profileCommands(client));
   await add("daemon", daemonCommands);
   await add("config", configCommands);
+  await add("db", dbCommands);
   await add("drive", () => driveCommands(client, getOrgId, getDriveId));
   await add("org", () => orgCommands(client));
   await add("init", async () => (await import("./commands/init.js")).initCommand());

@@ -62,7 +62,7 @@ async function team(tag: string) {
   });
   expect(inv.status).toBe(200);
   const invite = await inv.json();
-  if (invite.status === "pending") acceptInviteAsInvitee(db, invite.token);
+  if (invite.status === "pending") await acceptInviteAsInvitee(db, invite.token);
   await write(admin.apiKey, orgId, driveId, "/before.txt", `${tag}-BEFORE`);
   return { admin, viewer, orgId, driveId };
 }

@@ -5,13 +5,14 @@
  *   bun run scripts/bench/run.ts [options]                  measure this checkout
  *   bun run scripts/bench/run.ts compare <base> <change>    two git refs, folders or result files
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { Daemon, isolatedEnv, track } from "./daemon.js";
 import { compareReport, differences, runReport, type BenchResult, type OpResult } from "./report.js";
 import { buildDataset, buildScenarios, NOT_COVERED, SIZES, type Scenario, type Size } from "./scenarios.js";
+import { seededHome, sh, uncommitted } from "./seed.js";
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
@@ -41,12 +42,6 @@ process.on("exit", () => {
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(130));
 
-function sh(cwd: string, ...cmd: string[]): string {
-  const { success, stdout, stderr } = Bun.spawnSync(cmd, { cwd });
-  if (!success) throw new Error(`${cmd.join(" ")} failed in ${cwd}:\n${stderr}`);
-  return stdout.toString().trim();
-}
-
 interface Side {
   label: string;
   tree: string;
@@ -54,8 +49,6 @@ interface Side {
   /** Changes in packages/ that are not committed. */
   changes: string;
 }
-
-const uncommitted = (tree: string) => sh(tree, "git", "status", "--porcelain", "packages") + sh(tree, "git", "diff", "HEAD", "packages");
 
 /** A folder is used as it is. A git ref gets its own worktree. */
 function checkout(target: string): Side {
@@ -75,25 +68,6 @@ function checkout(target: string): Side {
     sha: sh(tree, "git", "rev-parse", "--short", "HEAD"),
     changes: uncommitted(tree),
   };
-}
-
-/** A home with the dataset in it, written by the code of `side`. Kept in the temp folder for the next run. */
-async function seededHome(side: Side, size: Size): Promise<string> {
-  const key = Bun.hash(sh(side.tree, "git", "rev-parse", "HEAD:packages") + JSON.stringify(buildDataset(size))).toString(36);
-  const cached = join(tmpdir(), "agent-fs-bench-seed", `${size}-${key}`);
-  if (!side.changes && existsSync(cached)) return cached;
-  console.error(`seeding ${SIZES[size]} files`);
-  const home = join(work, "seed");
-  const daemon = await Daemon.start(side.tree, home);
-  await daemon.seed(buildDataset(size));
-  await daemon.stop();
-  // A second start builds the vector index of a big drive and saves it for every later one.
-  await (await Daemon.start(side.tree, home)).stop();
-  if (side.changes) return home;
-  mkdirSync(join(cached, ".."), { recursive: true });
-  // Two runs can finish seeding at once: the first one wins.
-  if (!existsSync(cached)) renameSync(home, cached);
-  return cached;
 }
 
 /** One call: ms from start to last byte, and the CPU time of the CLI process. Throws unless it succeeded. */
@@ -163,7 +137,7 @@ async function measure(sides: Side[], suspects?: string[]): Promise<BenchResult[
       .map((s) => ({ s, transport, name: `${transport} ${s.name}` }))
       .filter(({ name }) => !suspects || suspects.includes(name))));
   // Both sides start from the drive the base wrote, as a deploy of the change would.
-  const template = (seeded ??= await seededHome(sides[0], size));
+  const template = (seeded ??= await seededHome(sides[0], size, work));
   const ops = sides.map((): Record<string, OpResult> => ({}));
   const load = loadavg()[0];
 

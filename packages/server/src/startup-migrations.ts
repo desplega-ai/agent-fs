@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { runPathNormalizationMigration } from "@/core/db/path-normalization-migration.js";
+import { normalizePath } from "@/core/ops/paths.js";
+import { runPathNormalizationMigration } from "@/storage-sqlite";
 
 interface MigrationLogger {
   log: (message: string) => void;
@@ -12,6 +13,7 @@ export function runPathNormalizationAtStartup(
 ): void {
   try {
     const summary = runPathNormalizationMigration(sqlite, {
+      normalizePath,
       log: (message) => logger.log(message),
     });
     if (!summary) return;

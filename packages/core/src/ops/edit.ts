@@ -91,7 +91,7 @@ export async function edit(
     const contentHash = createHash("sha256").update(newContent).digest("hex");
     const page = await htmlPageText(newContent, contentType);
 
-    assertDriveBudget(ctx, size, [path]);
+    await assertDriveBudget(ctx, size, [path]);
     return withStorageIntent(ctx, [{ path, op: "edit", message: params.message }], async (settle) => {
       const s3Result = await ctx.s3.putObject(s3Key, newContent, undefined, contentType);
 

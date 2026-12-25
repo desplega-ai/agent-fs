@@ -92,12 +92,12 @@ test("without telemetry withSpan just runs the work", async () => {
   await expect(withSpan("x", async () => { throw new Error("kept"); })).rejects.toThrow("kept");
 });
 
-test("without telemetry storage and the database are not wrapped", () => {
+test("without telemetry storage and the database are not wrapped", async () => {
   const target = { read: async () => 1 };
   expect(traceMethods(target, "x", "agentfs.storage.call.duration", { read: () => ({}) }, {})).toBe(target);
-  const sqlite = createDatabase(":memory:").$client;
-  expect(Object.hasOwn(sqlite, "prepare")).toBe(false);
-  sqlite.close();
+  const db = createDatabase(":memory:");
+  expect(Object.hasOwn(db.client.driver, "execute")).toBe(false);
+  await db.close();
 });
 
 test("runDetached leaves the caller's async context", () => {

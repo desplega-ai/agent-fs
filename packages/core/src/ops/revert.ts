@@ -34,7 +34,7 @@ export async function revert(
     }
 
     // 1. Find the target version
-    const targetVersion = ctx.db
+    const targetVersion = await ctx.db
       .select()
       .from(schema.fileVersions)
       .where(
@@ -66,7 +66,7 @@ export async function revert(
     const oldContent = await ctx.s3.getObject(s3Key, targetVersion.s3VersionId);
     const contentType = detectMimeType(path);
     const page = await htmlPageText(oldContent.body, contentType);
-    assertDriveBudget(ctx, oldContent.body.length, [path]);
+    await assertDriveBudget(ctx, oldContent.body.length, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "revert", message: `Reverted to version ${params.version}` }], async (settle) => {
       // 3. Write it as the new current version

@@ -20,7 +20,7 @@ agent-fs was built to power the shared filesystem in [agent-swarm](https://githu
 
 - **Semantic search**: Index and search files using vector embeddings (OpenAI, Google GenAI, OpenRouter, Cheaper Inference, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js.
 - **SQL queries** — Run sandboxed DuckDB SQL over stored documents (CSV, TSV, Parquet, Excel, JSON, NDJSON, SQLite, DuckDB) — see [docs/sql.md](./docs/sql.md)
-- **Structured storage** — SQLite-backed file operations with metadata and versioning
+- **Structured storage** — File operations with metadata and versioning, on SQLite or [Postgres](./DEPLOYMENT.md#postgres-instead-of-sqlite)
 - **S3-compatible sync** — Sync agent workspaces to any S3-compatible object store
 - **Identity management** — Persistent agent identity files that evolve over time
 - **MCP integration** — Expose filesystem operations as MCP tools for Claude Code, Codex, and other assistants
@@ -83,7 +83,7 @@ A macOS LaunchAgent installed by `mount --install` carries the environment value
 
 ## Architecture
 
-Agent FS is a Bun monorepo with four packages:
+Agent FS is a Bun monorepo:
 
 | Package | Description |
 |---------|-------------|
@@ -91,6 +91,7 @@ Agent FS is a Bun monorepo with four packages:
 | `@desplega.ai/agent-fs` | CLI binary (`agent-fs`) |
 | `@desplega.ai/agent-fs-mcp` | MCP stdio proxy + tool registration for the HTTP server |
 | `@desplega.ai/agent-fs-server` | HTTP server — RESTful API powered by Hono |
+| `@desplega.ai/agent-fs-storage`, `-storage-sqlite`, `-storage-postgres` | Database layer: the shared schema and transactions, and one package per engine |
 
 ## Mount as a folder
 

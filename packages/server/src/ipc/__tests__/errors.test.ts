@@ -8,13 +8,13 @@ import { dispatchIpc, type IpcContext } from "../handlers.js";
 let ctx: IpcContext & { s3: any };
 let drive: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   const db = createTestDb();
-  const { user, apiKey } = core.createUser(db, { email: "errors@example.com" });
-  drive = core.listDrives(db, core.listUserOrgs(db, user.id)[0].id)[0].id;
+  const { user, apiKey } = await core.createUser(db, { email: "errors@example.com" });
+  drive = (await core.listDrives(db, (await core.listUserOrgs(db, user.id))[0].id))[0].id;
   ctx = { db, s3: new MockS3Client(), embeddingProvider: null, resolveApiKey: () => apiKey };
 });
-afterEach(() => ctx.db.$client.close());
+afterEach(() => ctx.db.close());
 
 test.each([
   [new core.NotFoundError("x"), 404, "NOT_FOUND"],

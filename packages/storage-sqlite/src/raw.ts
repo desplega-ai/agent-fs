@@ -1,5 +1,6 @@
 // Raw SQL for table creation and virtual tables.
 // These are idempotent (IF NOT EXISTS) and run on every DB init.
+import { FILE_QUEUES } from "@/storage";
 
 export const EMBEDDING_STATUS_COLUMN_SQL = "embedding_status TEXT DEFAULT 'pending' CHECK(embedding_status IN ('pending', 'indexed', 'failed', 'skipped'))";
 
@@ -9,23 +10,13 @@ export const FILES_LIVE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_files_live_d
 export const FILE_VERSIONS_RECENT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_file_versions_drive_created
   ON file_versions(drive_id, created_at DESC);`;
 
-/** The types that can get an image vector. A provider that supports another type needs it here. */
-export const IMAGE_VECTOR_TYPES_SQL = "(content_type LIKE 'image/%' OR content_type = 'application/pdf')";
-
-/**
- * One partial index per question the server asks before it opens its port: which files wait for
- * embedding, and which were never queued. SQLite uses one only when the query repeats its WHERE
- * terms. Only runMigrations creates them, after it adds image_embedding_status to an older table.
- */
+/** Only runMigrations creates them, after it adds image_embedding_status to an older table. */
 export const FILES_EMBEDDING_QUEUE_INDEXES_SQL = `
-CREATE INDEX IF NOT EXISTS idx_files_embedding_pending ON files(drive_id, path)
-  WHERE embedding_status = 'pending' AND is_deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_files_pdf_unqueued ON files(content_type)
-  WHERE embedding_status IS NULL AND is_deleted = 0 AND content_type = 'application/pdf';
-CREATE INDEX IF NOT EXISTS idx_files_image_pending ON files(drive_id, path)
-  WHERE image_embedding_status = 'pending' AND is_deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_files_embedding_pending ON files(drive_id, path) WHERE ${FILE_QUEUES.textPending};
+CREATE INDEX IF NOT EXISTS idx_files_pdf_unqueued ON files(content_type) WHERE ${FILE_QUEUES.pdfUnqueued};
+CREATE INDEX IF NOT EXISTS idx_files_image_pending ON files(drive_id, path) WHERE ${FILE_QUEUES.imagePending};
 CREATE INDEX IF NOT EXISTS idx_files_image_unqueued ON files(content_type, drive_id, image_embedding_status, is_deleted)
-  WHERE image_embedding_status IS NULL AND is_deleted = 0 AND ${IMAGE_VECTOR_TYPES_SQL};`;
+  WHERE ${FILE_QUEUES.imageUnqueued};`;
 
 /**
  * Pending org invites for emails that have no account yet. Only the SHA-256 of

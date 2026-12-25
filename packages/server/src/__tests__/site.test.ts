@@ -2,7 +2,7 @@ import { describe, test, expect, beforeAll, afterAll, afterEach, setSystemTime }
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { LocalStorageAdapter } from "../../../core/src/storage/local-adapter.js";
 import type { StorageAdapter } from "../../../core/src/storage/adapter.js";
 import { generateShareToken } from "../../../core/src/ops/share.js";
@@ -69,7 +69,6 @@ async function share(h: Harness, path: string, extra: Record<string, unknown> = 
 }
 
 const get = (h: Harness, path: string, init?: RequestInit) => h.app.request(path, init);
-const sqlite = (h: Harness) => (h.db as any).$client as import("bun:sqlite").Database;
 
 /** The fixed security headers every /site response carries, whatever its status. */
 function expectSiteHeaders(res: Response, what = `${res.status}`) {
@@ -381,10 +380,10 @@ for (const { label, make } of backends) {
       }
       // Through /share/<t> too: the redirect must not spend a view either.
       await get(h, `/share/${fresh.token}`);
-      const row = sqlite(h).prepare("SELECT views, last_viewed_at FROM shares WHERE id = ?").get(fresh.id) as any;
+      const row = await rawDb(h.db).prepare("SELECT views, last_viewed_at FROM shares WHERE id = ?").get(fresh.id) as any;
       expect(row.views).toBe(0);
       expect(row.last_viewed_at).toBeNull();
-      const events = sqlite(h)
+      const events = await rawDb(h.db)
         .prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'share_viewed' AND resource_id = ?")
         .get(fresh.id) as { n: number };
       expect(events.n).toBe(0);
@@ -461,7 +460,7 @@ for (const { label, make } of backends) {
         const original = s3.getObject.bind(s3);
         s3.getObject = async (...args: unknown[]) => {
           const result = await original(...args);
-          sqlite(h).prepare("UPDATE shares SET revoked_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), s.id);
+          await rawDb(h.db).prepare("UPDATE shares SET revoked_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), s.id);
           return result;
         };
         try {
@@ -760,7 +759,7 @@ for (const { label, make } of backends) {
           const { res } = await shrinkDuringRead(async (original, args) => {
             if (first) {
               first = false;
-              sqlite(h).prepare("UPDATE shares SET revoked_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), s.id);
+              await rawDb(h.db).prepare("UPDATE shares SET revoked_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000), s.id);
               await h.s3.putObject(args[0], new TextEncoder().encode("abc"));
               return { ...(await original(...args)), body: new Uint8Array() };
             }
@@ -768,7 +767,7 @@ for (const { label, make } of backends) {
           }, () => get(h, `/site/${s.token}/shrink.bin`, { headers: { Range: range } }));
           expect(res.status, range).toBe(410);
           expect(res.headers.get("content-range"), range).toBeNull();
-          sqlite(h).prepare("UPDATE shares SET revoked_at = NULL WHERE id = ?").run(s.id);
+          await rawDb(h.db).prepare("UPDATE shares SET revoked_at = NULL WHERE id = ?").run(s.id);
         }
       });
 

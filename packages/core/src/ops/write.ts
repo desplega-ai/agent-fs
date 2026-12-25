@@ -48,7 +48,7 @@ export async function writeRaw(
   ctx: OpContext,
   params: WriteRawParams
 ): Promise<WriteResult> {
-  requireDriveRole(ctx.db, {
+  await requireDriveRole(ctx.db, {
     userId: ctx.userId,
     driveId: ctx.driveId,
     requiredRole: "editor",
@@ -105,7 +105,7 @@ async function writeInternal(
       // bytes: the sweep would then record those over this write, so store it.
       if (currentVersion > 0) {
         const headHash = await getHeadContentHash(ctx, path);
-        if (headHash !== null && headHash === contentHash && !hasStorageIntent(ctx, path)) {
+        if (headHash !== null && headHash === contentHash && !(await hasStorageIntent(ctx, path))) {
           return withLinkWarnings(ctx, params, {
             version: currentVersion,
             path,
@@ -119,7 +119,7 @@ async function writeInternal(
 
     const contentType = detectMimeType(path);
     const page = await htmlPageText(params.indexableText ?? bytes, contentType);
-    assertDriveBudget(ctx, size, [path]);
+    await assertDriveBudget(ctx, size, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       // 1. Write to S3
@@ -147,11 +147,11 @@ async function writeInternal(
  * Runs after the write so a link to the file itself resolves. The field is
  * omitted when there is nothing to report.
  */
-function withLinkWarnings(
+async function withLinkWarnings(
   ctx: OpContext,
   params: WriteRawParams & { indexableText?: string },
   result: WriteResult
-): WriteResult {
+): Promise<WriteResult> {
   if (detectMimeType(result.path) !== "text/markdown") return result;
   let text = params.indexableText;
   if (text === undefined) {
@@ -161,6 +161,6 @@ function withLinkWarnings(
       return result;
     }
   }
-  const warnings = findMissingLinkTargets(ctx, result.path, text);
+  const warnings = await findMissingLinkTargets(ctx, result.path, text);
   return warnings.length > 0 ? { ...result, warnings } : result;
 }

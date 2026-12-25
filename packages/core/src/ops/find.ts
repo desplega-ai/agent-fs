@@ -1,5 +1,5 @@
 import { eq, and, gte, lt, sql, type SQL } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { schema, type DB } from "../db/index.js";
 import type { OpContext, FindParams, FindResult, FindMatch } from "./types.js";
 import { normalizePrefix } from "./paths.js";
 
@@ -66,14 +66,14 @@ function isSubsequence(word: string, text: string): boolean {
 }
 
 /**
- * SQL form of {@link isSubsequence}, so SQLite drops most paths from the index
+ * SQL form of {@link isSubsequence}, so the database drops most paths from the index
  * alone, before a JS string exists. It may keep too much, never too little:
  * LIKE folds ASCII case only, so a path with other characters always passes.
  * Words hold letters and digits, so no LIKE wildcard needs escaping.
  */
-function mayMatch(word: string): SQL {
+function mayMatch(db: DB, word: string): SQL {
   const { path } = schema.files;
-  return sql`(${path} LIKE ${`%${[...word].join("%")}%`} OR length(${path}) <> octet_length(${path}))`;
+  return sql`(${db.like(path, `%${[...word].join("%")}%`)} OR length(${path}) <> octet_length(${path}))`;
 }
 
 /**
@@ -175,7 +175,7 @@ export async function find(
   if (words.length === 0) return { matches: [], total: 0 };
   const prefix = params.path ? normalizePrefix(params.path) : "/";
 
-  const rows = ctx.db
+  const rows = await ctx.db
     .select({
       path: schema.files.path,
       size: schema.files.size,
@@ -190,7 +190,7 @@ export async function find(
         // gives the exclusive upper bound for the (drive_id, path) index.
         prefix === "/" ? undefined : gte(schema.files.path, prefix),
         prefix === "/" ? undefined : lt(schema.files.path, prefix.slice(0, -1) + "0"),
-        ...words.map(mayMatch)
+        ...words.map((word) => mayMatch(ctx.db, word))
       )
     )
     .all();

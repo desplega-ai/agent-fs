@@ -38,7 +38,7 @@ export function fileRoutes(
     const orgId = c.req.param("orgId");
     const driveIdParam = c.req.param("driveId");
 
-    const resolved = resolveContext(db, { userId: user.id, orgId, driveId: driveIdParam });
+    const resolved = await resolveContext(db, { userId: user.id, orgId, driveId: driveIdParam });
 
     // Extract the file path from the path parameter (everything between
     // /files/ and /raw, including nested directories).
@@ -58,7 +58,7 @@ export function fileRoutes(
     // bytes with the old ETag, and a PUT with that ETag as `If-Match` gets 409.
     // The other order pairs old bytes with the new ETag, and that PUT
     // overwrites a version its author never saw.
-    const head = getHeadVersionRow({ db, driveId: resolved.driveId }, filePath);
+    const head = await getHeadVersionRow({ db, driveId: resolved.driveId }, filePath);
 
     try {
       // A `Range` header costs one HEAD for the size; a plain read stays one call.
@@ -145,7 +145,7 @@ export function fileRoutes(
       );
     }
 
-    const resolved = resolveContext(db, {
+    const resolved = await resolveContext(db, {
       userId: user.id,
       orgId,
       driveId: driveIdParam,

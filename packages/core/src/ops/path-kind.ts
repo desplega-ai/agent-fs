@@ -1,5 +1,5 @@
 import { and, eq, gte, lt } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { schema, type DB } from "../db/index.js";
 import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { listFolderSuggestion, normalizePrefix } from "./paths.js";
@@ -79,8 +79,9 @@ export async function missingFileError(
 export async function liveFolderPrefixes(
   ctx: OpContext,
   prefixes: string[],
-  unproven = foldersWithoutLiveRow(ctx, prefixes)
+  withoutLiveRow?: string[]
 ): Promise<string[]> {
+  const unproven = withoutLiveRow ?? (await foldersWithoutLiveRow(ctx, prefixes));
   const found = await readFolders(unproven, (s3Prefix) => hasObject(ctx, s3Prefix), FOLDER_CHECK_CONCURRENCY);
   const empty = new Set(unproven.filter((_, i) => !found[i]));
   return prefixes.filter((s3Prefix) => !empty.has(s3Prefix));
@@ -91,7 +92,7 @@ async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
   if (freeChecks > 0) freeChecks--;
   else await new Promise<void>((resolve) => waitingChecks.push(resolve));
   try {
-    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1 })).objects.length > 0;
+    return (await ctx.s3.listObjects(s3Prefix, { maxKeys: 1, abortSignal: ctx.signal })).objects.length > 0;
   } finally {
     const next = waitingChecks.shift();
     if (next) next();
@@ -100,9 +101,12 @@ async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
 }
 
 /** The folder prefixes no live `files` row proves. Each one costs `liveFolderPrefixes` a storage read. */
-export function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): string[] {
+export async function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): Promise<string[]> {
   const driveKey = getS3Key(ctx.orgId, ctx.driveId, "/");
-  return prefixes.filter((s3Prefix) => !hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)));
+  const live = await Promise.all(
+    prefixes.map((s3Prefix) => hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)))
+  );
+  return prefixes.filter((_, i) => !live[i]);
 }
 
 /** One storage read per folder, at most `concurrency` at a time. Results keep the input order. */
@@ -119,10 +123,10 @@ export async function readFolders<T>(
 }
 
 /** Whether a non-deleted file exists under the directory prefix `dir` (ends in `/`). */
-function hasLiveFileRow(ctx: OpContext, dir: string): boolean {
+async function hasLiveFileRow(ctx: OpContext, dir: string): Promise<boolean> {
   // Every path starting with `dir` sorts in [dir, dir with its last `/` bumped
   // to `0`), the next character, so the (drive_id, path) index answers it.
-  const row = ctx.db
+  const row = await ctx.db
     .select({ path: schema.files.path })
     .from(schema.files)
     .where(
@@ -136,4 +140,15 @@ function hasLiveFileRow(ctx: OpContext, dir: string): boolean {
     .limit(1)
     .get();
   return row !== undefined;
+}
+
+/** The size in the live row of a file, or `undefined` when it has none. Storage can be ahead of it. */
+export async function liveFileSize(db: DB, file: { driveId: string; path: string }): Promise<number | undefined> {
+  const { files } = schema;
+  const row = await db
+    .select({ size: files.size })
+    .from(files)
+    .where(and(eq(files.path, file.path), eq(files.driveId, file.driveId), eq(files.isDeleted, false)))
+    .get();
+  return row?.size;
 }

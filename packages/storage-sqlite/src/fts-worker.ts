@@ -1,22 +1,24 @@
-import { workerSearch, workerTimes } from "./cancellation.js";
-import { withSpan, type OtelSpan } from "../otel.js";
 import type { Database } from "bun:sqlite";
-import type { DB } from "../db/index.js";
-import { hasLegacyFts } from "../db/fts-migration.js";
 import {
-  FTS_CONTENT_FOR_ROW_SQL,
-  FTS_SNIPPET_FOR_ROW_SQL,
-  FTS_SNIPPET_MAX_BYTES,
-  ftsCandidateQuery,
-  ftsQuery,
-  hasStalePositions,
   HTML_ESCAPES,
   MARK_CLOSE,
   MARK_OPEN,
   MAX_SNIPPET_TERMS,
   SNIPPET_AFTER,
   SNIPPET_BEFORE,
-  type FtsMatch,
+  workerSearch,
+  workerTimes,
+  type KeywordHit,
+  type KeywordQuery,
+  type SearchReport,
+} from "@/storage";
+import { hasLegacyFts } from "./fts-migration.js";
+import {
+  FTS_CONTENT_FOR_ROW_SQL,
+  FTS_SNIPPET_FOR_ROW_SQL,
+  FTS_SNIPPET_MAX_BYTES,
+  ftsCandidateQuery,
+  hasStalePositions,
 } from "./fts.js";
 
 /**
@@ -39,23 +41,17 @@ import {
  *   connection. Migration is one-time and its rows are few, so merging inline
  *   is cheaper than shipping two result sets.
  * - With no started worker (tests, in-memory databases) `runFts` runs
- *   `ftsQuery` inline, exactly as before.
+ *   `ftsQuery` inline.
  */
-
-export interface FtsWorkerParams {
-  pattern: string;
-  driveId: string;
-  pathPrefix?: string;
-}
 
 // The worker is plain JavaScript in a string so it survives bundling into the
 // single-file CLI: it needs only bun:sqlite.
 //
-// Nothing from fts.ts is interpolated or injected as source text here. The
+// Nothing from the modules above is interpolated or injected as source text here. The
 // snippet helpers are written out literally below, and every limit, SQL string
 // and escape sequence arrives in the "open" message, so the string carries no
 // second copy of a constant that could drift. The three worker-local helpers
-// (queryTerms, termRegex, plainSnippet) mirror fts.ts#plainSnippet exactly;
+// (queryTerms, termRegex, plainSnippet) mirror plainSnippet (packages/storage/src/snippet.ts) exactly;
 // fts-worker.test.ts pins the two paths to the same rows, so any divergence
 // fails there rather than in production.
 const WORKER_SOURCE = `
@@ -103,7 +99,7 @@ function termRegex(terms, flags) {
   return new RegExp("(?<![\\\\p{L}\\\\p{N}])(?:" + alternatives.join("|") + ")(?![\\\\p{L}\\\\p{N}])", flags);
 }
 
-// Same divider/window path as fts.ts#plainSnippet: regex finds the first match
+// Same divider/window path as plainSnippet in snippet.ts: regex finds the first match
 // of any term, then a window is cut around it and matches are marked.
 function plainSnippet(content, pattern) {
   const terms = queryTerms(pattern);
@@ -204,16 +200,13 @@ self.onmessage = (event) => {
 };
 `;
 
-export type { FtsMatch } from "./fts.js";
-
 type Pending = {
-  resolve: (rows: FtsMatch[]) => void;
+  resolve: (rows: KeywordHit[] | Promise<KeywordHit[]>) => void;
   reject: (err: Error) => void;
   // Kept so a search queued when the worker dies can still run inline.
-  db: DB;
-  params: FtsWorkerParams;
+  inline: () => Promise<KeywordHit[]>;
   signal?: AbortSignal;
-  span: OtelSpan;
+  report?: SearchReport;
   sentAt: number;
 };
 
@@ -253,7 +246,7 @@ export function startFtsSearchWorker(
     if (!pending) return;
     state.pending.delete(msg.id);
     if (msg.error) return pending.reject(new Error(msg.error));
-    pending.span.setAttributes(workerTimes(pending.sentAt, msg));
+    pending.report?.(workerTimes(pending.sentAt, msg));
     pending.resolve(msg.rows);
   };
   state.worker.onerror = (event: ErrorEvent) => fail(event.message || "error");
@@ -285,7 +278,7 @@ function stopAndRunPendingInline(state: FtsWorker): void {
   for (const p of state.pending.values()) {
     try {
       p.signal?.throwIfAborted();
-      p.resolve(ftsQuery(p.db, p.params));
+      p.resolve(p.inline());
     } catch (err) {
       p.reject(err as Error);
     }
@@ -309,31 +302,25 @@ export function ftsWorkerRunning(sqlite: Database): boolean {
 
 /**
  * The keyword half of search: on the worker when one runs for `sqlite`, else
- * inline on the caller's connection. Resolves to the same rows either way.
+ * through `inline` on the caller's connection. Resolves to the same rows
+ * either way.
  */
-export async function runFts(db: DB, params: FtsWorkerParams, signal?: AbortSignal): Promise<FtsMatch[]> {
-  return withSpan("search fts", (span) => queryFts(db, params, span, signal), {
-    kind: "client",
-    metric: "agentfs.search.duration",
-    childOnly: true,
-    attributes: { "agentfs.search.kind": "fts" },
-  });
-}
-
-async function queryFts(db: DB, params: FtsWorkerParams, span: OtelSpan, signal?: AbortSignal): Promise<FtsMatch[]> {
+export async function runFts(
+  sqlite: Database,
+  params: KeywordQuery,
+  inline: () => Promise<KeywordHit[]>,
+  signal?: AbortSignal,
+  report?: SearchReport
+): Promise<KeywordHit[]> {
   signal?.throwIfAborted();
-  const raw = (db as unknown as { $client: Database }).$client;
-  const state = workers.get(raw);
-  const inline = !state || state.broken || hasLegacyFts(raw);
-  span.setAttributes({ "agentfs.search.worker": !inline });
-  if (inline) {
-    return Promise.resolve(ftsQuery(db, params));
-  }
+  const state = workers.get(sqlite);
+  const onWorker = !!state && !state.broken && !hasLegacyFts(sqlite);
+  report?.({ onWorker });
+  if (!onWorker) return inline();
   const id = state.nextId++;
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
-  return workerSearch(signal, (cancelled) => new Promise<FtsMatch[]>((resolve, reject) => {
-    const sentAt = performance.timeOrigin + performance.now();
-    state.pending.set(id, { resolve, reject, db, params, signal, span, sentAt });
+  return workerSearch(signal, (cancelled) => new Promise<KeywordHit[]>((resolve, reject) => {
+    state.pending.set(id, { resolve, reject, inline, signal, report, sentAt: performance.timeOrigin + performance.now() });
     state.worker.postMessage({
       id, sql, binds, cancelled, stalePositions: hasStalePositions(params.pattern), ...params,
     });

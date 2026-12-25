@@ -10,15 +10,15 @@ afterEach(() => {
   for (const sqlite of databases.splice(0)) sqlite.close();
 });
 
-function setup() {
-  const { ctx } = createTestContext();
+async function setup() {
+  const { ctx } = await createTestContext();
   databases.push((ctx.db as unknown as { $client: Database }).$client);
   return { ctx, key: (path: string) => getS3Key(ctx.orgId, ctx.driveId, path) };
 }
 
 describe("folder validation", () => {
   test("bounds storage requests and preserves prefix order when requests finish out of order", async () => {
-    const { ctx, key } = setup();
+    const { ctx, key } = await setup();
     const prefixes = Array.from({ length: 40 }, (_, i) => key(`/folder-${i}/`));
     const live = prefixes.filter((_, i) => i % 3 !== 0);
     let active = 0;
@@ -44,10 +44,10 @@ describe("folder validation", () => {
   });
 
   test("uses literal database prefixes and checks storage for missing or deleted metadata", async () => {
-    const { ctx, key } = setup();
+    const { ctx, key } = await setup();
     const paths = ["/100%/", "/a_b/", "/東京/", "/deleted/", "/untracked/", "/empty/"];
     for (const path of ["/100%/file", "/aXb/file", "/東京/file", "/deleted/file"]) {
-      ctx.db.insert(schema.files).values({
+      await ctx.db.insert(schema.files).values({
         path, driveId: ctx.driveId, size: 1, author: ctx.userId,
         createdAt: new Date(0), modifiedAt: new Date(0), isDeleted: path.startsWith("/deleted/"),
       }).run();
@@ -66,7 +66,7 @@ describe("folder validation", () => {
   });
 
   test("propagates storage errors", async () => {
-    const { ctx, key } = setup();
+    const { ctx, key } = await setup();
     const failure = new Error("storage unavailable");
     const list = ctx.s3.listObjects;
     ctx.s3.listObjects = async () => { throw failure; };
@@ -79,7 +79,7 @@ describe("folder validation", () => {
   });
 
   test("keeps file, directory, marker, and missing path resolution", async () => {
-    const { ctx, key } = setup();
+    const { ctx, key } = await setup();
     await ctx.s3.putObject(key("/file"), "file");
     await ctx.s3.putObject(key("/both"), "file");
     await ctx.s3.putObject(key("/both/nested/file"), "file");

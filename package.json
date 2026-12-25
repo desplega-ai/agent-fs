@@ -1,6 +1,6 @@
 {
   "name": "agent-fs",
-  "version": "0.18.58",
+  "version": "0.18.59",
   "packageManager": "bun@1.5.0",
   "private": true,
   "workspaces": [
@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc --build",
     "test": "bun test packages/*/src/ live/src/lib/ scripts/bench/",
+    "test:postgres": "bun run scripts/test-postgres.ts",
     "test:coverage": "bun test --coverage packages/*/src/ live/src/lib/",
     "build": "cd packages/cli && bun run build:npm",
     "install-local": "bun run build && cd packages/cli && bun link",

@@ -8,7 +8,7 @@ describe("signed-url op", () => {
   const opDef = getOpDefinition("signed-url")!;
 
   test("checks storage once and refuses a missing object even when its metadata remains", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/exists.txt", content: "content" });
     const head = spyOn(ctx.s3, "headObject");
     const presign = spyOn(ctx.s3, "getPresignedUrl");
@@ -23,12 +23,12 @@ describe("signed-url op", () => {
     } finally {
       head.mockRestore();
       presign.mockRestore();
-      db.$client.close();
+      await db.close();
     }
   });
 
   test("reports the lifetime the URL was signed for, not the one asked", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/short.txt", content: "content" });
     // Storage signing for less than asked, as with temporary credentials about to expire.
     const sign = ctx.s3.getPresignedUrl.bind(ctx.s3);
@@ -38,7 +38,7 @@ describe("signed-url op", () => {
       expect(result).toMatchObject({ expiresIn: 600, expiresAt: presignedUrlDeadline(result.url)!.toISOString() });
     } finally {
       presign.mockRestore();
-      db.$client.close();
+      await db.close();
     }
   });
 
@@ -92,7 +92,7 @@ describe("signed-url op", () => {
   });
 
   test("presigned URL carries a charset for a text file", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/notes.md", content: "# t — em dash" });
 
     const result = (await dispatchOp(ctx, "signed-url", { path: "/notes.md" })) as {
@@ -106,7 +106,7 @@ describe("signed-url op", () => {
   });
 
   test("presigned URL RFC 5987-encodes its filename", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/O'Reilly (draft)*.md", content: "# t" });
 
     const result = (await dispatchOp(ctx, "signed-url", { path: "/O'Reilly (draft)*.md" })) as {
@@ -120,7 +120,7 @@ describe("signed-url op", () => {
   // The Live PDF viewer loads the URL in an <iframe>; only an inline
   // disposition lets the browser render it instead of downloading.
   test("disposition=inline is forwarded to the presigned URL with the filename", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/deck.pdf", content: "%PDF-1.4" });
 
     const result = (await dispatchOp(ctx, "signed-url", {
@@ -133,7 +133,7 @@ describe("signed-url op", () => {
   });
 
   test("presigned URL for a binary file has no charset", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", {
       path: "/logo.png",
       content: "not really png bytes",
