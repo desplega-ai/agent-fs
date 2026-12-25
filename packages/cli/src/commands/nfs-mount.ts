@@ -151,7 +151,12 @@ export async function runNfsMount(
   const child = spawn(
     cli[0],
     [...cli.slice(1), "--org", orgId, "--drive", driveId, "mount", mountpoint, "--foreground", ...(opts.port ? ["--port", opts.port] : [])],
-    { detached: true, stdio: ["ignore", fd, fd], env: process.env }
+    {
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      // The mount outlives this command, so its requests must not join the command's trace.
+      env: { ...process.env, TRACEPARENT: undefined, TRACESTATE: undefined },
+    }
   );
   child.unref();
   let exited = false;

@@ -6,6 +6,7 @@ import { chunkContent, type Chunk } from "./chunker.js";
 import { stripBase64 } from "./strip-base64.js";
 import { embedChunks } from "./vector-cache.js";
 import { getEmbeddingExcludeDrives, getEmbeddingMaxBytes } from "../config.js";
+import { withSpan } from "../otel.js";
 
 // Simple concurrency semaphore
 class Semaphore {
@@ -332,6 +333,12 @@ export function fileAtVersion(file: { path: string; driveId: string; version: st
 /** Text the on-write jobs may hold in memory while they wait for or use a slot. */
 export const MAX_QUEUED_EMBED_CHARS = 8_000_000;
 let queuedChars = 0;
+let queuedJobs = 0;
+
+/** On-write embedding jobs that wait for a slot or run now. */
+export function embeddingQueueDepth(): number {
+  return queuedJobs;
+}
 
 /**
  * Queues an embedding job that holds `content`, the text of `version`. The
@@ -350,11 +357,17 @@ export function scheduleEmbedding(
   const chars = params.content.length;
   if (queuedChars + chars > MAX_QUEUED_EMBED_CHARS) return false;
   queuedChars += chars;
+  queuedJobs++;
 
   void withEmbeddingSlot({ driveId: params.driveId, chars }, (yieldSlot) =>
-    indexFileEmbeddings(db, provider, { ...params, yieldSlot })
+    withSpan("embedding index", () => indexFileEmbeddings(db, provider, { ...params, yieldSlot }), {
+      attributes: { "agentfs.embedding.chars": chars },
+    })
   )
     .catch((e) => console.error("Embedding failed", { path: params.path, error: e }))
-    .finally(() => { queuedChars -= chars; });
+    .finally(() => {
+      queuedChars -= chars;
+      queuedJobs--;
+    });
   return true;
 }

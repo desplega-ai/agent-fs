@@ -49,6 +49,7 @@ async function serverSpan(c: Context<AppEnv>, next: Next, parent: Headers | null
     },
     {
       kind: "server",
+      metric: "http.server.request.duration",
       parent,
       startTime,
       attributes: {

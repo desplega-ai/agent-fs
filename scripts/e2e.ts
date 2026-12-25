@@ -160,6 +160,7 @@ async function query(home: string, statement: string, ...params: (string | numbe
 /** A traced host shell must not export these runs or put them in its own trace. */
 const NO_TRACING = {
   OTEL_EXPORTER_OTLP_ENDPOINT: "",
+  AGENT_FS_OTEL_CLI: "",
   OTEL_SERVICE_NAME: "",
   OTEL_RESOURCE_ATTRIBUTES: "",
   TRACEPARENT: "",
@@ -5704,23 +5705,58 @@ async function tracingSuite() {
   try {
     const b = await setupLocalBackend({
       label: "tracing",
-      env: { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin, OTEL_BSP_SCHEDULE_DELAY: "100" },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin,
+        OTEL_BSP_SCHEDULE_DELAY: "100",
+        OTEL_METRIC_EXPORT_INTERVAL: "500",
+      },
     });
+    const cliEnv = {
+      ...b.env(),
+      AGENT_FS_API_URL: `http://127.0.0.1:${b.daemonPort}`,
+      AGENT_FS_API_KEY: b.apiKey,
+      AGENT_FS_OTEL_CLI: "1",
+      TRACEPARENT: `00-${traceId}-${callerSpan}-01`,
+    };
 
     await test("[tracing] TRACEPARENT on the CLI puts the server's request and op spans in the caller's trace", async () => {
       await runAsync(`${cmd} write /traced.md --content e2e-traced-content`, {
-        ...b.env(),
-        // Telemetry is off in the CLI: passing the context on must not need it.
-        OTEL_EXPORTER_OTLP_ENDPOINT: "",
-        AGENT_FS_API_URL: `http://127.0.0.1:${b.daemonPort}`,
-        AGENT_FS_API_KEY: b.apiKey,
-        TRACEPARENT: `00-${traceId}-${callerSpan}-01`,
+        ...cliEnv,
+        // The endpoint alone does not turn telemetry on in the CLI, and passing the context on must not need it.
+        AGENT_FS_OTEL_CLI: "",
       });
       const op = await waitFor(() => spans.find((s) => s.name === "op write" && s.traceId === traceId), "the op span");
       const request = await waitFor(() => spans.find((s) => s.spanId === op.parentSpanId), "the request span");
       assert(request.name, "POST /orgs/{orgId}/ops");
       assert(request.parentSpanId, callerSpan);
       assert(request.service, "agent-fs-api");
+    });
+
+    await test("[tracing] with telemetry on in the CLI, one trace runs from the command to the storage call", async () => {
+      await runAsync(`${cmd} append /traced.md --content e2e-traced-content`, cliEnv);
+      const byId = (id?: string) => spans.find((s) => s.spanId === id);
+      const op = await waitFor(() => spans.find((s) => s.name === "op append"), "the op span");
+      await waitFor(() => spans.find((s) => s.name === "storage putObject" && s.parentSpanId === op.spanId), "the storage span");
+      const request = await waitFor(() => byId(op.parentSpanId), "the request span");
+      const command = await waitFor(() => byId(request.parentSpanId), "the CLI span");
+      assert(request.service, "agent-fs-api");
+      assert(command.name, "cli append");
+      assert(command.service, "agent-fs");
+      assert(command.parentSpanId, callerSpan);
+      assert(command.traceId, traceId);
+    });
+
+    await test("[tracing] a command that fails still exports its span", async () => {
+      const failed = await runAsync(`${cmd} cat /missing.md`, cliEnv).then(() => false, () => true);
+      assert(failed, true, "cat of a missing file must fail");
+      await waitFor(() => spans.find((s) => s.name === "cli cat"), "the span of the failed command");
+    });
+
+    await test("[tracing] the server exports its metrics", async () => {
+      for (const metric of ["http.server.request.duration", "agentfs.op.duration", "agentfs.storage.call.duration",
+        "agentfs.db.statement.duration", "agentfs.embedding.queue.depth", "nodejs.eventloop.delay.p99"]) {
+        await waitFor(() => exported.includes(`"${metric}"`), metric);
+      }
     });
 
     await test("[tracing] neither content nor the API key is exported, and /health is not traced", async () => {

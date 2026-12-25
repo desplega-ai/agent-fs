@@ -2,7 +2,7 @@
 import { Command } from "commander";
 import { getConfig } from "@/core/config.js";
 import { VERSION } from "@/core/version.js";
-import { ApiClient } from "./api-client.js";
+import { ApiClient, setCommandName } from "./api-client.js";
 import { ApiHeadersError } from "./lib/api-headers.js";
 import { registerOpCommands } from "./commands/ops.js";
 import { profileCommands } from "./commands/profile.js";
@@ -138,9 +138,14 @@ const LOCAL_COMMANDS = new Set([
   "mount status", "drive current", "drive switch",
 ]);
 
-function isLocalCommand(command: Command): boolean {
+function commandPath(command: Command): string[] {
   const names: string[] = [];
   for (let c: Command | null = command; c && c !== program; c = c.parent) names.unshift(c.name());
+  return names;
+}
+
+function isLocalCommand(command: Command): boolean {
+  const names = commandPath(command);
   if (names.join(" ") === "mount" && command.opts().uninstall) return true;
   return LOCAL_COMMANDS.has(names[0]) || LOCAL_COMMANDS.has(names.join(" "));
 }
@@ -148,6 +153,7 @@ function isLocalCommand(command: Command): boolean {
 // --org and --drive take an id or a name. Turn them into ids once, before
 // the command runs, so every command keeps reading ids from the options.
 program.hook("preAction", async (_program, actionCommand) => {
+  setCommandName(commandPath(actionCommand).join(" "));
   const { org, drive } = program.opts();
   if (!org && !drive) return;
   if (isLocalCommand(actionCommand)) return;

@@ -792,7 +792,7 @@ Set `AGENT_FS_SOURCE` (1 to 200 printable ASCII characters, for example `task:12
 
 ### Join a distributed trace
 
-Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace.
+Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org/TR/trace-context/). The CLI and `agent-fs mcp` send it with every API request, so a server with OpenTelemetry on adds its spans to your trace. With `OTEL_EXPORTER_OTLP_ENDPOINT` and `AGENT_FS_OTEL_CLI=1` set, the CLI also exports one span per API request, for about 250 ms more CPU time per command.
 
 ### When the server does not answer
 

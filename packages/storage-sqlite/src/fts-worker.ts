@@ -7,8 +7,10 @@ import {
   SNIPPET_AFTER,
   SNIPPET_BEFORE,
   workerSearch,
+  workerTimes,
   type KeywordHit,
   type KeywordQuery,
+  type SearchReport,
 } from "@/storage";
 import { hasLegacyFts } from "./fts-migration.js";
 import {
@@ -189,7 +191,9 @@ self.onmessage = (event) => {
   }
   try {
     if (msg.cancelled && Atomics.load(msg.cancelled, 0)) return;
-    postMessage({ id: msg.id, rows: runQuery(msg) });
+    const startedAt = performance.timeOrigin + performance.now();
+    const rows = runQuery(msg);
+    postMessage({ id: msg.id, rows, startedAt, ranMs: performance.timeOrigin + performance.now() - startedAt });
   } catch (err) {
     postMessage({ id: msg.id, error: String((err && err.message) || err) });
   }
@@ -202,6 +206,8 @@ type Pending = {
   // Kept so a search queued when the worker dies can still run inline.
   inline: () => Promise<KeywordHit[]>;
   signal?: AbortSignal;
+  report?: SearchReport;
+  sentAt: number;
 };
 
 interface FtsWorker {
@@ -239,8 +245,9 @@ export function startFtsSearchWorker(
     const pending = state.pending.get(msg.id);
     if (!pending) return;
     state.pending.delete(msg.id);
-    if (msg.error) pending.reject(new Error(msg.error));
-    else pending.resolve(msg.rows);
+    if (msg.error) return pending.reject(new Error(msg.error));
+    pending.report?.(workerTimes(pending.sentAt, msg));
+    pending.resolve(msg.rows);
   };
   state.worker.onerror = (event: ErrorEvent) => fail(event.message || "error");
   // Do not keep the process alive for the worker alone.
@@ -302,15 +309,18 @@ export async function runFts(
   sqlite: Database,
   params: KeywordQuery,
   inline: () => Promise<KeywordHit[]>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  report?: SearchReport
 ): Promise<KeywordHit[]> {
   signal?.throwIfAborted();
   const state = workers.get(sqlite);
-  if (!state || state.broken || hasLegacyFts(sqlite)) return inline();
+  const onWorker = !!state && !state.broken && !hasLegacyFts(sqlite);
+  report?.({ onWorker });
+  if (!onWorker) return inline();
   const id = state.nextId++;
   const { sql, binds } = ftsCandidateQuery(params.pattern, params.driveId, params.pathPrefix);
   return workerSearch(signal, (cancelled) => new Promise<KeywordHit[]>((resolve, reject) => {
-    state.pending.set(id, { resolve, reject, inline, signal });
+    state.pending.set(id, { resolve, reject, inline, signal, report, sentAt: performance.timeOrigin + performance.now() });
     state.worker.postMessage({
       id, sql, binds, cancelled, stalePositions: hasStalePositions(params.pattern), ...params,
     });

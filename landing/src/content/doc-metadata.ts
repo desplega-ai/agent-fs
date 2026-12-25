@@ -45,7 +45,7 @@ export const DOC_METADATA: DocMetadata[] = [
   {
     slug: "observability",
     title: "Observability",
-    summary: "Export OpenTelemetry traces, and join them to the traces of your own services.",
+    summary: "Export OpenTelemetry traces and metrics, and join them to the traces of your own services.",
     section: "Reference",
     sourcePath: "docs/observability.md",
   },

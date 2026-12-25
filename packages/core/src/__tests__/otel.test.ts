@@ -1,6 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
-import { fetchWithTrace, withSpan } from "../otel.js";
+import { createDatabase } from "../db/index.js";
+import { fetchWithTrace, runDetached, traceMethods, withSpan } from "../otel.js";
 import { scrubSecrets } from "../secret-scrubber.js";
 
 const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
@@ -90,6 +92,22 @@ test("without telemetry withSpan just runs the work", async () => {
   await expect(withSpan("x", async () => { throw new Error("kept"); })).rejects.toThrow("kept");
 });
 
+test("without telemetry storage and the database are not wrapped", async () => {
+  const target = { read: async () => 1 };
+  expect(traceMethods(target, "x", "agentfs.storage.call.duration", { read: () => ({}) }, {})).toBe(target);
+  const db = createDatabase(":memory:");
+  expect(Object.hasOwn(db.client.driver, "execute")).toBe(false);
+  await db.close();
+});
+
+test("runDetached leaves the caller's async context", () => {
+  const als = new AsyncLocalStorage<string>();
+  als.run("request", () => {
+    expect(als.getStore()).toBe("request");
+    expect(runDetached(() => als.getStore())).toBeUndefined();
+  });
+});
+
 test("scrubSecrets removes token shapes and leaves ordinary text", () => {
   const key = `af_${"0a".repeat(32)}`;
   for (const [text, secret] of [
@@ -107,25 +125,60 @@ test("scrubSecrets removes token shapes and leaves ordinary text", () => {
   expect(scrubSecrets(plain)).toBe(plain);
 });
 
-test("the SDK loads only with an endpoint set", async () => {
-  const loaded = async (endpoint?: string) => {
+test("the SDK loads only with an endpoint set, and in the CLI only with AGENT_FS_OTEL_CLI too", async () => {
+  const endpoint = "http://127.0.0.1:9";
+  const loaded = async (role: "api" | "cli", vars: Record<string, string> = {}) => {
     const script = `const seen = [];
       Bun.plugin({ setup(build) {
         build.onLoad({ filter: /otel-impl/ }, ({ path }) => { seen.push(path); throw new Error("stop here"); });
       } });
       const { initOtel } = await import(${JSON.stringify(resolve(import.meta.dir, "../index.ts"))});
-      await initOtel("api");
+      await initOtel(${JSON.stringify(role)});
       console.log(seen.length);`;
-    const { OTEL_EXPORTER_OTLP_ENDPOINT: _, ...env } = process.env;
+    const { OTEL_EXPORTER_OTLP_ENDPOINT: _, AGENT_FS_OTEL_CLI: __, ...env } = process.env;
     const proc = Bun.spawn([process.execPath, "-e", script], {
-      env: { ...env, ...(endpoint && { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint }) },
+      env: { ...env, ...vars },
       stdout: "pipe",
       stderr: "ignore",
     });
     return (await new Response(proc.stdout).text()).trim();
   };
-  // The second run is the control: the hook does see the module when it loads.
-  expect(await Promise.all([loaded(), loaded("http://127.0.0.1:9")])).toEqual(["0", "1"]);
+  // The runs that expect 1 are the control: the hook does see the module when it loads.
+  expect(
+    await Promise.all([
+      loaded("api"),
+      loaded("api", { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint }),
+      loaded("cli", { AGENT_FS_OTEL_CLI: "1" }),
+      loaded("cli", { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint }),
+      loaded("cli", { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, AGENT_FS_OTEL_CLI: "1" }),
+    ]),
+  ).toEqual(["0", "1", "0", "0", "1"]);
+}, 30_000);
+
+test("the first failed export logs one warning, without the collector key", async () => {
+  using collector = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 401 }) });
+  const script = `
+    const { flushOtel, initOtel, shutdownOtel, withSpan } = await import(${JSON.stringify(resolve(import.meta.dir, "../otel.ts"))});
+    await initOtel("api");
+    for (let i = 0; i < 2; i++) {
+      await withSpan("work", async () => {});
+      await flushOtel();
+    }
+    await shutdownOtel();
+    process.exit();`;
+  const proc = Bun.spawn([process.execPath, "-e", script], {
+    env: {
+      ...process.env,
+      OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin,
+      OTEL_EXPORTER_OTLP_HEADERS: "x-collector-key=collector-secret-value",
+      OTEL_LOG_LEVEL: "",
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const log = await new Response(proc.stderr).text();
+  expect(log.match(/\[OTel\] export failed \(401 /g)).toHaveLength(1);
+  expect(log).not.toContain("collector-secret-value");
 }, 30_000);
 
 test("the CLI bundle imports OpenTelemetry only on demand", async () => {

@@ -15,6 +15,11 @@ export function waitForSearch<T>(work: Promise<T>, signal?: AbortSignal, onAbort
   });
 }
 
+/** How long a worker query waited and ran. Worker and main thread share the wall clock. */
+export function workerTimes(sentAt: number, msg: { startedAt: number; ranMs: number }): { queueMs: number; scanMs: number } {
+  return { queueMs: Math.max(0, msg.startedAt - sentAt), scanMs: msg.ranMs };
+}
+
 /** A cancel message would sit behind the very job we want the worker to skip. */
 export async function workerSearch<T>(
   signal: AbortSignal | undefined,

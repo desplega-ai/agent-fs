@@ -51,6 +51,9 @@ export type DocumentSource =
   | { files: { path: string; content: string }[] }
   | { query: { dbPath: string; sql: string; binds: string[] } };
 
+/** Takes how an index query ran, for telemetry. Only an engine with search workers calls it. */
+export type SearchReport = (run: { onWorker?: boolean; queueMs?: number; scanMs?: number }) => void;
+
 /** The part of search that no SQL dialect shares. Writes join the caller's transaction. */
 export interface SearchStore {
   putDocument(document: SearchDocument): Promise<void>;
@@ -62,9 +65,9 @@ export interface SearchStore {
    * At most {@link KEYWORD_MAX_RESULTS} hits, best first. A malformed pattern
    * throws FTS5's own message on both engines: `fts5: syntax error …` or `unterminated string`.
    */
-  keywordSearch(query: KeywordQuery, signal?: AbortSignal): Promise<KeywordHit[]>;
+  keywordSearch(query: KeywordQuery, signal?: AbortSignal, report?: SearchReport): Promise<KeywordHit[]>;
   deleteVectors(chunkIds: number[]): Promise<void>;
   insertVectors(vectors: ChunkVector[]): Promise<void>;
   /** The `k` nearest live chunks of a drive, nearest first. */
-  nearestChunks(query: VectorQuery, signal?: AbortSignal): Promise<VectorHit[]>;
+  nearestChunks(query: VectorQuery, signal?: AbortSignal, report?: SearchReport): Promise<VectorHit[]>;
 }

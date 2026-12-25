@@ -4,6 +4,7 @@ import { deleteChunks, readCurrentVersion, scheduleEmbedding, type ChunkDeleteSc
 import { canRenderPdfPages } from "../search/pdf.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
 import { schedulePendingEmbeddings } from "../search/embedding-migration.js";
+import { runDetached } from "../otel.js";
 import type { OpContext } from "./types.js";
 import { detectMimeType, extractIndexableText, indexableTextOf, type IndexableText } from "./mime.js";
 import { createVersion } from "./versioning.js";
@@ -69,14 +70,16 @@ async function indexText(ctx: OpContext, path: string, content: string, pdfPageI
 
 /** Starts the embedding job. Never inside a transaction: a rollback would leave the job, with text nobody stored. */
 function embedText(ctx: OpContext, path: string, content: string, version: string | null, pageStarts?: number[]): void {
-  const queued = scheduleEmbedding(ctx.db, ctx.embeddingProvider ?? null, {
-    path,
-    driveId: ctx.driveId,
-    content,
-    version,
-    pageStarts,
+  runDetached(() => {
+    const queued = scheduleEmbedding(ctx.db, ctx.embeddingProvider ?? null, {
+      path,
+      driveId: ctx.driveId,
+      content,
+      version,
+      pageStarts,
+    });
+    if (!queued) void schedulePendingEmbeddings(ctx.db, ctx.s3, ctx.embeddingProvider!);
   });
-  if (!queued) void schedulePendingEmbeddings(ctx.db, ctx.s3, ctx.embeddingProvider!);
 }
 
 /**
