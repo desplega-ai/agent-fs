@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { StorageDatabase } from "@/storage";
 import { openSqliteDatabase } from "@/storage-sqlite";
 import { createDrive } from "../../identity/drives.js";
-import { createTestContext, createTestDb, onPostgres } from "../../test-utils.js";
+import { createTestContext, createTestDb, onPostgres, recordQueries } from "../../test-utils.js";
 import { schema } from "../index.js";
 
 /** Same numbers in every run. */
@@ -94,9 +94,53 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
       shared += expected.filter((path) => actual.includes(path)).length;
       first += actual.slice(0, 3).includes(expected[0]) ? 1 : 0;
     }
-    // Measured: 0.84 of FTS5's first ten, and its best hit in the first three for 0.97 of the patterns.
-    expect(shared / wanted).toBeGreaterThan(0.8);
-    expect(first / patterns.length).toBeGreaterThan(0.9);
+    // Measured: 0.94 of FTS5's first ten, and its best hit in the first three for every pattern.
+    expect(shared / wanted).toBeGreaterThan(0.9);
+    expect(first / patterns.length).toBeGreaterThan(0.95);
+  }, 60_000);
+
+  test("finds the best files of an OR without reading every file that holds a common word", async () => {
+    const { next } = randomizer(4);
+    const word = () => `w${Math.floor(Math.exp(next() * Math.log(3_000)))}`;
+    const db = createTestDb() as StorageDatabase;
+    for (let i = 0; i < 1_200; i++) {
+      // Every 40th needs several tsvectors, and a third belongs to another drive.
+      const words = i % 40 === 0 ? 5_000 : 20 + Math.floor(next() ** 2 * 400);
+      const driveId = i % 3 === 0 ? "d2" : "d1";
+      await db.search.putDocument({ driveId, path: `/${driveId}/${i}.md`, content: Array.from({ length: words }, word).join(" ") });
+    }
+    // The common words come from the statistics.
+    await db.run("ANALYZE files_fts_parts");
+
+    const queries = recordQueries(db);
+    const statements = async (pattern: string) => {
+      queries.length = 0;
+      // The words are added up in another order, which changes the last digits.
+      const hits = (await search(db, pattern)).map((hit) => ({ ...hit, rank: hit.rank.toFixed(9) }));
+      return { hits, count: queries.filter(({ sql }) => sql.includes("ts_rank")).length, first: queries.filter(({ sql }) => sql.includes("ts_rank")).at(-1)!.params.join("\n") };
+    };
+    let narrowed = 0;
+    let widened = 0;
+    for (let i = 0; i < 150; i++) {
+      const words = Array.from({ length: 3 + (i % 9) }, () => (next() < 0.1 ? `"${word()} ${word()}"` : next() < 0.1 ? "nowhere" : word()));
+      const fast = await statements(words.join(" OR "));
+      // Parentheses on the right keep the parser from seeing one flat OR: this ranks every match.
+      const full = await statements(`${words[0]} OR (${words.slice(1).join(" OR ")})`);
+      expect({ words, hits: fast.hits }).toEqual({ words, hits: full.hits });
+      expect(fast.hits.every(({ path }) => path.startsWith("/d1/"))).toBe(true);
+      expect(full.count).toBe(1);
+      if (fast.count > 1) widened++;
+      if (fast.first.length < full.first.length) narrowed++;
+    }
+    expect(narrowed).toBeGreaterThan(20);
+    expect(widened).toBeGreaterThan(20);
+
+    // Only common words, and fewer files with the rare one than a result holds.
+    const hits = await search(db, "nowhere OR w1 OR w2");
+    expect(hits).toHaveLength(50);
+    // A folder with fewer files than a result holds: all of them match.
+    const folder = await db.search.keywordSearch({ pattern: "w1 OR w2 OR w900", driveId: "d1", pathPrefix: "/d1/10" });
+    expect(folder.map(({ path }) => path).sort()).toEqual((await db.search.keywordSearch({ pattern: "w1 OR (w2 OR w900)", driveId: "d1", pathPrefix: "/d1/10" })).map(({ path }) => path).sort());
   }, 60_000);
 });
 

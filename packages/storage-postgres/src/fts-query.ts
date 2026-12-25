@@ -16,12 +16,18 @@ type Node =
   | { type: "empty" };
 
 /** One word or phrase as a tsquery. */
-interface Leaf {
+export interface Leaf {
   query: string;
   /** How to read a count of occurrences from its ts_rank. `prefix` is a single word with a `*`. */
   kind: "word" | "prefix" | "phrase";
   /** On the right of a NOT: it never adds to the rank. */
   excluded: boolean;
+}
+
+/** A leaf by its number, and the most that it can add to the rank of a file. */
+export interface WeightedLeaf {
+  index: number;
+  weight: number;
 }
 
 export interface KeywordSearch {
@@ -32,6 +38,10 @@ export interface KeywordSearch {
   leaves: Leaf[];
   /** The query over leaf numbers, for a split document: `'0' & ('1' | '2')`. */
   tree: string;
+  /** Like `anyLeaf`, for each leaf alone. Null when `tree` does not name it. */
+  eachLeaf: (string | null)[];
+  /** Any one leaf is enough for a match: words joined by OR, as hybrid search sends them. */
+  isOr: boolean;
 }
 
 type Token = { type: string; text: string; /** As written, for errors. */ source: string };
@@ -40,6 +50,8 @@ const PUNCTUATION = "(){}:,+*-^";
 const BAREWORD = /^[A-Za-z0-9_\x1a\x80-\u{10ffff}]+/u;
 /** SQLite's parser gives up near this depth too. */
 const MAX_DEPTH = 100;
+/** Leaves that `narrow` tells apart. */
+const MAX_NARROWING_LEAVES = 10;
 
 function scan(pattern: string): Token[] {
   const tokens: Token[] = [];
@@ -256,6 +268,36 @@ function print(node: Node, leaf: (index: number) => string): string {
   }
 }
 
+/** What a file must hold for the weights of its leaves to add up to more than `reach`. True: nothing, false: no file can. */
+function passing(leaves: readonly WeightedLeaf[], reach: number, depth = 0): Node | boolean {
+  if (reach < 0) return true;
+  if (leaves.reduce((sum, { weight }) => sum + weight, 0) <= reach) return false;
+  // The query can double with each leaf. The light ones at the end count as held: that finds more files, never fewer.
+  if (depth === MAX_NARROWING_LEAVES) return true;
+  const [first, ...others] = leaves;
+  const without = passing(others, reach, depth + 1);
+  if (without === true) return true;
+  const leaf: Node = { type: "leaf", index: first.index };
+  const more = passing(others, reach - first.weight, depth + 1);
+  const held: Node = typeof more === "boolean" ? leaf : { type: "and", nodes: [leaf, more] };
+  return without ? { type: "or", nodes: [held, without] } : held;
+}
+
+/** Leaves out the files whose leaves weigh `reach` or less together. `leaves` has the heaviest first. */
+export function narrow(search: KeywordSearch, driveId: string, leaves: readonly WeightedLeaf[], reach: number): KeywordSearch {
+  const node = passing(leaves, reach);
+  return typeof node === "boolean" ? search : { ...search, ...matching(node, driveId, search.leaves) };
+}
+
+function matching(node: Node, driveId: string, leaves: readonly Leaf[]): Pick<KeywordSearch, "whole" | "tree" | "eachLeaf"> {
+  const eachLeaf: (string | null)[] = leaves.map(() => null);
+  const tree = print(node, (index) => {
+    eachLeaf[index] = `${driveLexeme(driveId, "split")} & (${leaves[index].query})`;
+    return lexeme(String(index));
+  });
+  return { whole: `${driveLexeme(driveId, "whole")} & ${print(node, (index) => `(${leaves[index].query})`)}`, tree, eachLeaf };
+}
+
 /** Null when the pattern holds no token at all: it matches nothing. Throws FTS5's own message for a malformed one. */
 export function parseKeywordSearch(pattern: string, driveId: string): KeywordSearch | null {
   // SQLite reads the pattern as a C string.
@@ -263,11 +305,10 @@ export function parseKeywordSearch(pattern: string, driveId: string): KeywordSea
   const node = parser.parse();
   if (node.type === "empty") return null;
   const { leaves } = parser;
-  const query = (index: number) => `(${leaves[index].query})`;
   return {
-    whole: `${driveLexeme(driveId, "whole")} & ${print(node, query)}`,
-    anyLeaf: `${driveLexeme(driveId, "split")} & (${leaves.map((_, i) => query(i)).join(" | ")})`,
+    ...matching(node, driveId, leaves),
+    anyLeaf: `${driveLexeme(driveId, "split")} & (${leaves.map(({ query }) => `(${query})`).join(" | ")})`,
     leaves,
-    tree: print(node, (index) => lexeme(String(index))),
+    isOr: node.type === "or" && node.nodes.every(({ type }) => type === "leaf"),
   };
 }

@@ -456,7 +456,7 @@ agent-fs is tested on Postgres 17 and 18. The first start creates the tables.
 
 ### Which one to pick
 
-Stay on SQLite unless you have a reason to move: a single request is faster on it, because no statement crosses a process or a network. Pick Postgres when many agents write or run vector searches at the same time, or when you want managed backups and failover. `fts` and `search` are slower on Postgres, most of all for words that a large part of the files contain, because it ranks every match. Put the database near the server: a read makes about 5 round trips and a write about 20. `bun run scripts/bench/engines.ts` measures both on your hardware ([scripts/bench/README.md](./scripts/bench/README.md#sqlite-against-postgres)).
+Stay on SQLite unless you have a reason to move: a single request is faster on it, because no statement crosses a process or a network. Pick Postgres when many agents write or run vector searches at the same time, or when you want managed backups and failover. `search` and an `fts` query of words joined by `OR` take about as long on both. Other `fts` queries are slower on Postgres when a large part of the files match, because it ranks every match. Put the database near the server: a read makes about 5 round trips and a write about 20. `bun run scripts/bench/engines.ts` measures both on your hardware ([scripts/bench/README.md](./scripts/bench/README.md#sqlite-against-postgres)).
 
 ### Move an existing database
 
@@ -477,13 +477,25 @@ It reads every table back and prints its row count and checksum. If any table di
 - `AGENT_FS_DATABASE_URL` is not saved in the config file. Set it on every start, or the server uses SQLite again.
 - To go back, unset `AGENT_FS_DATABASE_URL`. The SQLite file is as it was at the copy. Nothing copies later changes back. A file first written on Postgres stays in storage, so `ls` and `cat` still find it, with no history, comments or search entry.
 
+### Upgrade the server
+
+A new release upgrades the tables on its first start, before it opens its port. One release after 0.18.60 also rebuilds the vector index, once. That took 23 minutes for 215,000 chunks on our test machine, and 9 minutes with more memory for the build:
+
+```sql
+-- About 4 KB per chunk. Without it the build uses 256 MB.
+ALTER DATABASE agent_fs SET maintenance_work_mem = '2GB';
+```
+
+- The server does not answer during the rebuild. Raise the start timeout of your health check, or the platform stops the server and the rebuild starts again from zero.
+- A rebuild that stops halfway changes nothing: the old index stays.
+
 ### What differs from SQLite
 
 | | SQLite | Postgres |
 |---|---|---|
 | `fts` query syntax | FTS5 | The same operators, matches and error messages. `NEAR(a b, n)` ignores the distance and matches both words anywhere in the file |
-| `fts` order | bm25 | Close to bm25. In a test on generated text, 84% of the first ten results were the same |
-| `search`, `vec-search` | HNSW from 10,000 chunks in a drive, else exact | HNSW when the drive has enough chunks to make it cheaper, else exact. A file can be missed in the HNSW case |
+| `fts` order | bm25 | Close to bm25. In a test on 45,000 documents, about 90% of the first ten results of an `OR` query were the same. A query with a prefix (`word*`) can order its results differently |
+| `search`, `vec-search` | HNSW from 10,000 chunks in a drive, else exact | HNSW when the drive has enough chunks to make it cheaper, else exact. In the same test, both graphs found more than 99% of the exact first ten |
 | `grep` | Reads one file at a time | Loads the text of all files under the path first |
 | Paths | Any length | Up to about 2,600 bytes |
 | NUL characters in text | Kept | Stored as U+FFFD in the search index. The file itself keeps them |

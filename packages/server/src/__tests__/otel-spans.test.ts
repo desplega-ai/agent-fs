@@ -305,7 +305,8 @@ describe("SQL", () => {
 
   test.skipIf(!onPostgres)("the statements of an index query are its children", () => {
     const query = find("search fts", trace(2));
-    expect(childrenOf(query).map((s) => s.attributes["db.system"])).toEqual(["postgresql"]);
+    // The common words, the weights of the words of this query, and the files.
+    expect(childrenOf(query).map((s) => s.attributes["db.system"])).toEqual(["postgresql", "postgresql", "postgresql"]);
   });
 
   test("a statement outside a span opens no trace", () => {
