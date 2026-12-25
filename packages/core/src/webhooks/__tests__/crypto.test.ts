@@ -9,7 +9,7 @@ import {
   getWebhookSecretKey,
   resolveEncryptionKey,
 } from "../crypto/key.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 
 // Every test runs with AGENT_FS_HOME pointed at a fresh temp dir and the key
 // env vars cleared, so nothing here can write a key into the real home.
@@ -117,39 +117,39 @@ describe("key resolution", () => {
     expect(existsSync(join(home, ".secrets-key"))).toBe(false);
   });
 
-  test("an existing $AGENT_FS_HOME/.secrets-key is read", () => {
+  test("an existing $AGENT_FS_HOME/.secrets-key is read", async () => {
     const k = randomBytes(32);
     writeFileSync(join(home, ".secrets-key"), k.toString("base64"));
-    const { db } = createTestContext();
-    expect(getWebhookSecretKey(db).equals(k)).toBe(true);
+    const { db } = await createTestContext();
+    expect((await getWebhookSecretKey(db)).equals(k)).toBe(true);
   });
 
-  test("auto-generates $AGENT_FS_HOME/.secrets-key with mode 0600 and caches it", () => {
-    const { db } = createTestContext();
-    const k = getWebhookSecretKey(db);
+  test("auto-generates $AGENT_FS_HOME/.secrets-key with mode 0600 and caches it", async () => {
+    const { db } = await createTestContext();
+    const k = await getWebhookSecretKey(db);
     const file = join(home, ".secrets-key");
     expect(k.length).toBe(32);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(Buffer.from(readFileSync(file, "utf8"), "base64").equals(k)).toBe(true);
     // Cached: deleting the file does not change the key in this process.
     rmSync(file);
-    expect(getWebhookSecretKey(db).equals(k)).toBe(true);
+    expect((await getWebhookSecretKey(db)).equals(k)).toBe(true);
     // After a reset, the same file content resolves to the same key.
     __resetEncryptionKeyForTests();
     writeFileSync(file, k.toString("base64"));
-    expect(getWebhookSecretKey(db).equals(k)).toBe(true);
+    expect((await getWebhookSecretKey(db)).equals(k)).toBe(true);
   });
 
-  test("refuses to generate a key when subscription rows already exist", () => {
-    const { db, userId, orgId } = createTestContext();
+  test("refuses to generate a key when subscription rows already exist", async () => {
+    const { db, userId, orgId } = await createTestContext();
     const now = Date.now();
-    db.$client
+    await rawDb(db)
       .prepare(
         "INSERT INTO webhook_subscriptions (id, org_id, url, event_types, secret_ciphertext, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)"
       )
       .run("s1", orgId, "https://hooks.example.com", '["comment.created"]', "ct", userId, now, now);
 
-    expect(() => getWebhookSecretKey(db)).toThrow(/Refusing to auto-generate/);
+    await expect(getWebhookSecretKey(db)).rejects.toThrow(/Refusing to auto-generate/);
     expect(existsSync(join(home, ".secrets-key"))).toBe(false);
   });
 

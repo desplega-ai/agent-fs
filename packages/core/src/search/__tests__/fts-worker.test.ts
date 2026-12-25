@@ -3,19 +3,17 @@ import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDatabase } from "../../db/index.js";
+import { createDatabase, type DB } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
 import { listDrives } from "../../identity/drives.js";
-import { indexFile } from "../fts.js";
-import { LEGACY_FTS_TABLE } from "../../db/fts-migration.js";
+import { LEGACY_FTS_TABLE } from "@/storage-sqlite/fts-migration.js";
 import {
   ftsWorkerRunning,
-  runFts,
   startFtsSearchWorker,
   stopFtsSearchWorker,
-} from "../fts-worker.js";
-import { hasLegacyFts } from "../../db/fts-migration.js";
+} from "@/storage-sqlite/fts-worker.js";
+import { hasLegacyFts } from "@/storage-sqlite/fts-migration.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -27,14 +25,14 @@ function raw(db: { $client: Database }): Database {
 }
 
 /** A file-backed database; the worker opens its own connection on `path`. */
-function setup() {
+async function setup() {
   const dir = mkdtempSync(join(tmpdir(), "agent-fs-fts-worker-"));
   dirs.push(dir);
   const path = join(dir, "agent-fs.db");
   const db = createDatabase(path);
-  const { user } = createUser(db, { email: "fts-worker@example.test" });
-  const orgId = listUserOrgs(db, user.id)[0].id;
-  const driveId = listDrives(db, orgId)[0].id;
+  const { user } = await createUser(db, { email: "fts-worker@example.test" });
+  const orgId = (await listUserOrgs(db, user.id))[0].id;
+  const driveId = (await listDrives(db, orgId))[0].id;
   return { db, path, driveId };
 }
 
@@ -54,19 +52,19 @@ const DOCS = [
   ["/c.md", "logistics ledger entries with totals and subtotals"],
 ];
 
-function indexDocs(db: Parameters<typeof indexFile>[0], driveId: string, docs = DOCS) {
-  for (const [path, content] of docs) indexFile(db, { path, driveId, content });
+async function indexDocs(db: DB, driveId: string, docs = DOCS) {
+  for (const [path, content] of docs) await db.search.putDocument({ path, driveId, content });
 }
 
 describe("fts search worker", () => {
   test("answers FTS on its own connection with the same rows as inline", async () => {
-    const { db, path, driveId } = setup();
-    indexDocs(db, driveId);
-    const inline = await runFts(db, { pattern: "brown fox OR lighthouses", driveId });
+    const { db, path, driveId } = await setup();
+    await indexDocs(db, driveId);
+    const inline = await db.search.keywordSearch({ pattern: "brown fox OR lighthouses", driveId });
 
     startFtsSearchWorker(raw(db), path, { log: () => {} });
     forbidInlineFts(db);
-    const viaWorker = await runFts(db, { pattern: "brown fox OR lighthouses", driveId });
+    const viaWorker = await db.search.keywordSearch({ pattern: "brown fox OR lighthouses", driveId });
     stopFtsSearchWorker(raw(db));
 
     expect(ftsWorkerRunning(raw(db))).toBe(false);
@@ -75,15 +73,15 @@ describe("fts search worker", () => {
   });
 
   test("pathPrefix filters the worker query the same way it filters inline", async () => {
-    const { db, path, driveId } = setup();
-    indexDocs(db, driveId, [
+    const { db, path, driveId } = await setup();
+    await indexDocs(db, driveId, [
       ["/docs/one.md", "needle in the haystack"],
       ["/other/two.md", "needle in the haystack"],
     ]);
-    const inline = await runFts(db, { pattern: "needle", driveId, pathPrefix: "/docs/" });
+    const inline = await db.search.keywordSearch({ pattern: "needle", driveId, pathPrefix: "/docs/" });
 
     startFtsSearchWorker(raw(db), path, { log: () => {} });
-    const viaWorker = await runFts(db, { pattern: "needle", driveId, pathPrefix: "/docs/" });
+    const viaWorker = await db.search.keywordSearch({ pattern: "needle", driveId, pathPrefix: "/docs/" });
     stopFtsSearchWorker(raw(db));
 
     expect(inline.map((r) => r.path)).toEqual(["/docs/one.md"]);
@@ -91,7 +89,7 @@ describe("fts search worker", () => {
   });
 
   test.each(["current", "legacy"])("matches exact folder case before the %s result limit", async (layout) => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     const sqlite = raw(db);
     const docs = Array.from({ length: 50 }, (_, i) => [`/docs/${i}.md`, "profile profile"]);
     docs.push(["/Docs/target.md", "profile with extra text to lower its rank"]);
@@ -103,14 +101,14 @@ describe("fts search worker", () => {
           sqlite.run(`INSERT INTO ${LEGACY_FTS_TABLE} VALUES (?, ?, ?)`, [file, content, driveId]);
         }
       } else {
-        indexDocs(db, driveId, docs);
+        await indexDocs(db, driveId, docs);
         startFtsSearchWorker(sqlite, path);
       }
       const params = { pattern: "profile", driveId };
-      const all = await runFts(db, params);
+      const all = await db.search.keywordSearch(params);
       expect(all).toHaveLength(50);
       expect(all.every(r => r.path.startsWith("/docs/"))).toBe(true);
-      const scoped = await runFts(db, { ...params, pathPrefix: "/Docs/" });
+      const scoped = await db.search.keywordSearch({ ...params, pathPrefix: "/Docs/" });
       expect(scoped.map(r => r.path)).toEqual(["/Docs/target.md"]);
     } finally {
       stopFtsSearchWorker(sqlite);
@@ -119,15 +117,15 @@ describe("fts search worker", () => {
   });
 
   test("large documents are snippeted on the worker, not fetched to the main thread", async () => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     // Past FTS_SNIPPET_MAX_BYTES, so the worker takes the plainSnippet branch.
     const big = "haystack ".repeat(12_000) + " the needle is here " + "straw ".repeat(4_000);
-    indexFile(db, { path: "/big.md", driveId, content: big });
-    const inline = await runFts(db, { pattern: "needle", driveId });
+    await db.search.putDocument({ path: "/big.md", driveId, content: big });
+    const inline = await db.search.keywordSearch({ pattern: "needle", driveId });
 
     startFtsSearchWorker(raw(db), path, { log: () => {} });
     forbidInlineFts(db);
-    const viaWorker = await runFts(db, { pattern: "needle", driveId });
+    const viaWorker = await db.search.keywordSearch({ pattern: "needle", driveId });
     stopFtsSearchWorker(raw(db));
 
     expect(inline.length).toBe(1);
@@ -136,7 +134,7 @@ describe("fts search worker", () => {
   });
 
   test("worker and inline agree on large-doc snippets for every query shape", async () => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     // Past FTS_SNIPPET_MAX_BYTES, so both paths build the snippet with plainSnippet,
     // the hand-copied part of the worker source.
     const filler = "haystack ".repeat(4_000);
@@ -152,7 +150,7 @@ describe("fts search worker", () => {
       many.join(" ") +
       " " +
       filler;
-    indexFile(db, { path: "/big.md", driveId, content: big });
+    await db.search.putDocument({ path: "/big.md", driveId, content: big });
     const patterns = [
       "foo*",
       "{content}: alpha",
@@ -168,12 +166,12 @@ describe("fts search worker", () => {
       many.join(" OR "),
     ];
     const inline: unknown[] = [];
-    for (const pattern of patterns) inline.push(await runFts(db, { pattern, driveId }));
+    for (const pattern of patterns) inline.push(await db.search.keywordSearch({ pattern, driveId }));
 
     startFtsSearchWorker(raw(db), path, { log: () => {} });
     forbidInlineFts(db);
     for (const [i, pattern] of patterns.entries()) {
-      const viaWorker = await runFts(db, { pattern, driveId });
+      const viaWorker = await db.search.keywordSearch({ pattern, driveId });
       expect(viaWorker.length, pattern).toBe(1);
       expect(viaWorker[0].snippet, pattern).toContain("<b>");
       expect(viaWorker, pattern).toEqual(inline[i] as typeof viaWorker);
@@ -187,11 +185,11 @@ describe("fts search worker", () => {
     ["alpha NOT NEAR(beta beta, 2)", "x x x beta alpha"],
     ["NEAR(beta beta, 2) OR alpha", "beta"],
   ])("%s takes no match position from a file with '%s'", async (pattern, other) => {
-    const { db, path, driveId } = setup();
-    indexDocs(db, driveId, [["/x.md", other], ["/beta.md", "gamma alpha"]]);
-    const inline = await runFts(db, { pattern, driveId });
+    const { db, path, driveId } = await setup();
+    await indexDocs(db, driveId, [["/x.md", other], ["/beta.md", "gamma alpha"]]);
+    const inline = await db.search.keywordSearch({ pattern, driveId });
     startFtsSearchWorker(raw(db), path, { log: () => {} });
-    const viaWorker = await runFts(db, { pattern, driveId });
+    const viaWorker = await db.search.keywordSearch({ pattern, driveId });
     stopFtsSearchWorker(raw(db));
 
     expect(viaWorker).toEqual(inline);
@@ -199,16 +197,16 @@ describe("fts search worker", () => {
   });
 
   test("the main thread keeps answering while a slow FTS query runs", async () => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     // A corpus large enough that the MATCH scan and the 50 snippet() calls take
     // real time on the worker, which is what the main thread is freed from.
     const docs: string[][] = [];
     for (let i = 0; i < 400; i++) {
       docs.push([`/doc${i}.md`, `page ${i} ` + "shared token ".repeat(600) + `end ${i}`]);
     }
-    indexDocs(db, driveId, docs);
+    await indexDocs(db, driveId, docs);
 
-    const inline = await runFts(db, { pattern: "shared", driveId });
+    const inline = await db.search.keywordSearch({ pattern: "shared", driveId });
     expect(inline.length).toBe(50);
 
     startFtsSearchWorker(raw(db), path, { log: () => {} });
@@ -217,7 +215,7 @@ describe("fts search worker", () => {
     let answeredWhilePending = false;
     let servedMs = -1;
     const started = performance.now();
-    const slow = runFts(db, { pattern: "shared", driveId });
+    const slow = db.search.keywordSearch({ pattern: "shared", driveId });
 
     // Synchronous main-thread work while the worker holds the query.
     const at = performance.now();
@@ -237,34 +235,34 @@ describe("fts search worker", () => {
   });
 
   test("sees rows committed after it opened", async () => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     startFtsSearchWorker(raw(db), path, { log: () => {} });
 
-    indexDocs(db, driveId, [["/late.md", "committed after the worker opened"]]);
-    expect((await runFts(db, { pattern: "committed", driveId })).map((r) => r.path)).toEqual([
+    await indexDocs(db, driveId, [["/late.md", "committed after the worker opened"]]);
+    expect((await db.search.keywordSearch({ pattern: "committed", driveId })).map((r) => r.path)).toEqual([
       "/late.md",
     ]);
     stopFtsSearchWorker(raw(db));
   });
 
   test("ranking and snippets read one snapshot while files are reindexed", async () => {
-    const { db, path, driveId } = setup();
+    const { db, path, driveId } = await setup();
     // Reindexing deletes and re-inserts the doc row, so every pass gives the
     // 50 matches new rowids. A snippet read outside the ranking's snapshot
     // looks up a rowid that is gone and comes back empty.
     const docs = Array.from({ length: 50 }, (_, i) => [`/r${i}.md`, "reindex target words"]);
-    indexDocs(db, driveId, docs);
+    await indexDocs(db, driveId, docs);
     startFtsSearchWorker(raw(db), path, { log: () => {} });
 
     // The parentheses keep the snippet lookup per row (see NESTED_PATTERN).
     let empty = 0;
     for (let round = 0; round < 20; round++) {
       let done = false;
-      const search = runFts(db, { pattern: "(target)", driveId }).finally(() => {
+      const search = db.search.keywordSearch({ pattern: "(target)", driveId }).finally(() => {
         done = true;
       });
       while (!done) {
-        indexDocs(db, driveId, docs);
+        await indexDocs(db, driveId, docs);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       const rows = await search;
@@ -276,15 +274,15 @@ describe("fts search worker", () => {
   });
 
   test("falls back to the main thread when the worker cannot open the database", async () => {
-    const { db, driveId } = setup();
-    indexDocs(db, driveId);
+    const { db, driveId } = await setup();
+    await indexDocs(db, driveId);
     const logs: string[] = [];
     startFtsSearchWorker(raw(db), "/nonexistent/dir/agent-fs.db", { log: (m) => logs.push(m) });
 
     // Queued before the worker reports the failure: it re-runs inline, not rejected.
-    const first = await runFts(db, { pattern: "brown", driveId });
+    const first = await db.search.keywordSearch({ pattern: "brown", driveId });
     expect(first.map((r) => r.path)).toEqual(["/a.md"]);
-    const second = await runFts(db, { pattern: "brown", driveId });
+    const second = await db.search.keywordSearch({ pattern: "brown", driveId });
 
     expect(second.map((r) => r.path)).toEqual(["/a.md"]);
     expect(logs.join("\n")).toContain("searches run on the main thread");
@@ -292,17 +290,17 @@ describe("fts search worker", () => {
   });
 
   test("a search queued when the worker is stopped re-runs inline instead of hanging", async () => {
-    const { db, path, driveId } = setup();
-    indexDocs(db, driveId);
+    const { db, path, driveId } = await setup();
+    await indexDocs(db, driveId);
     startFtsSearchWorker(raw(db), path, { log: () => {} });
-    const queued = runFts(db, { pattern: "brown", driveId });
+    const queued = db.search.keywordSearch({ pattern: "brown", driveId });
     stopFtsSearchWorker(raw(db));
     expect((await queued).map((r) => r.path)).toEqual(["/a.md"]);
   });
 
   test("stays inline while the legacy FTS table is present", async () => {
-    const { db, path, driveId } = setup();
-    indexDocs(db, driveId);
+    const { db, path, driveId } = await setup();
+    await indexDocs(db, driveId);
     // The rename path: the worker would answer only half of the merge.
     raw(db).exec(
       `CREATE VIRTUAL TABLE ${LEGACY_FTS_TABLE} USING fts5(content, drive_id UNINDEXED, path UNINDEXED)`
@@ -312,7 +310,7 @@ describe("fts search worker", () => {
     startFtsSearchWorker(raw(db), path, { log: () => {} });
     expect(ftsWorkerRunning(raw(db))).toBe(false);
 
-    const merged = await runFts(db, { pattern: "brown", driveId });
+    const merged = await db.search.keywordSearch({ pattern: "brown", driveId });
     expect(merged.map((r) => r.path)).toEqual(["/a.md"]);
   });
 });

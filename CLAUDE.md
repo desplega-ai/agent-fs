@@ -1,11 +1,11 @@
 # agent-fs
 
-Bun monorepo: `packages/{core, cli, mcp, server}`. Product vision and positioning: [PRODUCT.md](./PRODUCT.md) (agent-fs is to files what agentmail is to email).
+Bun monorepo: `packages/{core, cli, mcp, server, storage, storage-sqlite, storage-postgres}`. Product vision and positioning: [PRODUCT.md](./PRODUCT.md) (agent-fs is to files what agentmail is to email).
 
 ## Key decisions
 
 - CLI binary: `agent-fs` (hyphenated, matches the repo name). npm package: `@desplega.ai/agent-fs` (`agent-fs` is squatted on npm).
-- Internal packages, workspace-only and not published: `@desplega.ai/agent-fs-core`, `@desplega.ai/agent-fs-server`, `@desplega.ai/agent-fs-mcp`. Import aliases in all source imports: `@/core`, `@/server`, `@/mcp` (tsconfig paths).
+- Internal packages, workspace-only and not published: `@desplega.ai/agent-fs-core`, `-server`, `-mcp`, `-storage`, `-storage-sqlite`, `-storage-postgres`. Import aliases in all source imports: `@/core`, `@/server`, `@/mcp`, `@/storage`, `@/storage-sqlite`, `@/storage-postgres` (tsconfig paths).
 - Runtime target: Bun only, no Node.js support. Publish with `bun publish` (auth through `NPM_CONFIG_TOKEN`), not `npm publish`.
 - Config paths: `AGENT_FS_HOME`, `~/.agent-fs/`, `agent-fs.db`, `agent-fs.pid`, `agent-fs.log`. Env vars: `AGENT_FS_API_URL`, `AGENT_FS_API_KEY`, `AGENT_FS_HOME`.
 - Docker names: `agent-fs-minio`, `agent-fs-minio-data`. Local user: `local@agent-fs.local`.
@@ -35,6 +35,8 @@ A red **PR Body** check fails the required `ci` job and blocks the merge. Editin
 | `bun run test` | Run tests (manual and integration tests skip themselves without env) |
 | `bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --"` | CLI E2E tests (needs Docker for MinIO) |
 | `bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only` | Local-filesystem E2E mode, no credentials. CI uses it |
+| `AGENT_FS_TEST_POSTGRES_URL=<server url> bun run test:postgres` | The unit tests that use a database, on Postgres. Needs a throwaway server with pgvector 0.8 or newer. CI runs it |
+| `bun run scripts/e2e.ts "bun run packages/cli/src/index.ts --" --local-only --postgres <server url>` | The same E2E on Postgres. CI runs it |
 | `bun run scripts/bench/run.ts compare origin/main .` | Which ops your change made slower or faster ([scripts/bench/README.md](./scripts/bench/README.md)). Add `--transports http` for a quick look |
 
 </important>
@@ -112,6 +114,18 @@ agent-fs mount /tmp/m
 The CLI also reads `packages/cli/dist/fuse-bin.manifest.json`, a SHA-256 manifest of the published binaries, to verify what it spawns. `bun run packages/cli/scripts/build-fuse-manifest.ts` generates it in the release workflow. Locally it is usually absent: the CLI prints a warning and continues.
 
 **Per-platform sub-packages** (`packages/fuse-helper-linux-{x64,arm64}/`). Each one is a thin wrapper around the cross-compiled binary, published to npm on its own as `@desplega.ai/agent-fs-fuse-linux-x64` and `-linux-arm64`. It holds only `package.json`, `README.md` and `bin/agent-fs-fuse`. The release workflow fills `bin/`, and locally it holds only `.gitkeep`. The main `@desplega.ai/agent-fs` package lists both in `optionalDependencies`, pinned to the exact main version. `scripts/sync-versions.ts <version>` keeps them in lockstep.
+
+</important>
+
+<important if="you are writing a database query, a transaction, a table, a column or an index">
+
+The data runs on SQLite (default) or Postgres (`AGENT_FS_DATABASE_URL`). Both go through one async handle, `DB` from `@/storage`.
+
+- **Await every database call.** `tsc` does not catch a missing `await` when the result is unused or cast.
+- **No engine-specific SQL outside `packages/storage-*`.** Use the drizzle builder, or SQL that both engines take. Search goes through `db.search`, prefix and list filters through `likePrefix` and `db.oneOf`.
+- **A read that decides a write goes in one `db.transaction()` with it.** Other requests run between any two awaits. The callback can run more than once, because Postgres retries lost races: only database work inside, everything else in `db.afterCommit()`. No storage, network or embedding call inside. Pass `{ snapshot: true }` only when the transaction writes every row its decisions rest on.
+- **A schema change goes in both engines**: `packages/storage-sqlite/src/` (tables and migrations for existing files) and a new entry in `MIGRATIONS` in `packages/storage-postgres/src/schema.ts`. `postgres-schema.test.ts` fails when the two differ.
+- Run `bun run test:postgres`. New storage behavior gets a case in `packages/core/src/db/__tests__/storage-contract.test.ts`, which runs on both engines.
 
 </important>
 

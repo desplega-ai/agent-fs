@@ -6,7 +6,7 @@ import {
   assertDriveBudget,
 } from "./versioning.js";
 import { NotFoundError } from "../errors.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { createIndexedVersion } from "./search-index.js";
 import { normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
@@ -44,8 +44,9 @@ export async function append(
     const size = Buffer.byteLength(newContent);
     const contentType = detectMimeType(path);
     const contentHash = createHash("sha256").update(newContent).digest("hex");
+    const page = await htmlPageText(newContent, contentType);
 
-    assertDriveBudget(ctx, size, [path]);
+    await assertDriveBudget(ctx, size, [path]);
     return withStorageIntent(ctx, [{ path, op: "append", message: params.message }], async (settle) => {
       const s3Result = await ctx.s3.putObject(s3Key, newContent, undefined, contentType);
 
@@ -59,7 +60,7 @@ export async function append(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      }, newContent, settle);
+      }, newContent, settle, page);
 
       return { version, size };
     });

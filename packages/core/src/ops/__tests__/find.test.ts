@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { SQLQueryBindings } from "bun:sqlite";
 import { and, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, recordQueries } from "../../test-utils.js";
 import { schema } from "../../db/index.js";
 import { dispatchOp } from "../index.js";
 import { find, pathScore, queryWords } from "../find.js";
 import type { FindResult } from "../types.js";
 
 async function seed(paths: string[]) {
-  const t = createTestContext();
+  const t = await createTestContext();
   for (const path of paths) {
     await dispatchOp(t.ctx, "write", { path, content: "x" });
   }
@@ -72,7 +71,7 @@ describe("find op", () => {
 
   test("breaks score ties by shorter path, then by newer file", async () => {
     const { ctx, find } = await seed(["/x/plan.md", "/x/y/plan.md", "/z/plan.md"]);
-    ctx.db
+    await ctx.db
       .update(schema.files)
       .set({ modifiedAt: new Date("2030-01-01T00:00:00Z") })
       .where(and(eq(schema.files.driveId, ctx.driveId), eq(schema.files.path, "/z/plan.md")))
@@ -97,20 +96,16 @@ describe("find op", () => {
       "/café_%/report.md", "/CaféXY/report.md", "/Café_%0/report.md",
     ]);
     const sqlite = db.$client;
-    const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
-    const traced = drizzle(sqlite, {
-      schema,
-      logger: { logQuery: (sql, params) => queries.push({ sql, params: params as SQLQueryBindings[] }) },
-    });
-    const result = await find({ ...ctx, db: traced }, { query: "report", path: "Café_%", limit: 1 });
+    const queries = recordQueries(db);
+    const result = await find(ctx, { query: "report", path: "Café_%", limit: 1 });
     expect(result.total).toBe(2);
     expect(result.matches.map(m => m.path)).toEqual(["/Café_%/report.md"]);
 
     // Check the rows SQLite returns before JavaScript filters or scores them.
     expect(queries).toHaveLength(1);
     const [{ sql, params }] = queries;
-    expect(sqlite.prepare(sql).all(...params)).toHaveLength(2);
-    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>;
+    expect(sqlite.prepare(sql).all(...params as SQLQueryBindings[])).toHaveLength(2);
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as SQLQueryBindings[]) as Array<{ detail: string }>;
     expect(plan.some(row => row.detail.includes("drive_id=? AND path>? AND path<?"))).toBe(true);
   });
 
@@ -119,18 +114,14 @@ describe("find op", () => {
       "/cv/résumé.md", "/cv/re\u0301sume\u0301 (NFD).md", "/cv/RESUME_100%.md", "/cv/Σχέδιο.md",
       "/cv/rsm.md", "/cv/other_%.md", "/resume/a.md",
     ]);
-    const queries: Array<{ sql: string; params: SQLQueryBindings[] }> = [];
-    const traced = drizzle(db.$client, {
-      schema,
-      logger: { logQuery: (sql, params) => queries.push({ sql, params: params as SQLQueryBindings[] }) },
-    });
+    const queries = recordQueries(db);
     const paths = async (query: string, path?: string) =>
-      (await find({ ...ctx, db: traced }, { query, path })).matches.map((m) => m.path).sort();
+      (await find(ctx, { query, path })).matches.map((m) => m.path).sort();
 
     expect(await paths("resume", "/cv")).toEqual(["/cv/RESUME_100%.md", "/cv/re\u0301sume\u0301 (NFD).md", "/cv/résumé.md"]);
     // The three hits, plus the Greek name that only JavaScript can rule out.
     const [{ sql, params }] = queries;
-    expect(db.$client.prepare(sql).all(...params)).toHaveLength(4);
+    expect(db.$client.prepare(sql).all(...params as SQLQueryBindings[])).toHaveLength(4);
 
     expect(await paths("ΣΧΕΔΙΟ")).toEqual(["/cv/Σχέδιο.md"]);
     // % and _ in a query separate words. They are not LIKE wildcards.
@@ -161,12 +152,12 @@ describe("find op", () => {
   });
 
   test("rejects an empty query", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(dispatchOp(ctx, "find", { query: "" })).rejects.toThrow();
   });
 
   test("rejects a query over 256 characters", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await expect(dispatchOp(ctx, "find", { query: "e ".repeat(50_000) })).rejects.toThrow();
     await expect(dispatchOp(ctx, "find", { query: "e".repeat(256) })).resolves.toEqual({ matches: [], total: 0 });
   });

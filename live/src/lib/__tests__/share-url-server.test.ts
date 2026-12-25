@@ -3,8 +3,8 @@ import { createTestConfigDir, createTestContext } from "../../../../packages/cor
 import { createApp } from "../../../../packages/server/src/app.js"
 import { resolveShareUrl } from "../share-url"
 
-function newApp() {
-  const { db, s3 } = createTestContext()
+async function newApp() {
+  const { db, s3 } = await createTestContext()
   return createApp(db, s3)
 }
 
@@ -24,7 +24,8 @@ afterEach(() => {
 })
 
 /** share-create for a file and a folder, through the API, with a private Host. */
-async function shareBoth(app = newApp()) {
+async function shareBoth(server?: ReturnType<typeof createApp>) {
+  const app = server ?? (await newApp())
   const reg = await app.request("/auth/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -65,7 +66,7 @@ test("any AGENT_FS_PUBLIC_URL the server accepts gives copyable links, for both 
     process.env.AGENT_FS_PUBLIC_URL = configured
     let app: ReturnType<typeof createApp>
     try {
-      app = newApp()
+      app = await newApp()
     } catch (err) {
       expect(String(err), configured).toMatch(/Invalid AGENT_FS_PUBLIC_URL/)
       continue

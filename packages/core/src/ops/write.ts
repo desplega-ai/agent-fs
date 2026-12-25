@@ -7,7 +7,7 @@ import {
   getHeadContentHash,
   assertDriveBudget,
 } from "./versioning.js";
-import { detectMimeType } from "./mime.js";
+import { detectMimeType, htmlPageText } from "./mime.js";
 import { ValidationError } from "../errors.js";
 import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
@@ -48,7 +48,7 @@ export async function writeRaw(
   ctx: OpContext,
   params: WriteRawParams
 ): Promise<WriteResult> {
-  requireDriveRole(ctx.db, {
+  await requireDriveRole(ctx.db, {
     userId: ctx.userId,
     driveId: ctx.driveId,
     requiredRole: "editor",
@@ -57,7 +57,7 @@ export async function writeRaw(
   const result = await withSpan(
     "op write-raw",
     () => answerWithin(writeInternal(ctx, params, { maxSize: getMaxUploadBytes() }), params.bytes.byteLength),
-    { attributes: { "agentfs.op": "write-raw" } }
+    { metric: "agentfs.op.duration", attributes: { "agentfs.op": "write-raw" } }
   );
   recordOp("write-raw");
   return result;
@@ -105,7 +105,7 @@ async function writeInternal(
       // bytes: the sweep would then record those over this write, so store it.
       if (currentVersion > 0) {
         const headHash = await getHeadContentHash(ctx, path);
-        if (headHash !== null && headHash === contentHash && !hasStorageIntent(ctx, path)) {
+        if (headHash !== null && headHash === contentHash && !(await hasStorageIntent(ctx, path))) {
           return withLinkWarnings(ctx, params, {
             version: currentVersion,
             path,
@@ -117,11 +117,12 @@ async function writeInternal(
       }
     }
 
-    assertDriveBudget(ctx, size, [path]);
+    const contentType = detectMimeType(path);
+    const page = await htmlPageText(params.indexableText ?? bytes, contentType);
+    await assertDriveBudget(ctx, size, [path]);
 
     return withStorageIntent(ctx, [{ path, op: "write", message: params.message }], async (settle) => {
       // 1. Write to S3
-      const contentType = detectMimeType(path);
       const s3Result = await ctx.s3.putObject(s3Key, bytes, undefined, contentType);
 
       // 2. Create version record and search index
@@ -134,7 +135,7 @@ async function writeInternal(
         etag: s3Result.etag,
         contentType,
         contentHash,
-      }, params.indexableText ?? bytes, settle);
+      }, params.indexableText ?? bytes, settle, page);
 
       return withLinkWarnings(ctx, params, { version, path, size, contentHash, deduped: false });
     });
@@ -146,11 +147,11 @@ async function writeInternal(
  * Runs after the write so a link to the file itself resolves. The field is
  * omitted when there is nothing to report.
  */
-function withLinkWarnings(
+async function withLinkWarnings(
   ctx: OpContext,
   params: WriteRawParams & { indexableText?: string },
   result: WriteResult
-): WriteResult {
+): Promise<WriteResult> {
   if (detectMimeType(result.path) !== "text/markdown") return result;
   let text = params.indexableText;
   if (text === undefined) {
@@ -160,6 +161,6 @@ function withLinkWarnings(
       return result;
     }
   }
-  const warnings = findMissingLinkTargets(ctx, result.path, text);
+  const warnings = await findMissingLinkTargets(ctx, result.path, text);
   return warnings.length > 0 ? { ...result, warnings } : result;
 }

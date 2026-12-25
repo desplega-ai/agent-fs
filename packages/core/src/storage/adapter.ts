@@ -155,9 +155,10 @@ export interface StorageAdapter {
    * `getObject` for a body that goes straight to a client: a large one is never
    * held in memory. The caller reads the stream to its end or cancels it, which
    * ends the storage read. A stream that cannot deliver every byte errors, it
-   * never just ends early.
+   * never just ends early. An op that reads the stream itself passes `prompt`:
+   * then downloads to slow clients cannot use up its storage connections.
    */
-  getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult>;
+  getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult>;
 
   deleteObject(key: string): Promise<void>;
 
@@ -167,10 +168,11 @@ export interface StorageAdapter {
   /**
    * `maxKeys` caps the result at that many objects plus prefixes.
    * `maxDepth` lets adapters skip deeper objects. Callers must still filter the result.
+   * `abortSignal` stops the listing: no further page is read, and the call rejects with its reason.
    */
   listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number },
+    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number; abortSignal?: AbortSignal },
   ): Promise<{ objects: S3Object[]; prefixes: string[] }>;
 
   headObject(key: string): Promise<HeadObjectResult>;

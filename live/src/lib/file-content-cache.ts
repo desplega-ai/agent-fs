@@ -173,6 +173,8 @@ export function fileContentQueryOptions(
     // Every open re-checks the file, so a cached body is only reused when it is
     // exactly the file's current content.
     staleTime: 0,
+    // The app's default is one retry after 1 s, and a missing file would show only after it.
+    retry: false,
     gcTime: CONTENT_GC_MS,
     queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<CachedFileContent> => {
       const cached = queryClient.getQueryData<CachedFileContent>(queryKey)

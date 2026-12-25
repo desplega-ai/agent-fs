@@ -1,6 +1,6 @@
 {
   "name": "@desplega.ai/agent-fs",
-  "version": "0.18.58",
+  "version": "0.18.60",
   "type": "module",
   "description": "Agent-first filesystem backed by S3",
   "license": "MIT",
@@ -38,8 +38,8 @@
     "sqlite-vec-linux-arm64": "^0.1.9",
     "sqlite-vec-linux-x64": "^0.1.9",
     "sqlite-vec-windows-x64": "^0.1.9",
-    "@desplega.ai/agent-fs-fuse-linux-x64": "^0.18.58",
-    "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.58"
+    "@desplega.ai/agent-fs-fuse-linux-x64": "^0.18.60",
+    "@desplega.ai/agent-fs-fuse-linux-arm64": "^0.18.60"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1194.0",
@@ -57,8 +57,10 @@
     "unpdf": "1.9.0",
     "zod": "^3.24.0",
     "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/resources": "~3.1.2",
+    "@opentelemetry/sdk-metrics": "~3.1.2",
     "@opentelemetry/sdk-node": "^0.302.0"
   },
   "devDependencies": {

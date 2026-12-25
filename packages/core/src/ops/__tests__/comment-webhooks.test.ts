@@ -21,7 +21,7 @@ function rawOf(db: DB): Database {
   return (db as unknown as { $client: Database }).$client;
 }
 
-function addSub(
+async function addSub(
   db: DB,
   params: {
     orgId: string;
@@ -30,10 +30,10 @@ function addSub(
     eventTypes?: readonly WebhookEventType[] | string;
     enabled?: boolean;
   }
-): string {
+): Promise<string> {
   const id = crypto.randomUUID();
   const now = new Date();
-  db.insert(schema.webhookSubscriptions)
+  await db.insert(schema.webhookSubscriptions)
     .values({
       id,
       orgId: params.orgId,
@@ -64,8 +64,8 @@ interface Delivery {
   envelope: WebhookEnvelope<CommentWebhookData>;
 }
 
-function deliveries(db: DB, subscriptionId?: string): Delivery[] {
-  const rows = db
+async function deliveries(db: DB, subscriptionId?: string): Promise<Delivery[]> {
+  const rows = await db
     .select()
     .from(schema.webhookDeliveries)
     .where(subscriptionId ? eq(schema.webhookDeliveries.subscriptionId, subscriptionId) : undefined)
@@ -103,24 +103,24 @@ function eventRows(db: DB, type: string, resourceId?: string) {
 }
 
 /** One org with drive A (default) and drive B, users A (owner), B and C on drive A. */
-function fixture() {
-  const base = createTestContext();
+async function fixture() {
+  const base = await createTestContext();
   const { db, ctx } = base;
-  const b = createUser(db, { email: "bee@example.com" }).user;
-  const c = createUser(db, { email: "cee@example.com" }).user;
-  db.update(schema.users).set({ displayName: "Bee" }).where(eq(schema.users.id, b.id)).run();
+  const b = (await createUser(db, { email: "bee@example.com" })).user;
+  const c = (await createUser(db, { email: "cee@example.com" })).user;
+  await db.update(schema.users).set({ displayName: "Bee" }).where(eq(schema.users.id, b.id)).run();
   for (const user of [b, c]) {
-    grantOrgRole(db, { orgId: ctx.orgId, userId: user.id, role: "editor" });
-    grantDriveRole(db, { driveId: ctx.driveId, userId: user.id, role: "editor" });
+    await grantOrgRole(db, { orgId: ctx.orgId, userId: user.id, role: "editor" });
+    await grantDriveRole(db, { driveId: ctx.driveId, userId: user.id, role: "editor" });
   }
-  const driveB = createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
+  const driveB = await createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
   const as = (userId: string): OpContext => ({ ...ctx, userId });
   return { ...base, b, c, driveB, as };
 }
 
 describe("comment webhook outbox", () => {
   test("no subscription: comment ops write no delivery rows and never notify", async () => {
-    const { ctx, db, b } = fixture();
+    const { ctx, db, b } = await fixture();
     let notified = 0;
     const off = onWebhooksEnqueued(() => notified++);
     try {
@@ -129,7 +129,7 @@ describe("comment webhook outbox", () => {
       await commentResolve(ctx, { id: root.id, resolved: true });
       await commentResolve(ctx, { id: root.id, resolved: false });
       await commentDelete(ctx, { id: root.id });
-      expect(deliveries(db)).toEqual([]);
+      expect(await deliveries(db)).toEqual([]);
       expect(notified).toBe(0);
     } finally {
       off();
@@ -137,40 +137,40 @@ describe("comment webhook outbox", () => {
   });
 
   test("scope: drive hook sees its drive only, org hook sees every drive in the org", async () => {
-    const { ctx, db, driveB } = fixture();
-    const other = createUser(db, { email: "other@example.com" }).user;
-    const otherOrg = listUserOrgs(db, other.id)[0].id;
-    const otherDrive = listDrives(db, otherOrg)[0].id;
+    const { ctx, db, driveB } = await fixture();
+    const other = (await createUser(db, { email: "other@example.com" })).user;
+    const otherOrg = (await listUserOrgs(db, other.id))[0].id;
+    const otherDrive = (await listDrives(db, otherOrg))[0].id;
 
-    const driveHook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
-    const driveBHook = addSub(db, { orgId: ctx.orgId, driveId: driveB.id, createdBy: ctx.userId });
-    const orgHook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
-    const otherOrgHook = addSub(db, { orgId: otherOrg, createdBy: other.id });
-    const otherDriveHook = addSub(db, { orgId: otherOrg, driveId: otherDrive, createdBy: other.id });
-    const disabledHook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, enabled: false });
+    const driveHook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const driveBHook = await addSub(db, { orgId: ctx.orgId, driveId: driveB.id, createdBy: ctx.userId });
+    const orgHook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+    const otherOrgHook = await addSub(db, { orgId: otherOrg, createdBy: other.id });
+    const otherDriveHook = await addSub(db, { orgId: otherOrg, driveId: otherDrive, createdBy: other.id });
+    const disabledHook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, enabled: false });
 
     const onA = await commentAdd(ctx, { path: "/a.md", body: "On A" });
     const onB = await commentAdd({ ...ctx, driveId: driveB.id }, { path: "/b.md", body: "On B" });
 
-    expect(deliveries(db, driveHook).map((d) => d.envelope.data.comment.id)).toEqual([onA.id]);
-    expect(deliveries(db, driveBHook).map((d) => d.envelope.data.comment.id)).toEqual([onB.id]);
-    expect(deliveries(db, orgHook).map((d) => d.envelope.data.comment.id)).toEqual([onA.id, onB.id]);
-    expect(deliveries(db, orgHook).map((d) => d.envelope.data.driveId)).toEqual([ctx.driveId, driveB.id]);
-    expect(deliveries(db, otherOrgHook)).toEqual([]);
-    expect(deliveries(db, otherDriveHook)).toEqual([]);
-    expect(deliveries(db, disabledHook)).toEqual([]);
+    expect((await deliveries(db, driveHook)).map((d) => d.envelope.data.comment.id)).toEqual([onA.id]);
+    expect((await deliveries(db, driveBHook)).map((d) => d.envelope.data.comment.id)).toEqual([onB.id]);
+    expect((await deliveries(db, orgHook)).map((d) => d.envelope.data.comment.id)).toEqual([onA.id, onB.id]);
+    expect((await deliveries(db, orgHook)).map((d) => d.envelope.data.driveId)).toEqual([ctx.driveId, driveB.id]);
+    expect(await deliveries(db, otherOrgHook)).toEqual([]);
+    expect(await deliveries(db, otherDriveHook)).toEqual([]);
+    expect(await deliveries(db, disabledHook)).toEqual([]);
 
     // One event fans out to N hooks with the same webhook-id (the events.id).
-    const createdA = eventRows(db, "comment_created", onA.id);
+    const createdA = await eventRows(db, "comment_created", onA.id);
     expect(createdA).toHaveLength(1);
-    const fanOut = deliveries(db).filter((d) => d.envelope.data.comment.id === onA.id);
+    const fanOut = (await deliveries(db)).filter((d) => d.envelope.data.comment.id === onA.id);
     expect(fanOut.map((d) => d.eventId)).toEqual([createdA[0].id, createdA[0].id]);
     expect(new Set(fanOut.map((d) => d.id)).size).toBe(2);
   });
 
   test("delivery row and envelope shape", async () => {
-    const { ctx, db } = fixture();
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db } = await fixture();
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const withUrl = { ...ctx, appUrl: "https://live.example.com" };
     const root = await commentAdd(withUrl, {
       path: "docs/plan.md",
@@ -181,7 +181,7 @@ describe("comment webhook outbox", () => {
     });
     await commentAdd(ctx, { path: "/docs/no-url.md", body: "No url" });
 
-    const [first, second] = deliveries(db, hook);
+    const [first, second] = await deliveries(db, hook);
     expect(first.status).toBe("pending");
     expect(first.attempts).toBe(0);
     expect(first.eventType).toBe("comment.created");
@@ -217,22 +217,22 @@ describe("comment webhook outbox", () => {
   });
 
   test("event-type filter: a mentioned-only hook gets one row per mentioned user", async () => {
-    const { ctx, db, b, c } = fixture();
-    const mentionedOnly = addSub(db, {
+    const { ctx, db, b, c } = await fixture();
+    const mentionedOnly = await addSub(db, {
       orgId: ctx.orgId,
       driveId: ctx.driveId,
       createdBy: ctx.userId,
       eventTypes: ["comment.mentioned"],
     });
-    const all = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const all = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
 
     const root = await commentAdd(ctx, { path: "/m.md", body: "Hi both", mentions: [b.email, c.id] });
 
-    const mentionEvents = eventRows(db, "comment_mention", root.id);
+    const mentionEvents = await eventRows(db, "comment_mention", root.id);
     expect(mentionEvents).toHaveLength(2);
     const eventIdByTarget = new Map(mentionEvents.map((e) => [e.target, e.id]));
 
-    const rows = deliveries(db, mentionedOnly);
+    const rows = await deliveries(db, mentionedOnly);
     expect(rows).toHaveLength(2);
     expect(rows.every((d) => d.eventType === "comment.mentioned")).toBe(true);
     for (const row of rows) {
@@ -247,20 +247,20 @@ describe("comment webhook outbox", () => {
     );
     expect(rows[0].envelope.data.comment.mentions.map((m) => m.id).sort()).toEqual([b.id, c.id].sort());
 
-    const allRows = deliveries(db, all);
+    const allRows = await deliveries(db, all);
     expect(allRows.map((d) => d.eventType).sort()).toEqual([
       "comment.created",
       "comment.mentioned",
       "comment.mentioned",
     ]);
     const created = allRows.find((d) => d.eventType === "comment.created")!;
-    expect(created.eventId).toBe(eventRows(db, "comment_created", root.id)[0].id);
+    expect(created.eventId).toBe((await eventRows(db, "comment_created", root.id))[0].id);
     expect("mentioned" in created.envelope.data).toBe(false);
   });
 
   test("thread participants: root author plus reply authors, minus the actor, in order", async () => {
-    const { ctx, db, b, c, as } = fixture();
-    const hook = addSub(db, {
+    const { ctx, db, b, c, as } = await fixture();
+    const hook = await addSub(db, {
       orgId: ctx.orgId,
       driveId: ctx.driveId,
       createdBy: ctx.userId,
@@ -272,7 +272,7 @@ describe("comment webhook outbox", () => {
     const byA = await commentAdd(ctx, { parentId: root.id, body: "Reply by A" });
     const byC = await commentAdd(as(c.id), { parentId: root.id, body: "Reply by C" });
 
-    const byComment = new Map(deliveries(db, hook).map((d) => [d.envelope.data.comment.id, d.envelope.data]));
+    const byComment = new Map((await deliveries(db, hook)).map((d) => [d.envelope.data.comment.id, d.envelope.data]));
     expect("thread" in byComment.get(root.id)!).toBe(false);
     expect(byComment.get(byA.id)!.thread).toEqual({
       rootId: root.id,
@@ -285,53 +285,53 @@ describe("comment webhook outbox", () => {
   });
 
   test("comment-update writes a comment_updated row and delivery; only new mentions fire", async () => {
-    const { ctx, db, b } = fixture();
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db, b } = await fixture();
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const root = await commentAdd(ctx, { path: "/u.md", body: "Original" });
-    const before = deliveries(db, hook).length;
+    const before = (await deliveries(db, hook)).length;
 
     await commentUpdate(ctx, { id: root.id, body: "Edited" });
-    const updatedEvents = eventRows(db, "comment_updated", root.id);
+    const updatedEvents = await eventRows(db, "comment_updated", root.id);
     expect(updatedEvents).toHaveLength(1);
     expect(JSON.parse(updatedEvents[0].metadata!)).toEqual({ path: "/u.md" });
-    let rows = deliveries(db, hook).slice(before);
+    let rows = (await deliveries(db, hook)).slice(before);
     expect(rows.map((d) => d.eventType)).toEqual(["comment.updated"]);
     expect(rows[0].eventId).toBe(updatedEvents[0].id);
     expect(rows[0].envelope.data.comment.body).toBe("Edited");
 
     await commentUpdate(ctx, { id: root.id, body: "Now mentions B", mentions: [b.email] });
-    rows = deliveries(db, hook).slice(before + 1);
+    rows = (await deliveries(db, hook)).slice(before + 1);
     expect(rows.map((d) => d.eventType)).toEqual(["comment.updated", "comment.mentioned"]);
-    const mentionEvent = eventRows(db, "comment_mention", root.id);
+    const mentionEvent = await eventRows(db, "comment_mention", root.id);
     expect(mentionEvent).toHaveLength(1);
     expect(rows[1].eventId).toBe(mentionEvent[0].id);
     expect(rows[1].envelope.data.mentioned!.id).toBe(b.id);
 
     // Re-saving the same mention adds no comment.mentioned row.
     await commentUpdate(ctx, { id: root.id, body: "Still mentions B", mentions: [b.email] });
-    rows = deliveries(db, hook).slice(before + 3);
+    rows = (await deliveries(db, hook)).slice(before + 3);
     expect(rows.map((d) => d.eventType)).toEqual(["comment.updated"]);
-    expect(eventRows(db, "comment_updated", root.id)).toHaveLength(3);
+    expect(await eventRows(db, "comment_updated", root.id)).toHaveLength(3);
 
     // Removing the mention emits no webhook beyond comment.updated.
     await commentUpdate(ctx, { id: root.id, body: "No mentions", mentions: [] });
-    rows = deliveries(db, hook).slice(before + 4);
+    rows = (await deliveries(db, hook)).slice(before + 4);
     expect(rows.map((d) => d.eventType)).toEqual(["comment.updated"]);
   });
 
   test("resolve, reopen and delete each write one delivery; delete keeps the body", async () => {
-    const { ctx, db, b, as } = fixture();
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db, b, as } = await fixture();
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const root = await commentAdd(ctx, { path: "/r.md", body: "Resolve me" });
     const reply = await commentAdd(as(b.id), { parentId: root.id, body: "Reply" });
-    const start = deliveries(db, hook).length;
+    const start = (await deliveries(db, hook)).length;
 
     await commentResolve(as(b.id), { id: root.id, resolved: true });
     await commentResolve(ctx, { id: root.id, resolved: false });
     await commentDelete(as(b.id), { id: reply.id });
     await commentDelete(ctx, { id: root.id });
 
-    const rows = deliveries(db, hook).slice(start);
+    const rows = (await deliveries(db, hook)).slice(start);
     expect(rows.map((d) => [d.eventType, d.envelope.data.comment.id])).toEqual([
       ["comment.resolved", root.id],
       ["comment.reopened", root.id],
@@ -339,18 +339,18 @@ describe("comment webhook outbox", () => {
       ["comment.deleted", root.id],
     ]);
     const [resolved, reopened, deletedReply, deletedRoot] = rows;
-    expect(resolved.eventId).toBe(eventRows(db, "comment_resolved", root.id)[0].id);
+    expect(resolved.eventId).toBe((await eventRows(db, "comment_resolved", root.id))[0].id);
     expect(resolved.envelope.data.comment.resolved).toBe(true);
     expect(resolved.envelope.data.actor.id).toBe(b.id);
     expect(resolved.envelope.data.comment.author.id).toBe(ctx.userId);
-    expect(reopened.eventId).toBe(eventRows(db, "comment_reopened", root.id)[0].id);
+    expect(reopened.eventId).toBe((await eventRows(db, "comment_reopened", root.id))[0].id);
     expect(reopened.envelope.data.comment.resolved).toBe(false);
     expect(deletedReply.envelope.data.comment.body).toBe("Reply");
     expect(deletedReply.envelope.data.thread!.rootId).toBe(root.id);
     expect(deletedRoot.envelope.data.comment.body).toBe("Resolve me");
-    expect(deletedRoot.eventId).toBe(eventRows(db, "comment_deleted", root.id)[0].id);
+    expect(deletedRoot.eventId).toBe((await eventRows(db, "comment_deleted", root.id))[0].id);
     // Deleting a root emits one event for the root only.
-    expect(eventRows(db, "comment_deleted")).toHaveLength(2);
+    expect(await eventRows(db, "comment_deleted")).toHaveLength(2);
   });
 
   describe("atomicity", () => {
@@ -363,11 +363,11 @@ describe("comment webhook outbox", () => {
     }
 
     test("a failing enqueue rolls back commentDelete and commentResolve", async () => {
-      const { ctx, db, b, as } = fixture();
-      addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+      const { ctx, db, b, as } = await fixture();
+      await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
       const root = await commentAdd(ctx, { path: "/x.md", body: "Root" });
       const reply = await commentAdd(as(b.id), { parentId: root.id, body: "Reply" });
-      const deliveriesBefore = deliveries(db).length;
+      const deliveriesBefore = (await deliveries(db)).length;
 
       rawOf(db).exec(
         "CREATE TRIGGER fail_webhook_enqueue BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'enqueue failed'); END"
@@ -376,19 +376,19 @@ describe("comment webhook outbox", () => {
       const off = onWebhooksEnqueued(() => notified++);
       try {
         await expect(commentDelete(ctx, { id: root.id })).rejects.toThrow("enqueue failed");
-        expect(commentState(db, root.id)!.isDeleted).toBe(false);
-        expect(commentState(db, reply.id)!.isDeleted).toBe(false);
-        expect(eventRows(db, "comment_deleted")).toHaveLength(0);
+        expect((await commentState(db, root.id))!.isDeleted).toBe(false);
+        expect((await commentState(db, reply.id))!.isDeleted).toBe(false);
+        expect(await eventRows(db, "comment_deleted")).toHaveLength(0);
 
         await expect(commentDelete(as(b.id), { id: reply.id })).rejects.toThrow("enqueue failed");
-        expect(commentState(db, reply.id)!.isDeleted).toBe(false);
-        expect(eventRows(db, "comment_deleted")).toHaveLength(0);
+        expect((await commentState(db, reply.id))!.isDeleted).toBe(false);
+        expect(await eventRows(db, "comment_deleted")).toHaveLength(0);
 
         await expect(commentResolve(ctx, { id: root.id, resolved: true })).rejects.toThrow("enqueue failed");
-        expect(commentState(db, root.id)).toEqual({ isDeleted: false, resolved: false, resolvedBy: null });
-        expect(eventRows(db, "comment_resolved")).toHaveLength(0);
+        expect(await commentState(db, root.id)).toEqual({ isDeleted: false, resolved: false, resolvedBy: null });
+        expect(await eventRows(db, "comment_resolved")).toHaveLength(0);
 
-        expect(deliveries(db)).toHaveLength(deliveriesBefore);
+        expect(await deliveries(db)).toHaveLength(deliveriesBefore);
         expect(notified).toBe(0);
       } finally {
         off();
@@ -396,23 +396,23 @@ describe("comment webhook outbox", () => {
     });
 
     test("an unreadable subscription row is skipped and does not block the op", async () => {
-      const { ctx, db } = fixture();
+      const { ctx, db } = await fixture();
       const root = await commentAdd(ctx, { path: "/y.md", body: "Root" });
-      const corrupt = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: "not json" });
-      const healthy = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+      const corrupt = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: "not json" });
+      const healthy = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
 
       const warn = spyOn(console, "warn").mockImplementation(() => {});
       try {
         await commentResolve(ctx, { id: root.id, resolved: true });
-        expect(commentState(db, root.id)!.resolved).toBe(true);
-        expect(eventRows(db, "comment_resolved")).toHaveLength(1);
+        expect((await commentState(db, root.id))!.resolved).toBe(true);
+        expect(await eventRows(db, "comment_resolved")).toHaveLength(1);
 
         await commentDelete(ctx, { id: root.id });
-        expect(commentState(db, root.id)!.isDeleted).toBe(true);
-        expect(eventRows(db, "comment_deleted")).toHaveLength(1);
+        expect((await commentState(db, root.id))!.isDeleted).toBe(true);
+        expect(await eventRows(db, "comment_deleted")).toHaveLength(1);
 
-        expect(deliveries(db, corrupt)).toEqual([]);
-        expect(deliveries(db, healthy).map((d) => d.eventType)).toEqual(["comment.resolved", "comment.deleted"]);
+        expect(await deliveries(db, corrupt)).toEqual([]);
+        expect((await deliveries(db, healthy)).map((d) => d.eventType)).toEqual(["comment.resolved", "comment.deleted"]);
         // Logged once for the row, not once per op.
         const corruptWarnings = warn.mock.calls.filter((args) => String(args[0]).includes(corrupt));
         expect(corruptWarnings).toHaveLength(1);
@@ -423,8 +423,8 @@ describe("comment webhook outbox", () => {
   });
 
   test("a body over the cap is cut with bodyTruncated", async () => {
-    const { ctx, db } = fixture();
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db } = await fixture();
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const long = "x".repeat(BODY_MAX_CHARS + 500);
     await commentAdd(ctx, { path: "/long.md", body: long });
     // A surrogate pair straddling the cut is dropped whole, never split.
@@ -432,7 +432,7 @@ describe("comment webhook outbox", () => {
     await commentAdd(ctx, { path: "/emoji.md", body: emoji });
     await commentAdd(ctx, { path: "/exact.md", body: "z".repeat(BODY_MAX_CHARS) });
 
-    const [cut, emojiCut, exact] = deliveries(db, hook).map((d) => d.envelope.data.comment);
+    const [cut, emojiCut, exact] = (await deliveries(db, hook)).map((d) => d.envelope.data.comment);
     expect(cut.body).toBe("x".repeat(BODY_MAX_CHARS));
     expect(cut.bodyTruncated).toBe(true);
     expect(emojiCut.body).toBe("y".repeat(BODY_MAX_CHARS - 1));
@@ -442,8 +442,8 @@ describe("comment webhook outbox", () => {
   });
 
   test("notifyWebhooksEnqueued fires once per op, after commit", async () => {
-    const { ctx, db, b } = fixture();
-    addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db, b } = await fixture();
+    await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const raw = rawOf(db);
     const calls: boolean[] = [];
     const off = onWebhooksEnqueued(() => calls.push(!raw.inTransaction));
@@ -464,17 +464,17 @@ describe("comment webhook outbox", () => {
   });
 
   test("hooks whose event types do not match write nothing and do not notify", async () => {
-    const { ctx, db } = fixture();
-    addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: ["comment.deleted"] });
+    const { ctx, db } = await fixture();
+    await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: ["comment.deleted"] });
     let notified = 0;
     const off = onWebhooksEnqueued(() => notified++);
     try {
       const root = await commentAdd(ctx, { path: "/q.md", body: "Root" });
       await commentResolve(ctx, { id: root.id, resolved: true });
-      expect(deliveries(db)).toEqual([]);
+      expect(await deliveries(db)).toEqual([]);
       expect(notified).toBe(0);
       await commentDelete(ctx, { id: root.id });
-      expect(deliveries(db).map((d) => d.eventType)).toEqual(["comment.deleted"]);
+      expect((await deliveries(db)).map((d) => d.eventType)).toEqual(["comment.deleted"]);
       expect(notified).toBe(1);
     } finally {
       off();

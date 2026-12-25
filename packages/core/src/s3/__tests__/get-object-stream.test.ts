@@ -34,15 +34,18 @@ async function stub(handler: (req: http.IncomingMessage, res: http.ServerRespons
 /** Shorten the private deadlines. */
 const shorten = (client: AgentS3Client, limits: { chunkWaitMs?: number; deadlineMs?: number }) => Object.assign(client, limits);
 
-/** Serves `SIZE` bytes and counts what left the stub. */
+/** Serves `SIZE` bytes; `seen` is what happened to the latest request, so the dropped first one of a large object does not count. */
 function video() {
+  let requests = 0;
   const seen = { sent: 0, closed: false };
   const handler = (_req: http.IncomingMessage, res: http.ServerResponse) => {
     res.writeHead(200, { "content-length": SIZE, "content-type": "video/mp4", etag: '"v"' });
-    res.on("close", () => { seen.closed = true; });
+    const request = ++requests;
+    Object.assign(seen, { sent: 0, closed: false });
+    res.on("close", () => { if (request === requests) seen.closed = true; });
     Readable.from((function* () {
       for (let i = 0; i < CHUNKS; i++) {
-        seen.sent += CHUNK.length;
+        if (request === requests) seen.sent += CHUNK.length;
         yield CHUNK;
       }
     })()).pipe(res);
@@ -113,13 +116,13 @@ describe("AgentS3Client.getObjectStream", () => {
     await until(() => closed);
   });
 
-  test("a body cut off by storage errors, it never just ends early", async () => {
+  test("a body cut off by storage is an error a caller can retry, it never just ends early", async () => {
     const client = await stub((_req, res) => {
       res.writeHead(200, { "content-length": SIZE });
       res.write(CHUNK, () => res.destroy());
     });
     const body = stream((await client.getObjectStream(KEY)).body);
-    await expect(new Response(body).arrayBuffer()).rejects.toThrow();
+    await expect(new Response(body).arrayBuffer()).rejects.toBeInstanceOf(StorageUnavailableError);
   });
 
   test("a small body is read whole, and a stall in it is an error before any answer", async () => {
@@ -137,6 +140,26 @@ describe("AgentS3Client.getObjectStream", () => {
     stall = true;
     shorten(client, { deadlineMs: 200 });
     await expect(client.getObjectStream(KEY, { start: 2, end: 4 })).rejects.toBeInstanceOf(StorageUnavailableError);
+  });
+
+  test("a small object is answered while large downloads hold every streaming connection", async () => {
+    let open = 0;
+    const large = video().handler;
+    const client = await stub((req, res) => {
+      if (req.url!.includes("small")) return void res.end("ok");
+      open++;
+      res.on("close", () => { open--; });
+      large(req, res);
+    });
+    shorten(client, { deadlineMs: 2000 });
+    // 50 is the AWS SDK's connection cap per client. None of these bodies is read.
+    const paused = await Promise.all(Array.from({ length: 50 }, () => client.getObjectStream(KEY)));
+    await until(() => open === 50);
+
+    expect((await client.getObjectStream("o/drives/d/small.txt")).body).toEqual(new Uint8Array(Buffer.from("ok")));
+
+    await Promise.all(paused.map((got) => stream(got.body).cancel()));
+    await until(() => open === 0);
   });
 
   test("a missing object is NoSuchKey", async () => {

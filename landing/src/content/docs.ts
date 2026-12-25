@@ -1,8 +1,10 @@
+import cliReference from "../../../skills/agent-fs/SKILL.md?raw"
 import apiReference from "../../../docs/api-reference.md?raw"
 import deployment from "../../../docs/deployment.md?raw"
 import fuseCompat from "../../../docs/fuse-compat.md?raw"
 import fuseMount from "../../../docs/fuse-mount.md?raw"
 import fuseTroubleshooting from "../../../docs/fuse-troubleshooting.md?raw"
+import gettingStarted from "../../../docs/getting-started.md?raw"
 import mcpSetup from "../../../docs/mcp-setup.md?raw"
 import mountingOverview from "../../../docs/mounting/README.md?raw"
 import mountingE2b from "../../../docs/mounting/e2b.md?raw"
@@ -19,6 +21,9 @@ export type DocEntry = DocMetadata & {
 }
 
 const MARKDOWN_BY_SLUG: Record<string, string> = {
+  "getting-started": gettingStarted,
+  // The skill file's frontmatter is for agents that load it, not for readers.
+  cli: cliReference.replace(/^---[\s\S]*?\n---\n+/, ""),
   "api-reference": apiReference,
   "mcp-setup": mcpSetup,
   deployment,

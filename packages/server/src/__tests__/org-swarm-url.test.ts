@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll } from "bun:test";
 import { Database } from "bun:sqlite";
-import { acceptInviteAsInvitee, createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
-import { runMigrations } from "../../../core/src/db/migrate.js";
+import { acceptInviteAsInvitee, createTestDb, MockS3Client, onPostgres } from "../../../core/src/test-utils.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
 import { createApp } from "../app.js";
 import type { DB } from "@/core";
 
@@ -33,7 +33,7 @@ async function register(email: string) {
 /** Inviting an existing account is pending until they accept: accept as them. */
 async function acceptAsInvitee(res: Response) {
   const body = await res.clone().json();
-  if (body.status === "pending") acceptInviteAsInvitee(db, body.token);
+  if (body.status === "pending") await acceptInviteAsInvitee(db, body.token);
 }
 
 /** An org owned by `admin` with `memberEmail` invited at `role` (and accepted). */
@@ -199,7 +199,7 @@ describe("GET /orgs/:orgId/public", () => {
 });
 
 describe("orgs.swarm_url migration", () => {
-  test("adds the column to an older database, once", () => {
+  test.skipIf(onPostgres)("adds the column to an older database, once", () => {
     const sqlite = new Database(":memory:");
     // Every table runMigrations reads, in the shape before this column.
     sqlite.exec(`

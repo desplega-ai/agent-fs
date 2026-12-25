@@ -28,7 +28,7 @@ kill_timeout = 10
   initial_size = '1gb'
   auto_extend_size_threshold = 80
   auto_extend_size_increment = '1gb'
-  auto_extend_size_limit = '10gb'
+  auto_extend_size_limit = '20gb'
 
 # Raw TCP: Fly forwards bytes and Caddy in the machine does TLS (docker/fly/Caddyfile).
 # Fly's edge TLS offers only X25519 key exchange and a P-256 cert; Caddy offers

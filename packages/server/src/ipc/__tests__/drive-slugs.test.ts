@@ -7,7 +7,7 @@
 // drives must not silently pick one of them.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createTestDb, MockS3Client } from "../../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../../core/src/test-utils.js";
 import { createDrive, createOrg, createUser, inviteToOrg, listUserOrgs } from "../../../../core/src/index.js";
 import { dispatchIpc, type IpcContext } from "../handlers.js";
 
@@ -24,16 +24,16 @@ let otherEngId: string;
 let teamEngId: string;
 let teamOnlyId: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = createTestDb();
-  const user = createUser(db, { email: "member@example.com" });
-  personalOrgId = listUserOrgs(db, user.user.id)[0].id;
+  const user = await createUser(db, { email: "member@example.com" });
+  personalOrgId = (await listUserOrgs(db, user.user.id))[0].id;
 
   // Another account's org with a drive named "eng"; the user gets editor on it.
-  const other = createUser(db, { email: "other@example.com" });
-  const otherOrg = createOrg(db, { name: "other-team", userId: other.user.id });
-  otherEngId = createDrive(db, { orgId: otherOrg.id, name: "eng", creatorUserId: other.user.id }).id;
-  inviteToOrg(db, {
+  const other = await createUser(db, { email: "other@example.com" });
+  const otherOrg = await createOrg(db, { name: "other-team", userId: other.user.id });
+  otherEngId = (await createDrive(db, { orgId: otherOrg.id, name: "eng", creatorUserId: other.user.id })).id;
+  await inviteToOrg(db, {
     orgId: otherOrg.id,
     email: "member@example.com",
     role: "viewer",
@@ -41,9 +41,9 @@ beforeEach(() => {
   });
 
   // The user's own team org, also with an "eng" drive, plus a uniquely named one.
-  const team = createOrg(db, { name: "my-team", userId: user.user.id });
-  teamEngId = createDrive(db, { orgId: team.id, name: "eng", creatorUserId: user.user.id }).id;
-  teamOnlyId = createDrive(db, { orgId: team.id, name: "team-only", creatorUserId: user.user.id }).id;
+  const team = await createOrg(db, { name: "my-team", userId: user.user.id });
+  teamEngId = (await createDrive(db, { orgId: team.id, name: "eng", creatorUserId: user.user.id })).id;
+  teamOnlyId = (await createDrive(db, { orgId: team.id, name: "team-only", creatorUserId: user.user.id })).id;
 
   ctx = {
     db,
@@ -53,9 +53,7 @@ beforeEach(() => {
   };
 });
 
-afterEach(() => {
-  db.$client.close();
-});
+afterEach(() => db.close());
 
 async function listDrives(): Promise<Listed[]> {
   const resp: any = await dispatchIpc(ctx, { op: "list_drives" });
@@ -64,9 +62,9 @@ async function listDrives(): Promise<Listed[]> {
 }
 
 /** Drive ids that hold a version of `path`. */
-function drivesWithPath(path: string): string[] {
+async function drivesWithPath(path: string): Promise<string[]> {
   return (
-    db.$client.prepare("SELECT DISTINCT drive_id FROM file_versions WHERE path = ?").all(path) as Array<{
+    await rawDb(db).prepare("SELECT DISTINCT drive_id FROM file_versions WHERE path = ?").all(path) as Array<{
       drive_id: string;
     }>
   ).map((r) => r.drive_id);
@@ -76,11 +74,11 @@ describe("IPC drive slugs with same-named drives", () => {
   test("control: a drive id and a unique drive name resolve to that drive", async () => {
     const byId: any = await dispatchIpc(ctx, { op: "create_file", drive: teamEngId, path: "/by-id.txt" });
     expect(byId.error).toBeUndefined();
-    expect(drivesWithPath("/by-id.txt")).toEqual([teamEngId]);
+    expect(await drivesWithPath("/by-id.txt")).toEqual([teamEngId]);
 
     const byName: any = await dispatchIpc(ctx, { op: "create_file", drive: "team-only", path: "/by-name.txt" });
     expect(byName.error).toBeUndefined();
-    expect(drivesWithPath("/by-name.txt")).toEqual([teamOnlyId]);
+    expect(await drivesWithPath("/by-name.txt")).toEqual([teamOnlyId]);
   });
 
   test("every listed slug is unique and addresses its own drive", async () => {
@@ -92,14 +90,14 @@ describe("IPC drive slugs with same-named drives", () => {
       const path = `/probe-${d.id}.txt`;
       const resp: any = await dispatchIpc(ctx, { op: "create_file", drive: d.slug, path });
       expect(resp.error).toBeUndefined();
-      expect(drivesWithPath(path)).toEqual([d.id]);
+      expect(await drivesWithPath(path)).toEqual([d.id]);
     }
   });
 
   test("a bare name shared by several drives is rejected, not routed to one of them", async () => {
     const resp: any = await dispatchIpc(ctx, { op: "create_file", drive: "eng", path: "/ambiguous.txt" });
     expect(resp.error?.code).toBe("NOT_FOUND");
-    expect(drivesWithPath("/ambiguous.txt")).toEqual([]);
+    expect(await drivesWithPath("/ambiguous.txt")).toEqual([]);
   });
 
   test("default_drive_slug addresses the personal org's default drive", async () => {
@@ -111,6 +109,6 @@ describe("IPC drive slugs with same-named drives", () => {
 
     const write: any = await dispatchIpc(ctx, { op: "create_file", drive: slug, path: "/current.txt" });
     expect(write.error).toBeUndefined();
-    expect(drivesWithPath("/current.txt")).toEqual([target!.id]);
+    expect(await drivesWithPath("/current.txt")).toEqual([target!.id]);
   });
 });

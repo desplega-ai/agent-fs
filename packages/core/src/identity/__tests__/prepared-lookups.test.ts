@@ -8,10 +8,10 @@ import { createUser } from "../users.js";
 
 const { driveMembers, drives } = schema;
 
-function setup(email = "a@example.test") {
+async function setup(email = "a@example.test") {
   const db = createDatabase(":memory:");
-  const { user } = createUser(db, { email });
-  const { driveId, orgId } = resolveContext(db, { userId: user.id });
+  const { user } = await createUser(db, { email });
+  const { driveId, orgId } = await resolveContext(db, { userId: user.id });
   return { db, userId: user.id, driveId, orgId };
 }
 
@@ -19,54 +19,53 @@ const setRole = (db: DB, driveId: string, role: "viewer" | "editor" | "admin") =
   db.update(driveMembers).set({ role }).where(eq(driveMembers.driveId, driveId)).run();
 
 describe("per-request identity lookups", () => {
-  test("build and compile their SQL once per connection", () => {
-    const { db, userId, driveId, orgId } = setup();
-    resolveContext(db, { userId, orgId, driveId });
-    resolveContext(db, { userId, orgId });
+  test("build and compile their SQL once per connection", async () => {
+    const { db, userId, driveId, orgId } = await setup();
+    await resolveContext(db, { userId, orgId, driveId });
+    await resolveContext(db, { userId, orgId });
     const compile = spyOn((db as any).$client as Database, "prepare");
-    expect(resolveContext(db, { userId, orgId, driveId }).role).toBe("admin");
-    expect(resolveContext(db, { userId, orgId })).toEqual({ orgId, driveId, role: "admin" });
-    expect(() => resolveContext(db, { userId: "nobody", orgId, driveId })).toThrow("Drive not found");
-    expect(() => resolveContext(db, { userId, orgId, driveId: "missing" })).toThrow("Drive not found");
+    expect((await resolveContext(db, { userId, orgId, driveId })).role).toBe("admin");
+    expect(await resolveContext(db, { userId, orgId })).toEqual({ orgId, driveId, role: "admin" });
+    await expect(resolveContext(db, { userId: "nobody", orgId, driveId })).rejects.toThrow("Drive not found");
+    await expect(resolveContext(db, { userId, orgId, driveId: "missing" })).rejects.toThrow("Drive not found");
     expect(compile).not.toHaveBeenCalled();
     compile.mockRestore();
   });
 
-  test("see a role change, a removed member and a moved drive at once", () => {
-    const { db, userId, driveId, orgId } = setup();
-    expect(getUserDriveRole(db, userId, driveId)).toBe("admin");
-    setRole(db, driveId, "viewer");
-    expect(resolveContext(db, { userId, orgId, driveId }).role).toBe("viewer");
+  test("see a role change, a removed member and a moved drive at once", async () => {
+    const { db, userId, driveId, orgId } = await setup();
+    expect(await getUserDriveRole(db, userId, driveId)).toBe("admin");
+    await setRole(db, driveId, "viewer");
+    expect((await resolveContext(db, { userId, orgId, driveId })).role).toBe("viewer");
 
-    db.delete(driveMembers).where(and(eq(driveMembers.driveId, driveId), eq(driveMembers.userId, userId))).run();
-    expect(getUserDriveRole(db, userId, driveId)).toBeNull();
-    expect(() => resolveContext(db, { userId, orgId, driveId })).toThrow("Drive not found");
+    await db.delete(driveMembers).where(and(eq(driveMembers.driveId, driveId), eq(driveMembers.userId, userId))).run();
+    expect(await getUserDriveRole(db, userId, driveId)).toBeNull();
+    await expect(resolveContext(db, { userId, orgId, driveId })).rejects.toThrow("Drive not found");
 
-    const other = createUser(db, { email: "b@example.test" }).user.id;
-    const otherOrg = resolveContext(db, { userId: other }).orgId;
-    expect(assertDriveInOrg(db, { driveId, orgId }).id).toBe(driveId);
-    db.update(drives).set({ orgId: otherOrg }).where(eq(drives.id, driveId)).run();
-    expect(() => assertDriveInOrg(db, { driveId, orgId })).toThrow("Drive not found in org");
+    const other = (await createUser(db, { email: "b@example.test" })).user.id;
+    const otherOrg = (await resolveContext(db, { userId: other })).orgId;
+    expect((await assertDriveInOrg(db, { driveId, orgId })).id).toBe(driveId);
+    await db.update(drives).set({ orgId: otherOrg }).where(eq(drives.id, driveId)).run();
+    await expect(assertDriveInOrg(db, { driveId, orgId })).rejects.toThrow("Drive not found in org");
   });
 
-  test("never answer from another database", () => {
-    const one = setup();
-    const two = setup();
-    expect(getUserDriveRole(one.db, one.userId, one.driveId)).toBe("admin");
-    expect(getUserDriveRole(two.db, one.userId, one.driveId)).toBeNull();
-    expect(getUserDriveRole(two.db, two.userId, two.driveId)).toBe("admin");
+  test("never answer from another database", async () => {
+    const one = await setup();
+    const two = await setup();
+    expect(await getUserDriveRole(one.db, one.userId, one.driveId)).toBe("admin");
+    expect(await getUserDriveRole(two.db, one.userId, one.driveId)).toBeNull();
+    expect(await getUserDriveRole(two.db, two.userId, two.driveId)).toBe("admin");
   });
 
-  test("read inside a transaction what that transaction wrote", () => {
-    const { db, userId, driveId } = setup();
-    expect(getUserDriveRole(db, userId, driveId)).toBe("admin");
-    expect(() =>
-      db.transaction((tx) => {
-        setRole(tx as unknown as DB, driveId, "viewer");
-        expect(getUserDriveRole(tx as unknown as DB, userId, driveId)).toBe("viewer");
+  test("read inside a transaction what that transaction wrote", async () => {
+    const { db, userId, driveId } = await setup();
+    expect(await getUserDriveRole(db, userId, driveId)).toBe("admin");
+    await expect(db.transaction(async (tx) => {
+        await setRole(tx as unknown as DB, driveId, "viewer");
+        expect(await getUserDriveRole(tx as unknown as DB, userId, driveId)).toBe("viewer");
         throw new Error("stop");
       })
-    ).toThrow("stop");
-    expect(getUserDriveRole(db, userId, driveId)).toBe("admin");
+    ).rejects.toThrow("stop");
+    expect(await getUserDriveRole(db, userId, driveId)).toBe("admin");
   });
 });

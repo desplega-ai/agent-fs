@@ -80,6 +80,17 @@ export interface HtmlText {
   noindex: boolean;
 }
 
+/** How long the parser may run before other requests get a turn, and the most input it gets at a time. */
+const SLICE_MS = 10;
+const SLICE_BYTES = 8 * 1024;
+/** Collected text is cleaned up in pieces of about this many characters. */
+const PIECE_CHARS = 64 * 1024;
+
+/** One space per run of spaces, and none next to a line break or tab. */
+function cleanSpaces(text: string): string {
+  return text.replace(/[^\S\n\t]+/g, " ").replace(/ ?([\n\t]) ?/g, "$1");
+}
+
 /**
  * The text of an HTML page, with a `noindex` flag.
  *
@@ -88,22 +99,39 @@ export interface HtmlText {
  * elements and `<br>` become line breaks and table cells are separated by a
  * tab. `alt` and `title` attributes are kept, as is the text inside inline SVG.
  * A page the parser rejects gives empty text, like a PDF that cannot be read.
+ *
+ * A 10 MB page takes seconds, so the parser gets it in slices and the event
+ * loop runs in between.
  */
-export function extractHtmlText(html: string): HtmlText {
-  const out: string[] = [];
+export async function extractHtmlText(html: string): Promise<HtmlText> {
+  const done: string[] = [];
+  let out: string[] = [];
+  let outChars = 0;
   let pendingBreak = 0;
   let skipDepth = 0;
   let preDepth = 0;
   let noindex = false;
+  // The text node being read: decoded text not in `out` yet, whether the node had a word so far, and text to decode.
   let node = "";
+  let nodeHasWord = false;
+  let rest = "";
 
   const addText = (raw: string) => {
+    if (outChars > PIECE_CHARS) {
+      // Cut behind a word: the clean-up must see each run of whitespace whole.
+      const piece = out.join("");
+      const words = piece.trimEnd();
+      done.push(cleanSpaces(words));
+      out = [piece.slice(words.length)];
+      outChars = 0;
+    }
     const text = preDepth > 0 ? raw : raw.replace(/\s+/g, " ");
     if (text.trim() === "") {
       // Whitespace between inline elements still separates their words.
-      if (text !== "" && pendingBreak === 0 && out.length > 0) out.push(" ");
+      if (text !== "" && pendingBreak === 0 && out.length > 0) out.push(nodeHasWord ? text : " ");
       return;
     }
+    outChars += text.length;
     if (out.length > 0 && pendingBreak > 0) out.push(pendingBreak === CELL ? "\t" : pendingBreak === 1 ? "\n" : "\n\n");
     pendingBreak = 0;
     out.push(text);
@@ -156,28 +184,57 @@ export function extractHtmlText(html: string): HtmlText {
     })
     .onDocument({
       text(chunk) {
-        // The parser splits one text node across chunks, sometimes inside a character reference.
         // Text inside a dropped element, such as a long script, is not kept at all.
-        if (skipDepth === 0) node += chunk.text;
-        if (!chunk.lastInTextNode) return;
-        const text = node;
-        node = "";
-        if (skipDepth === 0) addText(decodeHtmlEntities(text));
+        if (skipDepth > 0) return;
+        // The parser splits one text node across chunks, sometimes inside a character
+        // reference. Decode up to the last space or `;`: no reference goes on after one.
+        const cut = chunk.lastInTextNode ? chunk.text.length
+          : Math.max(chunk.text.lastIndexOf(" "), chunk.text.lastIndexOf(";")) + 1;
+        if (cut > 0 || chunk.lastInTextNode) {
+          const decoded = decodeHtmlEntities(rest + chunk.text.slice(0, cut));
+          node += decoded;
+          nodeHasWord ||= /\S/.test(decoded);
+          rest = "";
+        }
+        rest += chunk.text.slice(cut);
+        if (chunk.lastInTextNode || (nodeHasWord && node.length > PIECE_CHARS)) {
+          addText(node);
+          node = "";
+        }
+        if (chunk.lastInTextNode) nodeHasWord = false;
       },
     });
 
+  const bytes = new TextEncoder().encode(html);
+  let offset = 0;
+  let size = SLICE_BYTES;
+  let started = performance.now();
+  let turnEnd = started + SLICE_MS;
+  const slices = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const now = performance.now();
+      // Badly nested tags cost far more per byte, so a slow slice makes the next one smaller.
+      size = now - started > SLICE_MS ? Math.max(size >> 1, 64) : Math.min(size * 2, SLICE_BYTES);
+      if (now > turnEnd) {
+        await new Promise((resolve) => setImmediate(resolve));
+        turnEnd = performance.now() + SLICE_MS;
+      }
+      started = performance.now();
+      if (offset >= bytes.length) controller.close();
+      else controller.enqueue(bytes.subarray(offset, (offset += size)));
+    },
+  });
+
   try {
-    rewriter.transform(html);
+    if (bytes.length <= SLICE_BYTES) rewriter.transform(html);
+    // The page comes back unchanged. Reading it is what drives the parser.
+    else for await (const _ of rewriter.transform(new Response(slices)).body!);
   } catch (err) {
     const message = String(err instanceof Error ? err.message : err).replace(/[\r\n]+/g, " ");
     console.error(`[agent-fs] HTML text extraction failed: ${message}`);
     return { text: "", noindex };
   }
 
-  const text = out
-    .join("")
-    .replace(/[^\S\n\t]+/g, " ")
-    .replace(/ ?([\n\t]) ?/g, "$1")
-    .trim();
-  return { text, noindex };
+  done.push(cleanSpaces(out.join("")));
+  return { text: done.join("").trim(), noindex };
 }

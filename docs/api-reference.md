@@ -38,14 +38,14 @@ Health check. No auth required.
 
 ```bash
 curl http://localhost:7433/health
-# {"ok":true,"version":"0.1.1"}
+# {"ok":true,"version":"<version>","maxUploadBytes":104857600,"features":["share-links", ...]}
 ```
 
 ### `GET /ready`
 
 Readiness check. No auth required. Like `/health`, and also checks that the storage backend answers (cached for 5 s). `200 {"ok":true,"storage":"ok"}`, or `503 {"ok":false,"storage":"unavailable"}` while storage is down. Use `/health` for liveness and `/ready` to decide whether to route traffic.
 
-When storage is unreachable or does not answer within 15 s (plus 1 s per MiB of body), a request fails with `503 {"error":"STORAGE_UNAVAILABLE","retryable":true}` and a `Retry-After` header, never a bare `500`. A write that got this error is not cancelled: it may still be applied, and the server then records it as usual.
+When storage is unreachable or does not answer within 15 s (plus 1 s per MiB of body, plus up to 30 s in which the server itself was too busy to read the answer), a request fails with `503 {"error":"STORAGE_UNAVAILABLE","retryable":true}` and a `Retry-After` header, never a bare `500`. A write that got this error is not cancelled: it may still be applied, and the server then records it as usual.
 
 ### `POST /auth/register`
 
@@ -113,6 +113,30 @@ An org can name the agent-swarm dashboard it trusts for sign-in. When a browser 
 - `swarmUrl` must be an absolute `http` or `https` URL without credentials, query or fragment (max 2048 characters). A trailing slash is dropped. Anything else gets `400 {"error":"VALIDATION_ERROR","field":"swarmUrl"}`. Members below admin get 403, non-members 404. Sending the stored value again changes nothing, so a swarm can set it on every boot.
 - `GET /orgs/{orgId}/public` sits before authentication with a per-IP limit of 120 requests per minute. It returns only `swarmUrl`. An unknown org gets the same `{"swarmUrl":null}` as an org without one.
 
+### Orgs, drives and members
+
+Drive member routes need drive `admin`, or `admin` of the owning org.
+
+| Method | Path | Who | Body | Response |
+|---|---|---|---|---|
+| `GET` | `/orgs` | self | none | `{"orgs":[...]}` with your `role` in each |
+| `POST` | `/orgs` | self | `{"name":"acme"}` | `201` with the new org |
+| `POST` | `/orgs/{orgId}/drives` | org admin | `{"name":"notes"}` | `201` with the new drive; you are its admin |
+| `POST` | `/orgs/{orgId}/members/invite` | org admin | `{"email","role","drives"?:[{"driveId","role"?}]}` | `{"ok":true,"status",...}`. `status: "pending"` carries `token`, and `acceptUrl` when the server has `AGENT_FS_APP_URL` |
+| `GET` | `/orgs/{orgId}/invites` | org admin | none | `{"invites":[...]}` |
+| `DELETE` | `/orgs/{orgId}/invites/{inviteId}` | org admin | none | `{"ok":true}` |
+| `GET` | `/orgs/{orgId}/members` | org admin | none | `{"members":[...]}` |
+| `PATCH` | `/orgs/{orgId}/members/{userId}` | org admin | `{"role":"editor"}` | `{"ok":true}` |
+| `DELETE` | `/orgs/{orgId}/members/{userId}` | org admin | none | `{"ok":true}` |
+| `GET` | `/orgs/{orgId}/drives/{driveId}/members` | drive admin | none | `{"members":[...]}` |
+| `POST` | `/orgs/{orgId}/drives/{driveId}/members` | drive admin | `{"email" or "userId","role"}` | `201` when added, `200` when already a member |
+| `PATCH` | `/orgs/{orgId}/drives/{driveId}/members/{userId}` | drive admin | `{"role":"viewer"}` | `{"ok":true}` |
+| `DELETE` | `/orgs/{orgId}/drives/{driveId}/members/{userId}` | drive admin | none | `{"ok":true}` |
+| `GET` | `/invites/{token}` | anyone (no key) | none | Preview of a pending invite |
+| `POST` | `/invites/{token}/accept` | the invited account | none | `{"ok":true,...}` |
+
+The live UI also uses `GET /orgs/{orgId}/drives/{driveId}/events` (change stream) and the `presence` routes under the same prefix. See the [OpenAPI spec](./openapi.json).
+
 ### `GET /orgs/{orgId}/drives`
 
 Returns drives where the caller has explicit membership. The caller must also belong to the org.
@@ -167,7 +191,7 @@ Import either into [Swagger Editor](https://editor.swagger.io) or [Scalar](https
 
 ### Raw file bytes
 
-Use the raw file route for binary-safe uploads and downloads:
+`GET` and `PUT /orgs/{orgId}/drives/{driveId}/files/{path}/raw` are the binary-safe way to download and upload:
 
 ```bash
 curl -X PUT http://localhost:7433/orgs/<orgId>/drives/<driveId>/files/assets/logo.png/raw \
@@ -220,21 +244,24 @@ The `signed-url` op is viewer-accessible and RBAC is checked **only at generatio
 
 ## Operations
 
-All operations are dispatched through `POST /orgs/{orgId}/ops`. Each expects `{"op": "<name>", ...params}`.
+All operations are dispatched through `POST /orgs/{orgId}/ops`. Each expects `{"op": "<name>", ...params}`. Errors come back as `{"error": "<CODE>", "message": "...", "suggestion"?: "..."}`.
 
 | Category | Operations |
 |----------|-----------|
 | **Content** | `write`, `cat`, `edit`, `append`, `tail` |
-| **Navigation** | `ls`, `stat`, `tree`, `glob`, `find` |
+| **Large uploads** (over the raw limit, S3 only) | `upload-start`, `upload-part-url`, `upload-finish`, `upload-abort` |
+| **Navigation** | `ls`, `stat`, `reveal`, `tree`, `glob`, `find` |
 | **File Management** | `rm`, `mv`, `cp` |
 | **Version Control** | `log`, `diff`, `revert` |
-| **Search** | `grep`, `fts`, `search` |
+| **Search** | `grep`, `fts`, `search`, `vec-search` |
+| **SQL** | `sql` (see [SQL queries](./sql.md)) |
 | **Maintenance** | `recent`, `reindex` |
-| **Comments** | `comment-add`, `comment-list` (supports `pathPrefix`), `comment-get`, `comment-update`, `comment-delete`, `comment-resolve` |
+| **Comments** | `comment-add`, `comment-list` (supports `pathPrefix`), `comment-get`, `comment-update`, `comment-delete`, `comment-resolve` (`resolved: false` reopens) |
+| **Comment notifications** | `comment-notification-list`, `comment-notification-read` |
 | **Drive Members** | `drive-members` |
 | **Favorites** | `favorite-add`, `favorite-remove`, `favorite-list` (per user, see below) |
 | **Sharing** | `signed-url`, `share-create` (a file gets a `/share/{token}` page, a folder gets a `/site/{token}/` HTML site), `share-revoke`, `share-list` |
-| **Webhooks** | `webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries`, `webhook-redeliver` (signed comment events, see below) |
+| **Webhooks** | `webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries`, `webhook-redeliver` (signed comment and file events, see below) |
 
 **Favorites.** Each user stars files and folders for themselves: `favorite-add {path}`, `favorite-remove {path}` and `favorite-list {}`. The user is always the one the API key belongs to; the ops take no user id, and one user never sees another's favorites. Favorites are kept per drive and need viewer role. `favorite-add` returns `404` for a path that does not exist. Moving or renaming a file moves every user's star with it, deleting a file removes the stars on it, and a folder's star is removed once the folder is gone. Servers that support favorites list `favorites` in the `/health` `features` array.
 

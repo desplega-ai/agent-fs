@@ -1,6 +1,17 @@
 import type { EmbeddingProvider } from "./provider.js";
 import type { AgentFSConfig } from "../../config.js";
 import type { TransformersResult } from "./embeddinggemma.js";
+import { traceMethods } from "../../otel.js";
+
+/** `provider` with its calls traced. Counts only, never the text. */
+export function traceEmbeddingProvider(provider: EmbeddingProvider): EmbeddingProvider {
+  const inputs = ([texts]: any[]) => ({ "agentfs.embedding.inputs": texts.length });
+  return traceMethods(provider, "embedding", "agentfs.embedding.call.duration", {
+    embedQuery: () => ({ "agentfs.embedding.inputs": 1 }),
+    embedDocuments: inputs,
+    embedParts: inputs,
+  }, { "agentfs.embedding.provider": provider.name });
+}
 
 export const NOMIC_MODEL = "nomic-embed-text-v1.5";
 export const EMBEDDINGGEMMA_MODEL = "embeddinggemma-2";

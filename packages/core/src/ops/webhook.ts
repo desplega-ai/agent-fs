@@ -6,8 +6,8 @@
 // org admin (org hooks) through authorizeWebhookScope / getScopedSubscription
 // (getScopedDelivery for a delivery, on its hook's scope).
 
-import { and, asc, count, desc, eq, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import { and, asc, count, desc, eq, isNull, lt, lte, ne, or } from "drizzle-orm";
+import { creationOrder, schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { EditConflictError, ValidationError } from "../errors.js";
 import { getUserOrgRole, requireDriveAdmin } from "../identity/rbac.js";
@@ -33,7 +33,7 @@ import {
   authorizeWebhookScope,
   deleteSubscription,
   disableSubscription,
-  FAIL_LEFTOVERS_SQL,
+  failLeftoversSql,
   failPendingDeliveries,
   getScopedSubscription,
   isDisabled,
@@ -101,8 +101,8 @@ export interface WebhookTestResult {
 
 const subs = schema.webhookSubscriptions;
 
-function getRow(db: DB, id: string): WebhookSubscriptionRow {
-  return db.select().from(subs).where(eq(subs.id, id)).get()!;
+async function getRow(db: DB, id: string): Promise<WebhookSubscriptionRow> {
+  return (await db.select().from(subs).where(eq(subs.id, id)).get())!;
 }
 
 function normalizeDescription(description: string | undefined): string | null {
@@ -141,25 +141,25 @@ export async function webhookCreate(
   params: WebhookCreateParams
 ): Promise<PublicWebhook & { secret: string }> {
   const scope = params.scope ?? "drive";
-  authorizeWebhookScope(ctx, scope);
+  await authorizeWebhookScope(ctx, scope);
   await assertWebhookUrl(params.url);
   const pathPrefix = normalizeWebhookPathPrefix(params.pathPrefix);
 
   const secret = generateWebhookSecret();
   // Resolve the key before inserting: with no rows yet it may auto-generate.
-  const secretCiphertext = encryptSecret(secret, getWebhookSecretKey(ctx.db));
+  const secretCiphertext = encryptSecret(secret, await getWebhookSecretKey(ctx.db));
   const id = crypto.randomUUID();
   const now = new Date();
 
-  ctx.db.transaction((tx) => {
-    const existing = tx.select({ n: count() }).from(subs).where(eq(subs.orgId, ctx.orgId)).get()?.n ?? 0;
+  await ctx.db.transaction(async (tx) => {
+    const existing = (await tx.select({ n: count() }).from(subs).where(eq(subs.orgId, ctx.orgId)).get())?.n ?? 0;
     if (existing >= MAX_SUBSCRIPTIONS_PER_ORG) {
       throw new ValidationError(
         `This org already has ${existing} webhooks; the limit is ${MAX_SUBSCRIPTIONS_PER_ORG}`,
         { suggestion: "Delete an unused webhook with webhook-delete first" }
       );
     }
-    tx.insert(subs)
+    await tx.insert(subs)
       .values({
         id,
         orgId: ctx.orgId,
@@ -177,7 +177,7 @@ export async function webhookCreate(
       .run();
   });
 
-  return { ...toPublic(getRow(ctx.db, id)), secret };
+  return { ...toPublic(await getRow(ctx.db, id)), secret };
 }
 
 export async function webhookList(
@@ -188,24 +188,24 @@ export async function webhookList(
   let includeDrive = false;
   let includeOrg = false;
   if (scope === "drive" || scope === "org") {
-    authorizeWebhookScope(ctx, scope);
+    await authorizeWebhookScope(ctx, scope);
     includeDrive = scope === "drive";
     includeOrg = scope === "org";
   } else {
     // A drive admin sees this drive's hooks; an org admin (who always passes
     // the drive check too) also sees the org's.
-    requireDriveAdmin(ctx.db, { userId: ctx.userId, driveId: ctx.driveId });
+    await requireDriveAdmin(ctx.db, { userId: ctx.userId, driveId: ctx.driveId });
     includeDrive = true;
-    includeOrg = getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin";
+    includeOrg = await getUserOrgRole(ctx.db, ctx.userId, ctx.orgId) === "admin";
   }
 
   // Ids are random UUIDs, so hooks created in the same millisecond would list in
   // random order; rowid breaks the tie in insertion order.
-  const order = [asc(subs.createdAt), asc(sql`rowid`)] as const;
+  const order = [asc(subs.createdAt), asc(creationOrder(subs))] as const;
   const rows: WebhookSubscriptionRow[] = [];
   if (includeOrg) {
     rows.push(
-      ...ctx.db.select().from(subs)
+      ...await ctx.db.select().from(subs)
         .where(and(eq(subs.orgId, ctx.orgId), isNull(subs.driveId)))
         .orderBy(...order)
         .all()
@@ -213,7 +213,7 @@ export async function webhookList(
   }
   if (includeDrive) {
     rows.push(
-      ...ctx.db.select().from(subs)
+      ...await ctx.db.select().from(subs)
         .where(and(eq(subs.orgId, ctx.orgId), eq(subs.driveId, ctx.driveId)))
         .orderBy(...order)
         .all()
@@ -226,7 +226,7 @@ export async function webhookUpdate(
   ctx: OpContext,
   params: WebhookUpdateParams
 ): Promise<PublicWebhook & { secret?: string }> {
-  const row = getScopedSubscription(ctx, params.id);
+  const row = await getScopedSubscription(ctx, params.id);
   if (params.url !== undefined) await assertWebhookUrl(params.url);
   const pathPrefix =
     params.pathPrefix !== undefined ? normalizeWebhookPathPrefix(params.pathPrefix) : undefined;
@@ -235,11 +235,11 @@ export async function webhookUpdate(
   let secretCiphertext: string | undefined;
   if (params.rotateSecret) {
     secret = generateWebhookSecret();
-    secretCiphertext = encryptSecret(secret, getWebhookSecretKey(ctx.db));
+    secretCiphertext = encryptSecret(secret, await getWebhookSecretKey(ctx.db));
   }
 
   const now = new Date();
-  ctx.db.transaction((tx) => {
+  await ctx.db.transaction(async (tx) => {
     const set: Partial<typeof subs.$inferInsert> = { updatedAt: now };
     if (params.url !== undefined) set.url = params.url;
     if (params.eventTypes !== undefined) set.eventTypes = encodeEventTypes(params.eventTypes);
@@ -249,7 +249,7 @@ export async function webhookUpdate(
     if (params.enabled === true) {
       // What an unfinished disable left pending must not be sent now. One
       // statement in this transaction: a disable cannot come in between.
-      if (isDisabled(ctx.db, row.id)) ctx.db.$client.query(FAIL_LEFTOVERS_SQL).run({ $sub: row.id });
+      if (await isDisabled(tx, row.id)) await tx.run(failLeftoversSql(tx, row.id));
       Object.assign(set, {
         enabled: true,
         disabledReason: null,
@@ -258,11 +258,11 @@ export async function webhookUpdate(
         failingSince: null,
       });
     }
-    tx.update(subs).set(set).where(eq(subs.id, row.id)).run();
-    if (params.enabled === false) disableSubscription(tx as unknown as DB, row.id, "manual", now);
+    await tx.update(subs).set(set).where(eq(subs.id, row.id)).run();
+    if (params.enabled === false) await disableSubscription(tx, row.id, "manual", now);
   });
 
-  const updated = toPublic(getRow(ctx.db, row.id));
+  const updated = toPublic(await getRow(ctx.db, row.id));
   if (params.enabled === false) {
     // Also when it was disabled already: this finishes an interrupted disable.
     // The update is saved, and only this answer holds a new secret, so an error
@@ -278,7 +278,7 @@ export async function webhookDelete(
   ctx: OpContext,
   params: WebhookIdParams
 ): Promise<{ deleted: true }> {
-  const row = getScopedSubscription(ctx, params.id);
+  const row = await getScopedSubscription(ctx, params.id);
   await deleteSubscription(ctx.db, row.id);
   return { deleted: true };
 }
@@ -293,8 +293,8 @@ export async function webhookTest(
   params: WebhookIdParams,
   opts: { fetchImpl?: SendWebhookInput["fetchImpl"]; timeoutMs?: number } = {}
 ): Promise<WebhookTestResult> {
-  const row = getScopedSubscription(ctx, params.id);
-  const secret = decryptSecret(row.secretCiphertext, getWebhookSecretKey(ctx.db));
+  const row = await getScopedSubscription(ctx, params.id);
+  const secret = decryptSecret(row.secretCiphertext, await getWebhookSecretKey(ctx.db));
   const webhookId = `ping_${crypto.randomUUID()}`;
   const envelope: WebhookEnvelope<WebhookPingData> = {
     type: "ping",
@@ -320,7 +320,7 @@ export async function webhookDeliveries(
   ctx: OpContext,
   params: WebhookDeliveriesParams
 ): Promise<{ deliveries: PublicDelivery[]; nextCursor: string | null }> {
-  const sub = getScopedSubscription(ctx, params.id);
+  const sub = await getScopedSubscription(ctx, params.id);
   const d = schema.webhookDeliveries;
   const limit = params.limit ?? DEFAULT_DELIVERIES_LIMIT;
   const conditions = [eq(d.subscriptionId, sub.id)];
@@ -331,7 +331,7 @@ export async function webhookDeliveries(
     conditions.push(or(lt(d.createdAt, at), and(eq(d.createdAt, at), lt(d.id, after.id)))!);
   }
   // One extra row tells whether another page exists.
-  const rows = ctx.db
+  const rows = await ctx.db
     .select()
     .from(d)
     .where(and(...conditions))
@@ -359,8 +359,8 @@ export async function webhookRedeliver(
   const d = schema.webhookDeliveries;
   // One transaction: a disable or a worker claim cannot land between the
   // checks and the write.
-  const row = ctx.db.transaction(() => {
-    const { delivery, subscription } = getScopedDelivery(ctx, params.deliveryId);
+  const row = await ctx.db.transaction(async () => {
+    const { delivery, subscription } = await getScopedDelivery(ctx, params.deliveryId);
     if (!subscription.enabled) {
       throw new ValidationError(
         `Webhook ${subscription.id} is disabled (${subscription.disabledReason ?? "manual"}); its deliveries cannot be redelivered`,
@@ -371,7 +371,7 @@ export async function webhookRedeliver(
       );
     }
     const now = new Date();
-    const [updated] = ctx.db
+    const [updated] = await ctx.db
       .update(d)
       .set({ status: "pending", nextAttemptAt: now, leaseUntil: null })
       .where(

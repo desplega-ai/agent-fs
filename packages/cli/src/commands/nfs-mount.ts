@@ -151,7 +151,12 @@ export async function runNfsMount(
   const child = spawn(
     cli[0],
     [...cli.slice(1), "--org", orgId, "--drive", driveId, "mount", mountpoint, "--foreground", ...(opts.port ? ["--port", opts.port] : [])],
-    { detached: true, stdio: ["ignore", fd, fd], env: process.env }
+    {
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      // The mount outlives this command, so its requests must not join the command's trace.
+      env: { ...process.env, TRACEPARENT: undefined, TRACESTATE: undefined },
+    }
   );
   child.unref();
   let exited = false;
@@ -217,11 +222,10 @@ async function serve(
   const stop = async (code: number) => {
     if (stopping) return;
     stopping = true;
-    try {
-      await Promise.race([vfs.flushAll(), Bun.sleep(30_000)]);
-    } catch (err: any) {
-      console.error(`agent-fs nfs: final upload failed: ${err.message}`);
-    }
+    // Before the wait: a logout can kill this process during it.
+    const left = vfs.pending();
+    if (left.length) console.error(`agent-fs nfs: uploading before the stop: ${left.join(", ")}`);
+    await Promise.race([vfs.flushAll(), Bun.sleep(30_000)]);
     const lost = vfs.pending();
     if (lost.length) console.error(`agent-fs nfs: not uploaded: ${lost.join(", ")}`);
     if (mountpoint && (await isMounted(mountpoint))) await unmountPath(mountpoint);

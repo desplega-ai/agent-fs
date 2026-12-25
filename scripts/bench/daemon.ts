@@ -1,7 +1,7 @@
 import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
+import { SQL } from "bun";
 import type { Dataset, OpCall } from "./scenarios.js";
 
 /** Same isolation as `localEnv` in scripts/e2e.ts, as an allowlist: nothing else reaches the daemon or the CLI. */
@@ -43,7 +43,7 @@ const INDEXED_CHUNKS = 10_000;
 
 export class Daemon {
   private child!: Bun.Subprocess;
-  private db!: Database;
+  private db!: SQL;
   private onUsage: (usage: Usage) => void = () => {};
   url = "";
   apiKey = "";
@@ -52,8 +52,8 @@ export class Daemon {
 
   private constructor(readonly tree: string, readonly home: string) {}
 
-  /** Start the daemon of `tree` on a random port. `home` keeps its data between starts. */
-  static async start(tree: string, home: string, latencyMs = 0): Promise<Daemon> {
+  /** Start the daemon of `tree` on a random port. `home` keeps its data between starts, or `postgresUrl` its rows. */
+  static async start(tree: string, home: string, latencyMs = 0, postgresUrl?: string): Promise<Daemon> {
     const daemon = new Daemon(tree, home);
     const port = await freePort();
     daemon.url = `http://127.0.0.1:${port}`;
@@ -73,7 +73,7 @@ export class Daemon {
       [process.execPath, "--no-env-file", "--preload", join(import.meta.dir, "preload.ts"), "packages/cli/src/index.ts", "server"],
       {
         cwd: tree,
-        env: isolatedEnv(home, { TMPDIR: home, BENCH_TREE: tree, BENCH_STORAGE_LATENCY_MS: String(latencyMs) }),
+        env: isolatedEnv(home, { TMPDIR: home, BENCH_TREE: tree, BENCH_STORAGE_LATENCY_MS: String(latencyMs), ...(postgresUrl && { AGENT_FS_DATABASE_URL: postgresUrl }) }),
         stdio: ["ignore", log, log],
         ipc: (usage) => daemon.onUsage(usage),
       },
@@ -85,8 +85,9 @@ export class Daemon {
       }
       await Bun.sleep(50);
     }
-    daemon.db = new Database(join(home, "agent-fs.db"), { readonly: true });
-    const { chunks } = daemon.db.query("SELECT count(*) AS chunks FROM content_chunks").get() as { chunks: number };
+    daemon.db = postgresUrl ? new SQL(postgresUrl, { max: 1 }) : new SQL({ adapter: "sqlite", filename: join(home, "agent-fs.db"), readonly: true });
+    if (postgresUrl) return daemon;
+    const [{ chunks }] = await daemon.db`SELECT count(*) AS chunks FROM content_chunks`;
     while (chunks >= INDEXED_CHUNKS && !/HNSW (ready|disabled)|USearch unavailable/.test(readFileSync(logPath, "utf-8"))) {
       if (daemon.child.exitCode !== null) throw new Error(`the daemon of ${tree} died while it loaded the vector index`);
       await Bun.sleep(200);
@@ -126,8 +127,7 @@ export class Daemon {
 
   /** Wait until no file is waiting for its embeddings: that work runs after the write has answered. */
   async idle(): Promise<void> {
-    const pending = this.db.query("SELECT 1 FROM files WHERE embedding_status = 'pending' AND is_deleted = 0 LIMIT 1");
-    while (pending.get()) await Bun.sleep(20);
+    while ((await this.db`SELECT 1 FROM files WHERE embedding_status = 'pending' AND is_deleted = 0 LIMIT 1`).length > 0) await Bun.sleep(20);
   }
 
   /** Wait until the daemon has finished what the warm-up left behind (compiling, garbage collection), at most 5 s. */
@@ -158,7 +158,7 @@ export class Daemon {
   }
 
   async stop(): Promise<void> {
-    this.db.close();
+    await this.db.close();
     this.child.kill("SIGTERM");
     await this.child.exited;
   }

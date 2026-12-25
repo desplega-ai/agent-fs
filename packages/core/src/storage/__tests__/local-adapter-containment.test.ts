@@ -47,7 +47,7 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
 
 describe("LocalStorageAdapter — tenant containment", () => {
   let root: string;
-  let db: ReturnType<typeof createTestContext>["db"];
+  let db: Awaited<ReturnType<typeof createTestContext>>["db"];
   let attacker: OpContext;
   let victim: OpContext;
   let victimDir: string; // <org>/drives/<drive>
@@ -55,14 +55,14 @@ describe("LocalStorageAdapter — tenant containment", () => {
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "afs-local-contain-"));
-    const base = createTestContext();
+    const base = await createTestContext();
     db = base.db;
     const s3 = new LocalStorageAdapter({ root });
     attacker = { ...base.ctx, s3 };
 
-    const v = createUser(base.db, { email: "victim@example.com" });
-    const org = listUserOrgs(base.db, v.user.id)[0];
-    const drive = listDrives(base.db, org.id)[0];
+    const v = await createUser(base.db, { email: "victim@example.com" });
+    const org = (await listUserOrgs(base.db, v.user.id))[0];
+    const drive = (await listDrives(base.db, org.id))[0];
     victim = { ...base.ctx, s3, userId: v.user.id, orgId: org.id, driveId: drive.id };
 
     await dispatchOp(victim, "write", { path: "/secret.txt", content: SECRET });
@@ -126,7 +126,7 @@ describe("LocalStorageAdapter — tenant containment", () => {
     ["glob", "glob", (p) => ({ pattern: "*", path: p })],
   ];
 
-  const fileVersionRows = () => db.select().from(schema.fileVersions).all().length;
+  const fileVersionRows = async () => (await db.select().from(schema.fileVersions).all()).length;
 
   // `target` is a thunk: the victim's ids only exist once `beforeAll` has run.
   const run = (
@@ -137,7 +137,7 @@ describe("LocalStorageAdapter — tenant containment", () => {
   ) =>
     test(`${label} — ${form}`, async () => {
       const before = await snapshot(root);
-      const rowsBefore = fileVersionRows();
+      const rowsBefore = await fileVersionRows();
 
       const err = await dispatchOp(attacker, op, build(hostile(target()))).then(
         () => null,
@@ -151,7 +151,7 @@ describe("LocalStorageAdapter — tenant containment", () => {
       // the other drive (and everything else on disk) is exactly as it was
       expect(await snapshot(root)).toEqual(before);
       // and no version row was recorded for the attempt
-      expect(fileVersionRows()).toBe(rowsBefore);
+      expect(await fileVersionRows()).toBe(rowsBefore);
     });
 
   test("control: the victim's file is really there and readable by the victim", async () => {
@@ -329,7 +329,7 @@ describe("S3 adapter runs the same key guard", () => {
 
   test("dot segments, backslash dot segments and NUL bytes are refused before anything is sent", async () => {
     const { client, sent } = stubbedClient();
-    const base = createTestContext();
+    const base = await createTestContext();
     const ctx: OpContext = { ...base.ctx, s3: client };
 
     await expect(dispatchOp(ctx, "write", { path: "/a/../b.txt", content: "x" })).rejects.toThrow(

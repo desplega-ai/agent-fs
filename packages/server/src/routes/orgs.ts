@@ -39,8 +39,8 @@ import type { AppEnv } from "../types.js";
  * the caller has no membership. Missing orgs and foreign orgs produce the
  * same 404 so cross-tenant callers cannot probe org existence.
  */
-function requireOrgMember(db: DB, userId: string, orgId: string): Role {
-  const role = getUserOrgRole(db, userId, orgId);
+async function requireOrgMember(db: DB, userId: string, orgId: string): Promise<Role> {
+  const role = await getUserOrgRole(db, userId, orgId);
   if (!role) {
     throw new NotFoundError(`Org not found: ${orgId}`, {
       suggestion: "Check the org id or ask an org admin for access",
@@ -53,8 +53,8 @@ function requireOrgMember(db: DB, userId: string, orgId: string): Role {
  * Like requireOrgMember, but additionally requires the 'admin' role.
  * Non-members get 404 (no existence oracle); members below admin get 403.
  */
-function requireOrgAdmin(db: DB, userId: string, orgId: string): Role {
-  const role = requireOrgMember(db, userId, orgId);
+async function requireOrgAdmin(db: DB, userId: string, orgId: string): Promise<Role> {
+  const role = await requireOrgMember(db, userId, orgId);
   if (!roleAtLeast(role, "admin")) {
     throw new PermissionDeniedError(
       "This operation requires 'admin' role in the org",
@@ -115,8 +115,8 @@ export function publicOrgRoutes(db: DB, opts: { requestsPerMinute: number }) {
     ? ipRateLimitMiddleware(opts.requestsPerMinute)
     : (_c: unknown, next: () => Promise<void>) => next();
 
-  router.get("/:orgId/public", limit, (c) =>
-    c.json({ swarmUrl: getOrg(db, c.req.param("orgId"))?.swarmUrl ?? null }));
+  router.get("/:orgId/public", limit, async (c) =>
+    c.json({ swarmUrl: (await getOrg(db, c.req.param("orgId")))?.swarmUrl ?? null }));
 
   return router;
 }
@@ -124,26 +124,26 @@ export function publicOrgRoutes(db: DB, opts: { requestsPerMinute: number }) {
 export function orgRoutes(db: DB, appUrl?: string) {
   const router = new Hono<AppEnv>();
 
-  router.get("/", (c) => {
+  router.get("/", async (c) => {
     const user = c.get("user");
-    const orgs = listUserOrgs(db, user.id);
+    const orgs = await listUserOrgs(db, user.id);
     return c.json({ orgs });
   });
 
   router.post("/", async (c) => {
     const user = c.get("user");
     const { name } = await c.req.json();
-    const org = createOrg(db, { name, userId: user.id });
+    const org = await createOrg(db, { name, userId: user.id });
     return c.json(org, 201);
   });
 
   // `role` is the caller's role, as in `GET /orgs`. An org-scoped key gets
   // 403 on that list, so the live app reads its role here.
-  router.get("/:orgId", (c) => {
+  router.get("/:orgId", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    const role = requireOrgMember(db, user.id, orgId);
-    const org = getOrg(db, orgId);
+    const role = await requireOrgMember(db, user.id, orgId);
+    const org = await getOrg(db, orgId);
     if (!org) return c.json({ error: "NOT_FOUND", message: "Org not found" }, 404);
     return c.json({ ...org, role });
   });
@@ -153,45 +153,45 @@ export function orgRoutes(db: DB, appUrl?: string) {
   router.patch("/:orgId", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== "object" || !("swarmUrl" in body)) {
       throw new ValidationError("swarmUrl is required (a URL, or null to clear it)", { field: "swarmUrl" });
     }
-    return c.json(setOrgSwarmUrl(db, { orgId, swarmUrl: parseSwarmUrl(body.swarmUrl) }));
+    return c.json(await setOrgSwarmUrl(db, { orgId, swarmUrl: parseSwarmUrl(body.swarmUrl) }));
   });
 
-  router.get("/:orgId/drives", (c) => {
+  router.get("/:orgId/drives", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgMember(db, user.id, orgId);
+    await requireOrgMember(db, user.id, orgId);
     // `scope=manageable` lists the drives whose members the caller can manage
     // (every drive for an org admin). The default stays "drives I am on":
     // FUSE and the drive switcher depend on it.
     if (c.req.query("scope") === "manageable") {
-      return c.json({ drives: listManageableDrives(db, orgId, user.id) });
+      return c.json({ drives: await listManageableDrives(db, orgId, user.id) });
     }
-    const drives = listDrivesForUser(db, orgId, user.id, { includeFileSummary: true });
+    const drives = await listDrivesForUser(db, orgId, user.id, { includeFileSummary: true });
     return c.json({ drives });
   });
 
   router.post("/:orgId/drives", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
     const { name } = await c.req.json();
     // creatorUserId grants the creator an explicit admin drive membership so
     // the new drive stays visible under strict explicit-membership rules.
-    const drive = createDrive(db, { orgId, name, creatorUserId: user.id });
+    const drive = await createDrive(db, { orgId, name, creatorUserId: user.id });
     return c.json(drive, 201);
   });
 
   router.post("/:orgId/members/invite", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
     const body = await c.req.json();
-    const result = inviteToOrg(db, {
+    const result = await inviteToOrg(db, {
       orgId,
       email: parseEmail(body.email),
       role: parseRole(body.role, "role"),
@@ -207,28 +207,28 @@ export function orgRoutes(db: DB, appUrl?: string) {
 
   // --- Pending invites (org admin only) ---
 
-  router.get("/:orgId/invites", (c) => {
+  router.get("/:orgId/invites", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
-    return c.json({ invites: listInvites(db, orgId) });
+    await requireOrgAdmin(db, user.id, orgId);
+    return c.json({ invites: await listInvites(db, orgId) });
   });
 
-  router.delete("/:orgId/invites/:inviteId", (c) => {
+  router.delete("/:orgId/invites/:inviteId", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
-    revokeInvite(db, { orgId, inviteId: c.req.param("inviteId") });
+    await requireOrgAdmin(db, user.id, orgId);
+    await revokeInvite(db, { orgId, inviteId: c.req.param("inviteId") });
     return c.json({ ok: true });
   });
 
   // --- Org member management (org admin only) ---
 
-  router.get("/:orgId/members", (c) => {
+  router.get("/:orgId/members", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
-    requireOrgAdmin(db, user.id, orgId);
-    const members = listOrgMembers(db, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
+    const members = await listOrgMembers(db, orgId);
     return c.json({ members });
   });
 
@@ -236,17 +236,17 @@ export function orgRoutes(db: DB, appUrl?: string) {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const userId = c.req.param("userId");
-    requireOrgAdmin(db, user.id, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
     const { role } = await c.req.json();
     try {
-      updateOrgMemberRole(db, { orgId, userId, role });
+      await updateOrgMemberRole(db, { orgId, userId, role });
       return c.json({ ok: true });
     } catch (err: any) {
       return c.json({ error: "BAD_REQUEST", message: err.message }, 400);
     }
   });
 
-  router.post("/:orgId/members/:userId/reset-key", (c) => {
+  router.post("/:orgId/members/:userId/reset-key", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const targetUserId = c.req.param("userId");
@@ -264,16 +264,16 @@ export function orgRoutes(db: DB, appUrl?: string) {
         403
       );
     }
-    requireOrgAdmin(db, user.id, orgId);
-    requireOrgMember(db, targetUserId, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
+    await requireOrgMember(db, targetUserId, orgId);
     if (targetUserId === user.id) {
-      const result = resetApiKey(db, { userId: user.id, actorId: user.id, orgId });
+      const result = await resetApiKey(db, { userId: user.id, actorId: user.id, orgId });
       return c.json({ apiKey: result.apiKey, userId: result.user.id, email: result.user.email });
     }
     // Someone else's reset reaches only this org: their keys scoped to it are
     // replaced by one new scoped key, and their primary and unscoped keys are
     // left alone. An admin's power over a member ends at the org.
-    const result = resetOrgScopedKey(db, { userId: targetUserId, actorId: user.id, orgId });
+    const result = await resetOrgScopedKey(db, { userId: targetUserId, actorId: user.id, orgId });
     return c.json({
       apiKey: result.apiKey,
       userId: result.user.id,
@@ -293,10 +293,10 @@ export function orgRoutes(db: DB, appUrl?: string) {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const targetUserId = c.req.param("userId");
-    requireOrgAdmin(db, user.id, orgId);
-    requireOrgMember(db, targetUserId, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
+    await requireOrgMember(db, targetUserId, orgId);
     const body = await c.req.json().catch(() => ({}));
-    const key = createUserApiKey(db, {
+    const key = await createUserApiKey(db, {
       userId: targetUserId,
       label: body?.label,
       actorId: user.id,
@@ -313,13 +313,13 @@ export function orgRoutes(db: DB, appUrl?: string) {
     }, 201);
   });
 
-  router.delete("/:orgId/members/:userId", (c) => {
+  router.delete("/:orgId/members/:userId", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const userId = c.req.param("userId");
-    requireOrgAdmin(db, user.id, orgId);
+    await requireOrgAdmin(db, user.id, orgId);
     try {
-      removeOrgMember(db, { orgId, userId });
+      await removeOrgMember(db, { orgId, userId });
       return c.json({ ok: true });
     } catch (err: any) {
       return c.json({ error: "BAD_REQUEST", message: err.message }, 400);
@@ -332,13 +332,13 @@ export function orgRoutes(db: DB, appUrl?: string) {
   // same 404 for "missing" and "wrong org"), then requires drive-admin
   // rights (explicit drive admin OR admin of the owning org).
 
-  router.get("/:orgId/drives/:driveId/members", (c) => {
+  router.get("/:orgId/drives/:driveId/members", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const driveId = c.req.param("driveId");
-    assertDriveInOrg(db, { driveId, orgId });
-    requireDriveAdmin(db, { userId: user.id, driveId });
-    const members = listDriveMembers(db, driveId);
+    await assertDriveInOrg(db, { driveId, orgId });
+    await requireDriveAdmin(db, { userId: user.id, driveId });
+    const members = await listDriveMembers(db, driveId);
     return c.json({ members });
   });
 
@@ -346,14 +346,14 @@ export function orgRoutes(db: DB, appUrl?: string) {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const driveId = c.req.param("driveId");
-    assertDriveInOrg(db, { driveId, orgId });
-    requireDriveAdmin(db, { userId: user.id, driveId });
+    await assertDriveInOrg(db, { driveId, orgId });
+    await requireDriveAdmin(db, { userId: user.id, driveId });
     const body = await c.req.json();
     const role = parseRole(body.role, "role");
     const result =
       typeof body.userId === "string" && body.userId
-        ? addDriveMember(db, { orgId, driveId, role, userId: body.userId })
-        : addDriveMember(db, { orgId, driveId, role, email: parseEmail(body.email) });
+        ? await addDriveMember(db, { orgId, driveId, role, userId: body.userId })
+        : await addDriveMember(db, { orgId, driveId, role, email: parseEmail(body.email) });
     return c.json(result, result.created ? 201 : 200);
   });
 
@@ -362,26 +362,26 @@ export function orgRoutes(db: DB, appUrl?: string) {
     const orgId = c.req.param("orgId");
     const driveId = c.req.param("driveId");
     const userId = c.req.param("userId");
-    assertDriveInOrg(db, { driveId, orgId });
-    requireDriveAdmin(db, { userId: user.id, driveId });
+    await assertDriveInOrg(db, { driveId, orgId });
+    await requireDriveAdmin(db, { userId: user.id, driveId });
     const { role } = await c.req.json();
     try {
-      updateDriveMemberRole(db, { driveId, userId, role });
+      await updateDriveMemberRole(db, { driveId, userId, role });
       return c.json({ ok: true });
     } catch (err: any) {
       return c.json({ error: "BAD_REQUEST", message: err.message }, 400);
     }
   });
 
-  router.delete("/:orgId/drives/:driveId/members/:userId", (c) => {
+  router.delete("/:orgId/drives/:driveId/members/:userId", async (c) => {
     const user = c.get("user");
     const orgId = c.req.param("orgId");
     const driveId = c.req.param("driveId");
     const userId = c.req.param("userId");
-    assertDriveInOrg(db, { driveId, orgId });
-    requireDriveAdmin(db, { userId: user.id, driveId });
+    await assertDriveInOrg(db, { driveId, orgId });
+    await requireDriveAdmin(db, { userId: user.id, driveId });
     try {
-      removeDriveMember(db, { driveId, userId });
+      await removeDriveMember(db, { driveId, userId });
       return c.json({ ok: true });
     } catch (err: any) {
       return c.json({ error: "BAD_REQUEST", message: err.message }, 400);

@@ -3,7 +3,7 @@
 // that fetch `/llms.txt` without negotiation). The primary content
 // negotiation happens in `middleware.ts`, which imports the same source.
 
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,4 +29,6 @@ for (const [file, contents] of files) {
 
 await rm(staticDocsDir, { recursive: true, force: true });
 await cp(path.join(repoRoot, "docs"), staticDocsDir, { recursive: true });
-console.log(`synced ${path.relative(landingRoot, staticDocsDir)} from ../docs`);
+const skill = await readFile(path.join(repoRoot, "skills/agent-fs/SKILL.md"), "utf8");
+await writeFile(path.join(staticDocsDir, "cli.md"), skill.replace(/^---[\s\S]*?\n---\n+/, ""), "utf8");
+console.log(`synced ${path.relative(landingRoot, staticDocsDir)} from ../docs and the CLI skill`);

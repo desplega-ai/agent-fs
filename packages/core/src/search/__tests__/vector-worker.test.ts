@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,14 +7,17 @@ import { createDatabase, schema, type DB } from "../../db/index.js";
 import { createUser } from "../../identity/users.js";
 import { listUserOrgs } from "../../identity/orgs.js";
 import { createDrive, listDrives } from "../../identity/drives.js";
-import { MockS3Client } from "../../test-utils.js";
+import { MockS3Client, recordQueries } from "../../test-utils.js";
 import { search } from "../../ops/search.js";
 import { vecSearch } from "../../ops/vec-search.js";
 import type { OpContext } from "../../ops/types.js";
-import { indexFile } from "../fts.js";
+import type { VectorQuery } from "@/storage";
 import { indexFileEmbeddings } from "../pipeline.js";
 import { findVectorCandidates } from "../vector-candidates.js";
-import { runKnn, startVectorSearchWorker, stopVectorSearchWorker } from "../vector-worker.js";
+import { knnQuery, runKnn as workerKnn, startVectorSearchWorker, stopVectorSearchWorker } from "@/storage-sqlite/vector-worker.js";
+
+const runKnn = (sqlite: Database, params: VectorQuery, signal?: AbortSignal) =>
+  workerKnn(sqlite, params, async () => knnQuery(sqlite, params), signal);
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -27,21 +29,21 @@ function raw(db: DB): Database {
 }
 
 /** A file-backed database with `files` files of 3 chunks each; chunk vectors sit at distance f + i/10 from e0. */
-function setup(files: number) {
+async function setup(files: number) {
   const dir = mkdtempSync(join(tmpdir(), "agent-fs-vec-worker-"));
   dirs.push(dir);
   const path = join(dir, "agent-fs.db");
   const db = createDatabase(path);
-  const { user } = createUser(db, { email: "worker@test.local" });
-  const orgId = listUserOrgs(db, user.id)[0].id;
-  const driveId = listDrives(db, orgId)[0].id;
+  const { user } = await createUser(db, { email: "worker@test.local" });
+  const orgId = (await listUserOrgs(db, user.id))[0].id;
+  const driveId = (await listDrives(db, orgId))[0].id;
   const now = new Date();
   for (let f = 0; f < files; f++) {
-    db.insert(schema.files)
+    await db.insert(schema.files)
       .values({ path: `/f${f}.md`, driveId, size: 1, author: user.id, createdAt: now, modifiedAt: now, isDeleted: false, embeddingStatus: "indexed" })
       .run();
     for (let i = 0; i < 3; i++) {
-      const { id } = db
+      const { id } = await db
         .insert(schema.contentChunks)
         .values({ filePath: `/f${f}.md`, driveId, chunkIndex: i, content: `f${f}#${i}`, charOffset: i, tokenCount: 1 })
         .returning({ id: schema.contentChunks.id })
@@ -69,7 +71,7 @@ function forbidInlineKnn(db: DB): void {
 
 describe("vector search worker", () => {
   test("answers KNN on its own connection with the same results as inline", async () => {
-    const { db, path, driveId, query } = setup(20);
+    const { db, path, driveId, query } = await setup(20);
     const inline = await findVectorCandidates(db, driveId, query, 5);
 
     startVectorSearchWorker(raw(db), path, { log: () => {} });
@@ -82,10 +84,10 @@ describe("vector search worker", () => {
   });
 
   test.each(["text", "image"] as const)("search and vec-search carry the PDF page and %s kind through the worker", async (kind) => {
-    const { db, path, driveId, query, orgId, userId } = setup(1);
+    const { db, path, driveId, query, orgId, userId } = await setup(1);
     raw(db).prepare("UPDATE files SET path = '/report.pdf', content_type = 'application/pdf'").run();
     raw(db).prepare("UPDATE content_chunks SET file_path = '/report.pdf', page = 3 - chunk_index, kind = CASE WHEN chunk_index = 0 THEN ? ELSE 'text' END").run(kind);
-    indexFile(db, { path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
+    await db.search.putDocument({ path: "/report.pdf", driveId, content: "basalt lighthouse maintenance log" });
     const ctx: OpContext = {
       db, driveId, orgId, userId, s3: new MockS3Client(),
       embeddingProvider: {
@@ -115,39 +117,33 @@ describe("vector search worker", () => {
   });
 
   test("looks up the top 240 chunks by primary key instead of scanning the drive", async () => {
-    const { db, driveId, query } = setup(85);
+    const { db, driveId, query } = await setup(85);
     const sqlite = raw(db);
-    const plans: string[] = [];
-    const traced = drizzle(sqlite, {
-      schema,
-      logger: { logQuery(sql, params) {
-        const rows = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as SQLQueryBindings[]) as { detail: string }[];
-        plans.push(...rows.map(r => r.detail));
-      } },
-    });
-    expect(await findVectorCandidates(traced, driveId, query, 30)).toHaveLength(30);
+    const queries = recordQueries(db);
+    expect(await findVectorCandidates(db, driveId, query, 30)).toHaveLength(30);
+    const plans = queries.flatMap(({ sql, params }) =>
+      (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as SQLQueryBindings[]) as { detail: string }[]).map(r => r.detail));
     expect(plans.some(p => p.includes("SEARCH content_chunks USING INTEGER PRIMARY KEY"))).toBe(true);
   });
 
   test("reads chunks only until it has enough files, also when one file holds the nearest ones", async () => {
-    const { db, driveId, query } = setup(10);
-    let reads = 0;
-    const traced = drizzle(raw(db), { schema, logger: { logQuery() { reads++; } } });
-    const paths = async () => (await findVectorCandidates(traced, driveId, query, 2)).map((c) => c.path);
+    const { db, driveId, query } = await setup(10);
+    const queries = recordQueries(db);
+    const paths = async () => (await findVectorCandidates(db, driveId, query, 2)).map((c) => c.path);
 
     // 2 files x 8 = 16 hits, read 4 at a time: 3 chunks of /f0.md, then 1 of /f1.md.
     expect(await paths()).toEqual(["/f0.md", "/f1.md"]);
-    expect(reads).toBe(1);
+    expect(queries).toHaveLength(1);
 
     // /f0.md takes the first 9 hits, so the second file is in the third step.
     raw(db).run("UPDATE content_chunks SET file_path = '/f0.md', chunk_index = id WHERE file_path IN ('/f1.md', '/f2.md')");
-    reads = 0;
+    queries.length = 0;
     expect(await paths()).toEqual(["/f0.md", "/f3.md"]);
-    expect(reads).toBe(3);
+    expect(queries).toHaveLength(3);
   });
 
   test("respects the query, drive, limit, exclusions and commits on repeated scans", async () => {
-    const { db, path, driveId, query } = setup(4);
+    const { db, path, driveId, query } = await setup(4);
     const sqlite = raw(db);
     const params = { driveId, query, k: 1, excludedPaths: [] };
     startVectorSearchWorker(sqlite, path);
@@ -172,7 +168,7 @@ describe("vector search worker", () => {
   });
 
   test("shares local inference across search modes, scoped to provider, user, drive and exact text", async () => {
-    const { db, driveId, orgId, userId, query } = setup(1);
+    const { db, driveId, orgId, userId, query } = await setup(1);
     let calls = 0;
     const provider = {
       name: "embeddinggemma", dimensions: query.length,
@@ -204,9 +200,9 @@ describe("vector search worker", () => {
   });
 
   test("looks up the chunks of a small drive and scans for a larger one, with the same results", async () => {
-    const { db, path, driveId, query, orgId } = setup(4);
+    const { db, path, driveId, query, orgId } = await setup(4);
     const sqlite = raw(db);
-    const small = createDrive(db, { orgId, name: "small" }).id;
+    const small = (await createDrive(db, { orgId, name: "small" })).id;
     sqlite.run("UPDATE files SET drive_id = ? WHERE path IN ('/f1.md', '/f2.md')", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f1.md'", [small]);
     sqlite.run("UPDATE content_chunks SET drive_id = ? WHERE file_path = '/f2.md' AND chunk_index = 0", [small]);
@@ -247,17 +243,17 @@ describe("vector search worker", () => {
   });
 
   test("sees rows committed after it opened", async () => {
-    const { db, path, driveId, query } = setup(2);
+    const { db, path, driveId, query } = await setup(2);
     startVectorSearchWorker(raw(db), path, { log: () => {} });
     expect((await findVectorCandidates(db, driveId, query, 10)).length).toBe(2);
 
-    db.update(schema.files).set({ isDeleted: true }).run();
+    await db.update(schema.files).set({ isDeleted: true }).run();
     expect(await findVectorCandidates(db, driveId, query, 10)).toEqual([]);
     stopVectorSearchWorker(raw(db));
   });
 
   test("falls back to the main thread when the worker cannot open the database", async () => {
-    const { db, driveId, query } = setup(3);
+    const { db, driveId, query } = await setup(3);
     const logs: string[] = [];
     startVectorSearchWorker(raw(db), "/nonexistent/dir/agent-fs.db", { log: (m) => logs.push(m) });
 
@@ -273,8 +269,8 @@ describe("vector search worker", () => {
 });
 
 describe("0.16.7 int8 index leftovers", () => {
-  test("opening the database drops the table, its trigger and its meta key", () => {
-    const { db, path } = setup(1);
+  test("opening the database drops the table, its trigger and its meta key", async () => {
+    const { db, path } = await setup(1);
     raw(db).exec(`
       CREATE VIRTUAL TABLE chunk_vectors_int8 USING vec0(chunk_id INTEGER PRIMARY KEY, drive_id TEXT PARTITION KEY, embedding int8[768]);
       CREATE TRIGGER content_chunks_int8_delete AFTER DELETE ON content_chunks BEGIN DELETE FROM chunk_vectors_int8 WHERE chunk_id = OLD.id; END;
@@ -313,7 +309,7 @@ function checkpointFiles(dir: string) {
 
 describe("HNSW on the vector worker", () => {
   test("restores the saved graph, replays new chunks and checks current membership", async () => {
-    const { db, path, driveId, query } = setup(10);
+    const { db, path, driveId, query } = await setup(10);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const exact = await runKnn(sqlite, params);
@@ -351,7 +347,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test.each(["corrupt", "missing", "format", "manifest"] as const)("rebuilds a %s checkpoint", async (failure) => {
-    const { db, path, driveId, query } = setup(10);
+    const { db, path, driveId, query } = await setup(10);
     const sqlite = raw(db);
     try {
       await startGraph(sqlite, path, 30);
@@ -373,7 +369,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("routes queries to a second SQLite worker during native graph I/O", async () => {
-    const { db, path, driveId, query } = setup(5);
+    const { db, path, driveId, query } = await setup(5);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const exact = await runKnn(sqlite, params);
@@ -402,7 +398,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("reclaims interrupted saves on restart without touching active writers or unrelated files", async () => {
-    const { db, path } = setup(5);
+    const { db, path } = await setup(5);
     const sqlite = raw(db);
     const dir = path + ".hnsw";
     try {
@@ -430,7 +426,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("a manifest write failure preserves the previous checkpoint", async () => {
-    const { db, path } = setup(5);
+    const { db, path } = await setup(5);
     const sqlite = raw(db);
     try {
       await startGraph(sqlite, path, 15);
@@ -453,7 +449,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("a failed save leaves the graph usable", async () => {
-    const { db, path, driveId, query } = setup(5);
+    const { db, path, driveId, query } = await setup(5);
     const sqlite = raw(db);
     writeFileSync(path + ".hnsw", "not a directory");
     try {
@@ -467,7 +463,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("uses HNSW when ready and scans when too few live candidates remain", async () => {
-    const { db, driveId, query, path } = setup(100);
+    const { db, driveId, query, path } = await setup(100);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const exact = await runKnn(sqlite, params);
@@ -498,7 +494,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("scans while the graph is empty and keeps the graph on", async () => {
-    const { db, driveId, query, path } = setup(10);
+    const { db, driveId, query, path } = await setup(10);
     const sqlite = raw(db);
     const vectors = sqlite.prepare("SELECT chunk_id, embedding FROM chunk_vectors").all() as { chunk_id: number; embedding: Uint8Array }[];
     sqlite.run("DELETE FROM chunk_vectors");
@@ -517,7 +513,7 @@ describe("HNSW on the vector worker", () => {
 
   // The graph keeps its own distances, so a rewrite must never reuse a chunk id.
   test("ranks a rewritten file by its new vector", async () => {
-    const { db, driveId, query, path } = setup(10);
+    const { db, driveId, query, path } = await setup(10);
     const sqlite = raw(db);
     const params = { driveId, query, k: 3, excludedPaths: [] };
     const nearest = async () => (await runKnn(sqlite, params)).map(row => row.distance);
@@ -543,7 +539,7 @@ describe("HNSW on the vector worker", () => {
   });
 
   test("ranks live vectors and catches up after writes without crossing drives", async () => {
-    const { db, driveId, query, path } = setup(100);
+    const { db, driveId, query, path } = await setup(100);
     const sqlite = raw(db);
     const logs: string[] = [];
     const params = { driveId, query, k: 3, excludedPaths: [] };
@@ -584,7 +580,7 @@ describe("HNSW on the vector worker", () => {
 });
 
 test("cancel only the last reader of shared inference and never reuse abandoned work", async () => {
-  const { db, driveId, orgId, userId, query } = setup(2);
+  const { db, driveId, orgId, userId, query } = await setup(2);
   const pending: Array<{ signal: AbortSignal; resolve: (value: number[]) => void }> = [];
   const ctx = {
     db, driveId, orgId, userId, s3: new MockS3Client(),
@@ -618,7 +614,7 @@ test("cancel only the last reader of shared inference and never reuse abandoned 
 });
 
 test("the worker skips a queued abort before executing KNN", async () => {
-  const { db, driveId, query, path } = setup(5);
+  const { db, driveId, query, path } = await setup(5);
   const sqlite = raw(db);
   const params = { driveId, query, k: 3, excludedPaths: [] };
   const expected = await runKnn(sqlite, params);

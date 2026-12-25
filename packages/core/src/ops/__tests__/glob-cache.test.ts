@@ -12,7 +12,7 @@ const emptyListing = { objects: [], prefixes: [] };
 
 describe("drive glob listing cache", () => {
   test("deduplicates a burst of five identical listings and reuses the result", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const listObjects = s3.listObjects.bind(s3);
     let calls = 0;
     s3.listObjects = async (...args) => {
@@ -59,7 +59,7 @@ describe("drive glob listing cache", () => {
   });
 
   test("a write invalidates the drive listing cache", async () => {
-    const { ctx, s3 } = createTestContext();
+    const { ctx, s3 } = await createTestContext();
     const listObjects = s3.listObjects.bind(s3);
     let calls = 0;
     s3.listObjects = async (...args) => {
@@ -113,5 +113,55 @@ describe("drive glob listing cache", () => {
 
     expect(cached).toBe(freshListing);
     expect(calls).toBe(0);
+  });
+
+  test("a shared listing stops only when its last reader leaves", async () => {
+    const signals: AbortSignal[] = [];
+    let finish!: (value: typeof emptyListing) => void;
+    const load = (abortSignal: AbortSignal) => {
+      signals.push(abortSignal);
+      return new Promise<typeof emptyListing>((resolve, reject) => {
+        finish = resolve;
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason));
+      });
+    };
+    const [a, b, c] = [new AbortController(), new AbortController(), new AbortController()];
+    const read = (signal?: AbortSignal) => getCachedDriveListing("org-shared", "drive-shared", "/", load, signal);
+
+    const first = read(a.signal);
+    const second = read(b.signal);
+    a.abort();
+    await expect(first).rejects.toBe(a.signal.reason);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    b.abort();
+    await expect(second).rejects.toBe(b.signal.reason);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+
+    // The next reader starts a new listing, and one without a signal keeps it alive.
+    const third = read(c.signal);
+    const fourth = read();
+    await Promise.resolve();
+    c.abort();
+    await expect(third).rejects.toBe(c.signal.reason);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    finish(emptyListing);
+    expect(await fourth).toBe(emptyListing);
+  });
+
+  test("a listing that finishes after its last reader left does not enter the cache", async () => {
+    let finish!: (value: typeof emptyListing) => void;
+    const controller = new AbortController();
+    const dropped = getCachedDriveListing(
+      "org-late", "drive-late", "/", () => new Promise((resolve) => { finish = resolve; }), controller.signal,
+    );
+    await Promise.resolve();
+    controller.abort();
+    await expect(dropped).rejects.toBe(controller.signal.reason);
+
+    invalidateDriveGlobListings("org-late", "drive-late");
+    finish(emptyListing);
+    await Bun.sleep(0);
+    const fresh = { objects: [], prefixes: ["fresh/"] };
+    expect(await getCachedDriveListing("org-late", "drive-late", "/", async () => fresh)).toBe(fresh);
   });
 });

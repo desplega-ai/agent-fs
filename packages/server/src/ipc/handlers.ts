@@ -24,10 +24,12 @@ import {
   getHeadVersionRow,
   getUserByApiKey,
   getS3Key,
+  withSpan,
+  NotFoundError,
 } from "@/core";
 import { liveFolderPrefixes } from "@/core/ops/path-kind.js";
 import { normalizePrefix } from "@/core/ops/paths.js";
-import type { DB, StorageAdapter, EmbeddingProvider } from "@/core";
+import type { DB, OtelSpan, StorageAdapter, EmbeddingProvider } from "@/core";
 
 export interface IpcContext {
   db: DB;
@@ -59,35 +61,29 @@ function err(http_status: number, code: string | null, message: string): ErrorRe
   return { error: { http_status, code, message } };
 }
 
+/** By `code`, never by class name: the published bundle is minified, and that renames the classes. */
 function classifyError(e: any): ErrorResponse {
-  const name = String(e?.name ?? "");
   const msg = String(e?.message ?? e ?? "unknown error");
-  if (name === "EditConflictError") {
-    return err(409, "EDIT_CONFLICT", msg);
+  switch (e?.code) {
+    case "EDIT_CONFLICT":
+      return err(409, "EDIT_CONFLICT", msg);
+    case "NOT_FOUND":
+      return err(404, "NOT_FOUND", msg);
+    case "PERMISSION_DENIED":
+      return err(403, "PERMISSION_DENIED", msg);
+    case "VALIDATION_ERROR":
+      return err(415, "VALIDATION", msg);
+    case "QUOTA_EXCEEDED":
+      return err(413, "QUOTA_EXCEEDED", msg);
+    case "STORAGE_UNAVAILABLE":
+      return err(503, "STORAGE_UNAVAILABLE", msg);
+    case "INDEXING_IN_PROGRESS":
+      return err(503, "INDEXING_IN_PROGRESS", msg);
+    case "EMBEDDING_PROVIDER_ERROR":
+      return err(502, "EMBEDDING_PROVIDER_ERROR", msg);
   }
-  if (name === "NotFoundError") {
-    return err(404, "NOT_FOUND", msg);
-  }
-  if (name === "PermissionDeniedError") {
-    return err(403, "PERMISSION_DENIED", msg);
-  }
-  if (name === "ValidationError") {
-    return err(415, "VALIDATION", msg);
-  }
-  if (e?.code === "QUOTA_EXCEEDED") {
-    return err(413, "QUOTA_EXCEEDED", msg);
-  }
-  if (name === "StorageUnavailableError") {
-    return err(503, "STORAGE_UNAVAILABLE", msg);
-  }
-  if (name === "IndexingInProgressError") {
-    return err(503, "INDEXING_IN_PROGRESS", msg);
-  }
-  if (name === "EmbeddingProviderError") {
-    return err(502, "EMBEDDING_PROVIDER_ERROR", msg);
-  }
-  // Unknown user/auth issue from the resolver
-  if (name === "AuthError" || /no.*api.*key|no.*user/i.test(msg)) {
+  // Unknown user/auth issue from the resolver, which writes this name itself
+  if (e?.name === "AuthError" || /no.*api.*key|no.*user/i.test(msg)) {
     return err(401, "AUTH_MISSING", msg);
   }
   return err(500, "INTERNAL", msg);
@@ -102,14 +98,14 @@ interface AuthState {
   email: string;
 }
 
-function resolveAuth(ctx: IpcContext): AuthState {
+async function resolveAuth(ctx: IpcContext): Promise<AuthState> {
   const key = ctx.resolveApiKey();
   if (!key) {
     const e: any = new Error("daemon has no API key configured");
     e.name = "AuthError";
     throw e;
   }
-  const user = getUserByApiKey(ctx.db, key);
+  const user = await getUserByApiKey(ctx.db, key);
   if (!user) {
     const e: any = new Error("API key did not resolve to a user");
     e.name = "AuthError";
@@ -163,10 +159,10 @@ interface VisibleDrive {
  * shared by several drives gets a `-<first 8 of the drive id>` suffix on all
  * of them; none keeps the bare name, so the result never depends on org order.
  */
-function listVisibleDrives(ctx: IpcContext, userId: string): VisibleDrive[] {
+async function listVisibleDrives(ctx: IpcContext, userId: string): Promise<VisibleDrive[]> {
   const drives: VisibleDrive[] = [];
-  for (const org of listUserOrgs(ctx.db, userId)) {
-    for (const d of listDrivesForUser(ctx.db, org.id, userId)) {
+  for (const org of await listUserOrgs(ctx.db, userId)) {
+    for (const d of await listDrivesForUser(ctx.db, org.id, userId)) {
       drives.push({ slug: d.name, id: d.id, orgId: org.id, isDefault: d.isDefault, isPersonalOrg: org.isPersonal });
     }
   }
@@ -187,25 +183,23 @@ function listVisibleDrives(ctx: IpcContext, userId: string): VisibleDrive[] {
  * Resolve the org + drive for an IPC request. `drive` is a drive id or a slug
  * from `listVisibleDrives`; a bare name shared by several drives is not found.
  */
-function resolveDrive(
+async function resolveDrive(
   ctx: IpcContext,
   userId: string,
   driveRef: string
-): { orgId: string; driveId: string } {
+): Promise<{ orgId: string; driveId: string }> {
   // Cheapest path: drive ref already an id (uuid).
   try {
-    const resolved = resolveContext(ctx.db, { userId, driveId: driveRef });
+    const resolved = await resolveContext(ctx.db, { userId, driveId: driveRef });
     return { orgId: resolved.orgId, driveId: resolved.driveId };
   } catch {
     /* fall through to slug lookup */
   }
-  const match = listVisibleDrives(ctx, userId).find((d) => d.slug === driveRef);
+  const match = (await listVisibleDrives(ctx, userId)).find((d) => d.slug === driveRef);
   if (match) {
     return { orgId: match.orgId, driveId: match.id };
   }
-  const e: any = new Error(`Drive not found: ${driveRef}`);
-  e.name = "NotFoundError";
-  throw e;
+  throw new NotFoundError(`Drive not found: ${driveRef}`);
 }
 
 function buildOpCtx(
@@ -234,11 +228,17 @@ export async function dispatchIpc(ctx: IpcContext, body: unknown): Promise<unkno
     return err(400, "VALIDATION", "request body must be an object");
   }
   const req = body as Request;
-  try {
-    return await dispatch(ctx, req);
-  } catch (e) {
-    return classifyError(e);
-  }
+  const run = async (span?: OtelSpan) => {
+    try {
+      return await dispatch(ctx, req);
+    } catch (e) {
+      span?.recordError(e);
+      return classifyError(e);
+    }
+  };
+  if (req.op === "ping" || req.op === "hello") return run();
+  // The mount's counterpart of an HTTP request: local socket, no caller trace.
+  return withSpan(`ipc ${/^[a-z_]{1,24}$/.test(req.op) ? req.op : "_OTHER"}`, run, { kind: "server", parent: null });
 }
 
 async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
@@ -254,14 +254,14 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       return "ok";
 
     case "list_drives": {
-      const auth = resolveAuth(ctx);
-      const drives = listVisibleDrives(ctx, auth.userId).map((d) => ({ slug: d.slug, id: d.id, org_id: d.orgId }));
+      const auth = await resolveAuth(ctx);
+      const drives = (await listVisibleDrives(ctx, auth.userId)).map((d) => ({ slug: d.slug, id: d.id, org_id: d.orgId }));
       return { drives };
     }
 
     case "default_drive_slug": {
-      const auth = resolveAuth(ctx);
-      const drives = listVisibleDrives(ctx, auth.userId);
+      const auth = await resolveAuth(ctx);
+      const drives = await listVisibleDrives(ctx, auth.userId);
       // The personal org's default drive, else the first default-marked drive, else any.
       const def =
         drives.find((d) => d.isPersonalOrg && d.isDefault) ?? drives.find((d) => d.isDefault) ?? drives[0];
@@ -269,8 +269,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "get_attr": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       try {
@@ -281,11 +281,11 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
             size: stat.size,
             mtime_unix: Math.floor(new Date(stat.modifiedAt).getTime() / 1000),
             version: stat.currentVersion ?? null,
-            content_hash: null,
+            content_hash: stat.contentHash ?? null,
           },
         };
       } catch (e: any) {
-        if (String(e?.name) === "NotFoundError") {
+        if (e?.code === "NOT_FOUND") {
           try {
             // The rule `ls` has for a subfolder. A listing would tell the same, at the cost of every entry.
             const prefix = getS3Key(orgId, driveId, normalizePrefix(path));
@@ -309,8 +309,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "read_dir": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path ?? "/";
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       const lsRes = (await dispatchOp(opCtx, "ls", { path })) as any;
@@ -328,14 +328,14 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "open_read": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const key = getS3Key(orgId, driveId, path);
       // The version before the bytes: a write in between then makes the save of
       // this reader a conflict. The other way round, old bytes would carry the
       // new version, and the save would overwrite that write.
-      const head = getHeadVersionRow({ db: ctx.db, driveId }, path);
+      const head = await getHeadVersionRow({ db: ctx.db, driveId }, path);
       const object = await ctx.s3.getObject(key);
       return {
         open_read: {
@@ -351,8 +351,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "open_write": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       const bytes = toBytes(req.bytes);
@@ -371,8 +371,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "create_file": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       // Create-only semantics: expectedVersion: 0 ⇒ file must not exist yet.
@@ -391,8 +391,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "truncate": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const size = req.size ?? 0;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
@@ -411,8 +411,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "unlink": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       await dispatchOp(opCtx, "rm", { path });
@@ -420,8 +420,8 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
     }
 
     case "rename": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const from = req.from_path!;
       const to = req.to_path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
@@ -433,13 +433,13 @@ async function dispatch(ctx: IpcContext, req: Request): Promise<unknown> {
       // Object storage has no directory marker convention here. The namespace
       // populates on first write under the prefix. Return Ok so the kernel
       // doesn't surface a spurious error.
-      resolveAuth(ctx);
+      await resolveAuth(ctx);
       return "ok";
     }
 
     case "rmdir": {
-      const auth = resolveAuth(ctx);
-      const { orgId, driveId } = resolveDrive(ctx, auth.userId, req.drive!);
+      const auth = await resolveAuth(ctx);
+      const { orgId, driveId } = await resolveDrive(ctx, auth.userId, req.drive!);
       const path = req.path!;
       const opCtx = buildOpCtx(ctx, auth, orgId, driveId);
       const lsRes = (await dispatchOp(opCtx, "ls", { path })) as any;

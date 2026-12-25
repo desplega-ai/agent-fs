@@ -51,8 +51,8 @@ export function authRoutes(db: DB) {
     }
 
     try {
-      const result = createUser(db, { email });
-      const orgs = listUserOrgs(db, result.user.id);
+      const result = await createUser(db, { email });
+      const orgs = await listUserOrgs(db, result.user.id);
 
       return c.json({
         apiKey: result.apiKey,
@@ -70,11 +70,11 @@ export function authRoutes(db: DB) {
     }
   });
 
-  router.get("/profile", (c) => c.json(getProfile(db, c.get("user").id)));
+  router.get("/profile", async (c) => c.json(await getProfile(db, c.get("user").id)));
   router.patch("/profile", async (c) =>
-    c.json(updateProfile(db, c.get("user").id, await c.req.json())));
+    c.json(await updateProfile(db, c.get("user").id, await c.req.json())));
 
-  router.get("/me", (c) => {
+  router.get("/me", async (c) => {
     const user = c.get("user");
     const scopedOrgId = c.get("scopeOrgId") ?? null;
 
@@ -84,17 +84,17 @@ export function authRoutes(db: DB) {
       return c.json({
         userId: user.id,
         email: user.email,
-        displayName: getProfile(db, user.id).displayName,
+        displayName: (await getProfile(db, user.id)).displayName,
         scopedOrgId,
       });
     }
 
     try {
-      const resolved = resolveContext(db, { userId: user.id });
+      const resolved = await resolveContext(db, { userId: user.id });
       return c.json({
         userId: user.id,
         email: user.email,
-        displayName: getProfile(db, user.id).displayName,
+        displayName: (await getProfile(db, user.id)).displayName,
         defaultOrgId: resolved.orgId,
         defaultDriveId: resolved.driveId,
         scopedOrgId: null,
@@ -104,7 +104,7 @@ export function authRoutes(db: DB) {
       return c.json({
         userId: user.id,
         email: user.email,
-        displayName: getProfile(db, user.id).displayName,
+        displayName: (await getProfile(db, user.id)).displayName,
         defaultOrgId: null,
         defaultDriveId: null,
         scopedOrgId: null,
@@ -112,23 +112,23 @@ export function authRoutes(db: DB) {
     }
   });
 
-  router.post("/reset-key", (c) => {
+  router.post("/reset-key", async (c) => {
     const user = c.get("user");
-    const orgs = listUserOrgs(db, user.id);
+    const orgs = await listUserOrgs(db, user.id);
 
     if (orgs.length === 0) {
       // Defensive fallback: every user gets an auto-created personal org on
       // registration, so this should not happen in practice. Without an
       // orgId there is nowhere to attach the audit event, so skip it.
       console.warn(`api key reset for user ${user.id} with no orgs; no audit event recorded`);
-      const { apiKey } = resetApiKeyOrgless(db, user.id);
+      const { apiKey } = await resetApiKeyOrgless(db, user.id);
       return c.json({ apiKey });
     }
 
-    const result = resetApiKey(db, {
+    const result = await resetApiKey(db, {
       userId: user.id,
       actorId: user.id,
-      orgId: getPersonalOrgId(db, user.id) ?? orgs[0].id,
+      orgId: await getPersonalOrgId(db, user.id) ?? orgs[0].id,
     });
     return c.json({ apiKey: result.apiKey });
   });
@@ -137,37 +137,37 @@ export function authRoutes(db: DB) {
   //
   // Audit events go to the caller's personal org, like /reset-key. A user
   // with no orgs (should not happen) gets the key without an event.
-  const auditOrgId = (userId: string) => {
-    return getPersonalOrgId(db, userId) ?? listUserOrgs(db, userId)[0]?.id;
+  const auditOrgId = async (userId: string) => {
+    return await getPersonalOrgId(db, userId) ?? (await listUserOrgs(db, userId))[0]?.id;
   };
 
   router.post("/keys", async (c) => {
     const user = c.get("user");
     const body = await c.req.json().catch(() => ({}));
-    const key = createUserApiKey(db, {
+    const key = await createUserApiKey(db, {
       userId: user.id,
       label: body?.label,
       actorId: user.id,
-      orgId: auditOrgId(user.id),
+      orgId: await auditOrgId(user.id),
     });
     return c.json({ id: key.id, label: key.label, createdAt: key.createdAt, apiKey: key.apiKey }, 201);
   });
 
   // `current` marks the key this request came in with, so a client can warn
   // before revoking the key it is signed in with.
-  router.get("/keys", (c) => {
+  router.get("/keys", async (c) => {
     const currentId = c.get("apiKeyId");
-    const keys = listUserApiKeys(db, c.get("user").id).map((k) => ({ ...k, current: k.id === currentId }));
+    const keys = (await listUserApiKeys(db, c.get("user").id)).map((k) => ({ ...k, current: k.id === currentId }));
     return c.json({ keys });
   });
 
-  router.delete("/keys/:id", (c) => {
+  router.delete("/keys/:id", async (c) => {
     const user = c.get("user");
-    revokeUserApiKey(db, {
+    await revokeUserApiKey(db, {
       userId: user.id,
       keyId: c.req.param("id"),
       actorId: user.id,
-      orgId: auditOrgId(user.id),
+      orgId: await auditOrgId(user.id),
     });
     return c.json({ ok: true });
   });

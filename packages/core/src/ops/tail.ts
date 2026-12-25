@@ -2,6 +2,7 @@ import type { OpContext, TailParams, CatResult } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { normalizePath } from "./paths.js";
 import { missingFileError } from "./path-kind.js";
+import { textPieces } from "./mime.js";
 
 const DEFAULT_LINES = 20;
 
@@ -13,10 +14,22 @@ export async function tail(
   const s3Key = getS3Key(ctx.orgId, ctx.driveId, path);
   const n = params.lines ?? DEFAULT_LINES;
 
-  let body: Uint8Array;
+  // The end of the file, in pieces: the file can be larger than memory.
+  const kept: { text: string; newlines: number }[] = [];
+  let newlines = 0;
+  let newlinesKept = 0;
   try {
-    const result = await ctx.s3.getObject(s3Key);
-    body = result.body;
+    const { body } = await ctx.s3.getObjectStream(s3Key, undefined, { prompt: true });
+    for await (const piece of textPieces(body)) {
+      const text = piece ?? "";
+      let count = 0;
+      for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+      kept.push({ text, newlines: count });
+      newlines += count;
+      newlinesKept += count;
+      // The last n lines start after newline n + 1 from the end, when the file ends with one.
+      while (newlinesKept - kept[0].newlines > n) newlinesKept -= kept.shift()!.newlines;
+    }
   } catch (err: any) {
     if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
       throw await missingFileError(ctx, path);
@@ -24,18 +37,14 @@ export async function tail(
     throw err;
   }
 
-  const content = new TextDecoder().decode(body);
+  const content = kept.map((piece) => piece.text).join("");
   const endsWithNewline = content.endsWith("\n");
   const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
-  const totalLines = lines.length;
-
-  const start = Math.max(0, totalLines - n);
-  const sliced = lines.slice(start);
-  const truncated = start > 0;
+  const totalLines = newlines + (endsWithNewline ? 0 : 1);
 
   return {
-    content: sliced.join("\n") + (endsWithNewline ? "\n" : ""),
+    content: lines.slice(-n).join("\n") + (endsWithNewline ? "\n" : ""),
     totalLines,
-    truncated,
+    truncated: totalLines > n,
   };
 }

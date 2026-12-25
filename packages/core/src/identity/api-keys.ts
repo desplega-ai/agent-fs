@@ -3,7 +3,6 @@ import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { generateApiKey, hashApiKey } from "./users.js";
-import type { DbTx } from "./drives.js";
 
 /**
  * Multiple API keys per user.
@@ -63,12 +62,12 @@ export function parseApiKeyLabel(input: unknown): string {
  * `api_key_created` audit event in that org (method `self` or `admin`).
  * `scopeOrgId` limits the key to one org; the admin route always sets it.
  */
-export function createUserApiKey(
+export async function createUserApiKey(
   db: DB,
   params: { userId: string; label: unknown; actorId: string; orgId?: string; scopeOrgId?: string }
-): CreatedApiKey {
+): Promise<CreatedApiKey> {
   const label = parseApiKeyLabel(params.label);
-  const user = db
+  const user = await db
     .select({ id: schema.users.id })
     .from(schema.users)
     .where(eq(schema.users.id, params.userId))
@@ -79,8 +78,8 @@ export function createUserApiKey(
   const apiKey = generateApiKey();
   const createdAt = new Date(Math.floor(Date.now() / 1000) * 1000);
 
-  db.transaction((tx) => {
-    tx.insert(schema.userApiKeys)
+  await db.transaction(async (tx) => {
+    await tx.insert(schema.userApiKeys)
       .values({
         id,
         userId: params.userId,
@@ -92,7 +91,7 @@ export function createUserApiKey(
       })
       .run();
     if (params.orgId) {
-      tx.insert(schema.events)
+      await tx.insert(schema.events)
         .values({
           id: crypto.randomUUID(),
           orgId: params.orgId,
@@ -133,11 +132,11 @@ export interface OrgKeyResetResult {
  * primary key and every unscoped key stay as they are: an org admin's reach
  * over a member ends at the org. Records `api_key_reset` (method `admin`).
  */
-export function resetOrgScopedKey(
+export async function resetOrgScopedKey(
   db: DB,
   params: { userId: string; actorId: string; orgId: string }
-): OrgKeyResetResult {
-  const user = db
+): Promise<OrgKeyResetResult> {
+  const user = await db
     .select({ id: schema.users.id, email: schema.users.email })
     .from(schema.users)
     .where(eq(schema.users.id, params.userId))
@@ -149,12 +148,12 @@ export function resetOrgScopedKey(
   const now = new Date(Math.floor(Date.now() / 1000) * 1000);
   const k = schema.userApiKeys;
 
-  db.transaction((tx) => {
-    tx.update(k)
+  await db.transaction(async (tx) => {
+    await tx.update(k)
       .set({ revokedAt: now })
       .where(and(eq(k.userId, params.userId), eq(k.orgId, params.orgId), isNull(k.revokedAt)))
       .run();
-    tx.insert(k)
+    await tx.insert(k)
       .values({
         id,
         userId: params.userId,
@@ -165,7 +164,7 @@ export function resetOrgScopedKey(
         orgId: params.orgId,
       })
       .run();
-    tx.insert(schema.events)
+    await tx.insert(schema.events)
       .values({
         id: crypto.randomUUID(),
         orgId: params.orgId,
@@ -185,8 +184,8 @@ export function resetOrgScopedKey(
 }
 
 /** Active keys of `userId`, primary first. Never returns hashes or plaintext. */
-export function listUserApiKeys(db: DB, userId: string): ApiKeyInfo[] {
-  const user = db
+export async function listUserApiKeys(db: DB, userId: string): Promise<ApiKeyInfo[]> {
+  const user = await db
     .select({ apiKeyHash: schema.users.apiKeyHash })
     .from(schema.users)
     .where(eq(schema.users.id, userId))
@@ -205,7 +204,7 @@ export function listUserApiKeys(db: DB, userId: string): ApiKeyInfo[] {
       createdByUserId: userId,
     });
   }
-  const rows = db
+  const rows = await db
     .select({
       id: schema.userApiKeys.id,
       label: schema.userApiKeys.label,
@@ -228,29 +227,29 @@ export function listUserApiKeys(db: DB, userId: string): ApiKeyInfo[] {
  * admin to run reset-key. When `orgId` is given, records an `api_key_revoked`
  * audit event. Unknown, foreign or already-revoked ids are NotFound.
  */
-export function revokeUserApiKey(
+export async function revokeUserApiKey(
   db: DB,
   params: { userId: string; keyId: string; actorId: string; orgId?: string }
-): void {
+): Promise<void> {
   const now = new Date(Math.floor(Date.now() / 1000) * 1000);
-  db.transaction((tx) => {
+  await db.transaction(async (tx) => {
     let changed: number;
     if (params.keyId === PRIMARY_API_KEY_ID) {
-      const user = tx
+      const user = await tx
         .select({ apiKeyHash: schema.users.apiKeyHash })
         .from(schema.users)
         .where(eq(schema.users.id, params.userId))
         .get();
       changed = 0;
       if (user && !user.apiKeyHash.startsWith(REVOKED_PRIMARY_PREFIX)) {
-        tx.update(schema.users)
+        await tx.update(schema.users)
           .set({ apiKeyHash: `${REVOKED_PRIMARY_PREFIX}${crypto.randomUUID()}` })
           .where(eq(schema.users.id, params.userId))
           .run();
         changed = 1;
       }
     } else {
-      changed = tx
+      changed = (await tx
         .update(schema.userApiKeys)
         .set({ revokedAt: now })
         .where(
@@ -261,7 +260,7 @@ export function revokeUserApiKey(
           )
         )
         .returning({ id: schema.userApiKeys.id })
-        .all().length;
+        .all()).length;
     }
     if (changed === 0) {
       throw new NotFoundError(`API key not found: ${params.keyId}`, {
@@ -269,7 +268,7 @@ export function revokeUserApiKey(
       });
     }
     if (params.orgId) {
-      tx.insert(schema.events)
+      await tx.insert(schema.events)
         .values({
           id: crypto.randomUUID(),
           orgId: params.orgId,
@@ -301,13 +300,13 @@ export function revokeUserApiKey(
  *
  * Returns the number of keys revoked.
  */
-export function revokeGrantedKeys(
-  tx: DB | DbTx,
+export async function revokeGrantedKeys(
+  tx: DB,
   params:
     | { reason: "memberLeftOrg"; orgId: string; userId: string }
     | { reason: "adminDemoted"; orgId: string; userId: string }
     | { reason: "selfReset"; userId: string }
-): number {
+): Promise<number> {
   const k = schema.userApiKeys;
   let match: SQL | undefined;
   if (params.reason === "memberLeftOrg") {
@@ -318,10 +317,10 @@ export function revokeGrantedKeys(
     match = and(eq(k.userId, params.userId), isNotNull(k.orgId));
   }
   const now = new Date(Math.floor(Date.now() / 1000) * 1000);
-  return tx
+  return (await tx
     .update(k)
     .set({ revokedAt: now })
     .where(and(match, isNull(k.revokedAt)))
     .returning({ id: k.id })
-    .all().length;
+    .all()).length;
 }

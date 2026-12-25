@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type {
   OpContext,
@@ -46,7 +46,7 @@ export async function favoriteAdd(
   }
 
   // Starring twice keeps the first star (and its createdAt).
-  ctx.db
+  await ctx.db
     .insert(schema.favorites)
     .values({ userId: ctx.userId, driveId: ctx.driveId, path, kind, createdAt: new Date() })
     .onConflictDoUpdate({
@@ -55,7 +55,7 @@ export async function favoriteAdd(
     })
     .run();
 
-  const row = ctx.db
+  const row = (await ctx.db
     .select()
     .from(schema.favorites)
     .where(
@@ -65,7 +65,7 @@ export async function favoriteAdd(
         eq(schema.favorites.path, path)
       )
     )
-    .get()!;
+    .get())!;
   return { ...toFavorite(row), favorited: true };
 }
 
@@ -75,7 +75,7 @@ export async function favoriteRemove(
 ): Promise<FavoriteRemoveResult> {
   // No existence check: a star on something that is gone must still be removable.
   const path = normalizePath(params.path);
-  const removed = ctx.db
+  const removed = await ctx.db
     .delete(schema.favorites)
     .where(
       and(
@@ -93,7 +93,7 @@ export async function favoriteList(
   ctx: OpContext,
   _params: FavoriteListParams
 ): Promise<FavoriteListResult> {
-  const rows = ctx.db
+  const rows = await ctx.db
     .select()
     .from(schema.favorites)
     .where(
@@ -125,14 +125,14 @@ function ancestorFolders(path: string): string[] {
 async function dropVanishedFolders(ctx: OpContext, path: string): Promise<void> {
   const ancestors = ancestorFolders(path);
   if (ancestors.length === 0) return;
-  const starred = ctx.db
+  const starred = await ctx.db
     .selectDistinct({ path: schema.favorites.path })
     .from(schema.favorites)
     .where(
       and(
         eq(schema.favorites.driveId, ctx.driveId),
         eq(schema.favorites.kind, "directory"),
-        inArray(schema.favorites.path, ancestors)
+        ctx.db.oneOf(schema.favorites.path, ancestors)
       )
     )
     .all();
@@ -142,7 +142,7 @@ async function dropVanishedFolders(ctx: OpContext, path: string): Promise<void> 
     } catch {
       continue;
     }
-    ctx.db
+    await ctx.db
       .delete(schema.favorites)
       .where(
         and(
@@ -171,7 +171,7 @@ async function bestEffort(what: string, cleanup: () => Promise<void>): Promise<v
 /** Called by rm: the file at `path` is gone for every user. */
 export async function favoritesAfterRemove(ctx: OpContext, path: string): Promise<void> {
   await bestEffort(`cleanup after rm ${path}`, async () => {
-    ctx.db
+    await ctx.db
       .delete(schema.favorites)
       .where(
         and(
@@ -189,23 +189,26 @@ export async function favoritesAfterRemove(ctx: OpContext, path: string): Promis
 export async function favoritesAfterMove(ctx: OpContext, from: string, to: string): Promise<void> {
   await bestEffort(`move ${from} -> ${to}`, async () => {
     const f = schema.favorites;
-    // A user who had already starred `to` keeps that one star.
-    ctx.db
-      .delete(f)
-      .where(
-        and(
-          eq(f.driveId, ctx.driveId),
-          eq(f.path, from),
-          eq(f.kind, "file"),
-          sql`${f.userId} IN (SELECT user_id FROM favorites WHERE drive_id = ${ctx.driveId} AND path = ${to})`
+    // One transaction: a user who stars `to` in between would break its unique key.
+    await ctx.db.transaction(async (tx) => {
+      // A user who had already starred `to` keeps that one star.
+      await tx
+        .delete(f)
+        .where(
+          and(
+            eq(f.driveId, ctx.driveId),
+            eq(f.path, from),
+            eq(f.kind, "file"),
+            sql`${f.userId} IN (SELECT user_id FROM favorites WHERE drive_id = ${ctx.driveId} AND path = ${to})`
+          )
         )
-      )
-      .run();
-    ctx.db
-      .update(f)
-      .set({ path: to })
-      .where(and(eq(f.driveId, ctx.driveId), eq(f.path, from), eq(f.kind, "file")))
-      .run();
+        .run();
+      await tx
+        .update(f)
+        .set({ path: to })
+        .where(and(eq(f.driveId, ctx.driveId), eq(f.path, from), eq(f.kind, "file")))
+        .run();
+    });
     await dropVanishedFolders(ctx, from);
   });
 }

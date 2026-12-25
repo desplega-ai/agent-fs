@@ -113,7 +113,7 @@ const opRegistry: Record<string, OpDefinition> = {
     schema: z.object({ path: z.string().optional() }),
   },
   stat: {
-    description: "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality). Embedding status is pending, indexed, failed, or skipped.",
+    description: "Get file metadata without reading content. Returns path, size, contentType, author, currentVersion, createdAt, modifiedAt, isDeleted, embeddingStatus, etag (opaque id of the current bytes, compare for equality), contentHash (sha256 of the current bytes, absent when unknown). Embedding status is pending, indexed, failed, or skipped.",
     handler: stat,
     schema: z.object({ path: z.string() }),
   },
@@ -530,6 +530,9 @@ const opRegistry: Record<string, OpDefinition> = {
   },
 };
 
+/** Reads that stop when `ctx.signal` aborts. No other op gets the signal: a write must never stop halfway. */
+const ABORTABLE_OPS = new Set(["ls", "tree", "glob", "grep", "fts", "search", "vec-search"]);
+
 export async function dispatchOp(
   ctx: OpContext,
   opName: string,
@@ -545,6 +548,7 @@ export async function dispatchOp(
   // call names the op on the request's own span: /ops and /mcp serve them all.
   setActiveSpanAttributes({ "agentfs.op": opName });
   return withSpan(`op ${opName}`, () => runOp(ctx, op, opName, params, opts), {
+    metric: "agentfs.op.duration",
     attributes: { "agentfs.op": opName },
   });
 }
@@ -559,7 +563,7 @@ async function runOp(
   // RBAC check — enforced at the core dispatcher level
   if (!opts?.skipAuth) {
     const requiredRole = getRequiredRole(opName);
-    checkPermission(ctx.db, {
+    await checkPermission(ctx.db, {
       userId: ctx.userId,
       driveId: ctx.driveId,
       requiredRole,
@@ -574,7 +578,7 @@ async function runOp(
       field: issues[0]?.path.join(".") || undefined,
     });
   }
-  const run = op.handler(ctx, parsed.data);
+  const run = op.handler(ABORTABLE_OPS.has(opName) ? ctx : { ...ctx, signal: undefined }, parsed.data);
   const result = STORAGE_WRITE_OPS.has(opName)
     ? await answerWithin(run, typeof (parsed.data as { content?: unknown }).content === "string" ? Buffer.byteLength((parsed.data as { content: string }).content) : 0)
     : await run;

@@ -1,9 +1,9 @@
-import "../setup-sqlite.js";
+import "@/storage-sqlite/setup-sqlite.js";
 
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { runMigrations } from "../migrate.js";
-import { CREATE_TABLES_SQL } from "../raw.js";
+import { runMigrations } from "@/storage-sqlite/migrate.js";
+import { CREATE_TABLES_SQL } from "@/storage-sqlite/raw.js";
 
 const MENTION_SCHEMA = `CREATE TABLE IF NOT EXISTS comment_mentions (
   comment_id TEXT NOT NULL REFERENCES comments(id),

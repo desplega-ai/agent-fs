@@ -228,10 +228,13 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 
   async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
-    const { size, contentType, etag } = await this.headObject(key);
+    assertKeyInsideDrive(key);
+    // A bare stat: `getObject` reads the metadata, and names a missing file, itself.
+    const size = (await stat(resolve(this.root, key)).catch(() => undefined))?.size ?? 0;
     if ((range ? Math.min(range.end + 1, size) - range.start : size) <= STREAM_ABOVE_BYTES) {
       return this.getObject(key, undefined, { range });
     }
+    const { contentType, etag } = await this.headObject(key);
     const file = await streamUnderRoot(this.root, key, range);
     if (!file) throw noSuchKey(key);
     return { body: file.body, contentType, size: file.size, ...(range && { totalSize: file.total }), etag };
@@ -264,7 +267,7 @@ export class LocalStorageAdapter implements StorageAdapter {
 
   async listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number },
+    options?: { delimiter?: string; maxKeys?: number; maxDepth?: number; abortSignal?: AbortSignal },
   ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
     assertKeyInsideDrive(prefix);
     return listLocalObjects(this.root, prefix, options);

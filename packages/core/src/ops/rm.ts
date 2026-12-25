@@ -16,7 +16,7 @@ import { NotFoundError } from "../errors.js";
 
 /** True when a live file sits at `path`: a non-deleted row or a stored object. */
 async function fileExists(ctx: OpContext, path: string, s3Key: string): Promise<boolean> {
-  const row = ctx.db
+  const row = await ctx.db
     .select({ path: schema.files.path })
     .from(schema.files)
     .where(
@@ -86,32 +86,35 @@ export async function rm(
  */
 export async function finishRemove(ctx: OpContext, path: string): Promise<void> {
   // 3. Clear search data (already gone after rm's own commit; crash recovery needs it)
-  clearSearchData(ctx, path, "all");
+  await clearSearchData(ctx, path, "all");
 
   // 4. Soft-delete comments on this file
-  const deletedComments = ctx.db
-    .select({ id: schema.comments.id, path: schema.comments.path })
-    .from(schema.comments)
-    .where(
-      and(
-        eq(schema.comments.path, path),
-        eq(schema.comments.driveId, ctx.driveId),
-        isNull(schema.comments.parentId),
-        eq(schema.comments.isDeleted, false)
-      )
-    )
-    .all();
   const now = new Date();
-  ctx.db
-    .update(schema.comments)
-    .set({ isDeleted: true, updatedAt: now })
-    .where(
-      and(
-        eq(schema.comments.path, path),
-        eq(schema.comments.driveId, ctx.driveId)
+  const deletedComments = await ctx.db.transaction(async (tx) => {
+    const threads = await tx
+      .select({ id: schema.comments.id, path: schema.comments.path })
+      .from(schema.comments)
+      .where(
+        and(
+          eq(schema.comments.path, path),
+          eq(schema.comments.driveId, ctx.driveId),
+          isNull(schema.comments.parentId),
+          eq(schema.comments.isDeleted, false)
+        )
       )
-    )
-    .run();
+      .all();
+    await tx
+      .update(schema.comments)
+      .set({ isDeleted: true, updatedAt: now })
+      .where(
+        and(
+          eq(schema.comments.path, path),
+          eq(schema.comments.driveId, ctx.driveId)
+        )
+      )
+      .run();
+    return threads;
+  });
 
   for (const comment of deletedComments) {
     publishDriveEvent({

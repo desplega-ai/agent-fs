@@ -15,6 +15,7 @@ import {
   AbortMultipartUploadCommand,
 } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
+import type { Readable } from "node:stream";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { S3StorageConfig } from "../config.js";
 import type {
@@ -31,6 +32,7 @@ import type {
   ByteRange,
 } from "../storage/adapter.js";
 import { STREAM_ABOVE_BYTES } from "../storage/adapter.js";
+import { startDeadline } from "../storage/deadline.js";
 import { assertKeyInsideDrive } from "../storage/key-guard.js";
 import { sendListPage } from "./list-page.js";
 import { StorageUnavailableError } from "../errors.js";
@@ -51,7 +53,8 @@ const S3_MAX_ATTEMPTS = 3;
 /**
  * Total time one storage call may take, retries included. Without it a
  * partition holds a request for 3 attempts x the 30 s socket timeout, longer
- * than the CLI's 60 s timeout. Bodies get 1 s more per MiB on top.
+ * than the CLI's 60 s timeout. Bodies get 1 s more per MiB on top. Time in
+ * which this server was busy does not count (storage/deadline.ts).
  */
 const S3_DEADLINE_MS = 15_000;
 /**
@@ -124,9 +127,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
   private client: S3Client;
   private presignClient: S3Client;
   /**
-   * For `getObjectStream`, whose socket sits idle while a slow client catches
-   * up: no socket timeout (`paced` limits the waits on storage instead), and
-   * its own connection pool, so long downloads never starve the other calls.
+   * For the large bodies of a `getObjectStream` that is not `prompt`: its socket
+   * sits idle while a slow client catches up, so it has no socket timeout
+   * (`paced` limits the waits on storage instead), and its own connection pool,
+   * so long downloads never starve the other calls.
    */
   private streamClient: S3Client;
   private bucket: string;
@@ -241,28 +245,23 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     // An abort that already happened never fires its event, so check it before any work.
     callerSignal?.throwIfAborted();
     const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let expire!: (err: Error) => void;
     // Raced as well as aborted: a body stream the SDK no longer watches still fails on time.
-    const deadline = new Promise<never>((_, reject) => { expire = reject; });
-    const arm = (ms: number) => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        expire(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s`));
-        ac.abort();
-      }, ms);
-    };
+    const expired = new Promise<never>((_, reject) => { expire = reject; });
+    const deadline = deadlineMs === null ? undefined : startDeadline(deadlineMs, (ms) => {
+      expire(new StorageUnavailableError(`Storage did not answer within ${Math.round(ms / 1000)} s`));
+      ac.abort();
+    });
     // Writes never pass a caller signal, so a caller abort cannot cancel a PUT.
     const forward = () => {
       expire(callerSignal!.reason);
       ac.abort(callerSignal!.reason);
     };
     callerSignal?.addEventListener("abort", forward, { once: true });
-    if (deadlineMs !== null) arm(deadlineMs);
-    const work = this.loadCredentials().then((credentials) => fn(ac.signal, arm, credentials));
+    const work = this.loadCredentials().then((credentials) => fn(ac.signal, (ms) => deadline?.rearm(ms), credentials));
     work.catch(() => {}); // the loser of the race below must not surface as unhandled
     try {
-      return await Promise.race([work, deadline]);
+      return await Promise.race([work, expired]);
     } catch (err) {
       if (err instanceof StorageUnavailableError || callerSignal?.aborted) throw err;
       if (isStorageUnavailable(err)) {
@@ -270,7 +269,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       }
       throw err;
     } finally {
-      clearTimeout(timer);
+      deadline?.cancel();
       callerSignal?.removeEventListener("abort", forward);
     }
   }
@@ -313,14 +312,27 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     }, opts?.abortSignal);
   }
 
-  async getObjectStream(key: string, range?: ByteRange): Promise<GetObjectStreamResult> {
+  async getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult> {
     assertKeyInsideDrive(key);
     const stop = new AbortController();
     return this.call(this.deadlineMs, async (deadline, rearm) => {
       const signal = AbortSignal.any([deadline, stop.signal]);
-      const { body, ...info } = await this.openObject(this.streamClient, signal, key, undefined, range);
+      const open = (client: S3Client) => this.openObject(client, signal, key, undefined, range);
+      const isLarge = (size?: number) => size === undefined || size > STREAM_ABOVE_BYTES;
+      // Paused downloads can take every connection of `streamClient`, so a small
+      // body must not come from it, nor one of a `prompt` caller, who reads to
+      // the end at once. A range tells its size up front. A whole object does
+      // not: a large download is asked for a second time.
+      const download = !opts?.prompt;
+      const longRange = download && !!range && isLarge(range.end - range.start + 1);
+      let got = await open(longRange ? this.streamClient : this.client);
+      if (download && !longRange && isLarge(got.size)) {
+        (got.body as Readable).destroy();
+        got = await open(this.streamClient);
+      }
+      const { body, ...info } = got;
       const deadlineMs = this.bodyDeadlineMs(info.size ?? 0);
-      if (info.size === undefined || info.size > STREAM_ABOVE_BYTES) {
+      if (isLarge(info.size)) {
         return { ...info, body: this.paced(body.transformToWebStream(), info.size, deadlineMs, () => stop.abort()) };
       }
       rearm(deadlineMs);
@@ -362,15 +374,15 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       pull: async (controller) => {
         const waitMs = Math.min(budgetMs, this.chunkWaitMs);
         const started = performance.now();
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let deadline: ReturnType<typeof startDeadline> | undefined;
         try {
           const { done, value } = await Promise.race([
             reader.read(),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)), waitMs);
+              deadline = startDeadline(waitMs, () => reject(new StorageUnavailableError(`Storage stopped sending after ${received} bytes`)));
             }),
           ]);
-          budgetMs -= performance.now() - started;
+          budgetMs -= performance.now() - started - deadline!.forgiven();
           if (!done) {
             received += value.length;
             return controller.enqueue(value);
@@ -381,9 +393,10 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
           controller.close();
         } catch (err) {
           stop();
-          throw err;
+          if (err instanceof StorageUnavailableError || !isStorageUnavailable(err)) throw err;
+          throw new StorageUnavailableError("Storage is unreachable", { cause: err });
         } finally {
-          clearTimeout(timer);
+          deadline?.cancel();
         }
       },
       cancel: stop,
@@ -421,7 +434,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
 
   async listObjects(
     prefix: string,
-    options?: { delimiter?: string; maxKeys?: number }
+    options?: { delimiter?: string; maxKeys?: number; abortSignal?: AbortSignal }
   ): Promise<{ objects: S3Object[]; prefixes: string[] }> {
     assertKeyInsideDrive(prefix);
     const objects: S3Object[] = [];
@@ -437,7 +450,7 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
         ...(options?.delimiter !== undefined && { Delimiter: options.delimiter }),
         ...(options?.maxKeys !== undefined && { MaxKeys: options.maxKeys }),
         ...(continuationToken !== undefined && { ContinuationToken: continuationToken }),
-      }, abortSignal));
+      }, abortSignal), options?.abortSignal);
 
       objects.push(...page.objects);
       for (const commonPrefix of page.prefixes) {

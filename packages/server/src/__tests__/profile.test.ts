@@ -3,17 +3,17 @@ import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
 import { createUser, createOrg, inviteToOrg, listDrives, getProfile } from "@/core";
 import { createApp } from "../app.js";
 
-function setup() {
+async function setup() {
   const db = createTestDb();
   const app = createApp(db, new MockS3Client());
-  const admin = createUser(db, { email: "private-admin@example.com" });
-  const editor = createUser(db, { email: "editor@example.com" });
-  const viewer = createUser(db, { email: "viewer@example.com" });
-  const outsider = createUser(db, { email: "outsider@example.com" });
-  const org = createOrg(db, { name: "shared", userId: admin.user.id });
+  const admin = await createUser(db, { email: "private-admin@example.com" });
+  const editor = await createUser(db, { email: "editor@example.com" });
+  const viewer = await createUser(db, { email: "viewer@example.com" });
+  const outsider = await createUser(db, { email: "outsider@example.com" });
+  const org = await createOrg(db, { name: "shared", userId: admin.user.id });
   for (const [user, role] of [[editor, "editor"], [viewer, "viewer"]] as const)
-    inviteToOrg(db, { orgId: org.id, email: user.user.email, role });
-  const driveId = listDrives(db, org.id)[0].id;
+    await inviteToOrg(db, { orgId: org.id, email: user.user.email, role });
+  const driveId = (await listDrives(db, org.id))[0].id;
   const request = (key: string, path: string, method = "GET", body?: unknown) => app.request(path, {
     method, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -24,7 +24,7 @@ function setup() {
 
 describe("own profile", () => {
   test("requires auth, validates input, trims names and never edits another user", async () => {
-    const { db, app, editor, admin, request } = setup();
+    const { db, app, editor, admin, request } = await setup();
     expect((await app.request("/auth/profile")).status).toBe(401);
     expect((await request(editor.apiKey, "/auth/profile")).status).toBe(200);
     for (const body of [{}, { displayName: " " }, { displayName: "x".repeat(101) }, { displayName: 1 }, { displayName: "X", userId: admin.user.id }, { displayName: "X", email: "hijack@example.com" }]) {
@@ -32,14 +32,14 @@ describe("own profile", () => {
     }
     const saved = await (await request(editor.apiKey, "/auth/profile", "PATCH", { displayName: "  Taras  " })).json();
     expect(saved).toEqual({ userId: editor.user.id, email: editor.user.email, displayName: "Taras" });
-    expect(getProfile(db, admin.user.id).displayName).toBeNull();
+    expect((await getProfile(db, admin.user.id)).displayName).toBeNull();
     expect((await (await request(editor.apiKey, "/auth/me")).json()).displayName).toBe("Taras");
     await request(editor.apiKey, "/auth/profile", "PATCH", { displayName: null });
-    expect(getProfile(db, editor.user.id).displayName).toBeNull();
+    expect((await getProfile(db, editor.user.id)).displayName).toBeNull();
   });
 
   test("all drive members see current names on roots and replies without private author data", async () => {
-    const { admin, editor, viewer, outsider, org, request, op } = setup();
+    const { admin, editor, viewer, outsider, org, request, op } = await setup();
     await request(admin.apiKey, "/auth/profile", "PATCH", { displayName: "Researcher" });
     const root = await (await op(admin.apiKey, "comment-add", { path: "/spec.md", body: "A root" })).json();
     expect(root.authorDisplayName).toBe("Researcher");

@@ -8,6 +8,20 @@ export type DocMetadata = {
 
 export const DOC_METADATA: DocMetadata[] = [
   {
+    slug: "getting-started",
+    title: "Getting Started",
+    summary: "Install agent-fs, run or join a server, and write, search and share a first file.",
+    section: "Start",
+    sourcePath: "docs/getting-started.md",
+  },
+  {
+    slug: "cli",
+    title: "CLI Reference",
+    summary: "Every command and flag. The same text that `agent-fs docs` prints.",
+    section: "Reference",
+    sourcePath: "skills/agent-fs/SKILL.md",
+  },
+  {
     slug: "api-reference",
     title: "API Reference",
     summary: "HTTP endpoints, auth, MCP transport, and operation dispatch.",
@@ -24,7 +38,7 @@ export const DOC_METADATA: DocMetadata[] = [
   {
     slug: "deployment",
     title: "Deployment",
-    summary: "Run locally, use remote S3, deploy services, and publish releases.",
+    summary: "Run locally, use remote S3, share one server, and configure it.",
     section: "Start",
     sourcePath: "docs/deployment.md",
   },
@@ -45,14 +59,14 @@ export const DOC_METADATA: DocMetadata[] = [
   {
     slug: "observability",
     title: "Observability",
-    summary: "Export OpenTelemetry traces, and join them to the traces of your own services.",
+    summary: "Export OpenTelemetry traces and metrics, and join them to the traces of your own services.",
     section: "Reference",
     sourcePath: "docs/observability.md",
   },
   {
     slug: "webhooks",
     title: "Webhooks",
-    summary: "Signed HTTP callbacks for comment events: payloads, verification, and retries.",
+    summary: "Signed HTTP callbacks for comment and file events: payloads, verification, and retries.",
     section: "Reference",
     sourcePath: "docs/webhooks.md",
   },

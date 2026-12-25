@@ -21,14 +21,11 @@ export class PresenceRegistry {
   private listeners = new Map<string, Set<(event: PresenceEvent) => void>>();
   private now: () => number;
   private timer: ReturnType<typeof setInterval>;
-  private getDisplayName: (userId: string) => string | null;
 
   constructor(options: {
     now?: () => number;
-    getDisplayName?: (userId: string) => string | null;
   } = {}) {
     this.now = options.now ?? Date.now;
-    this.getDisplayName = options.getDisplayName ?? (() => null);
     this.timer = setInterval(() => this.sweep(), 15_000);
     this.timer.unref();
   }
@@ -45,7 +42,12 @@ export class PresenceRegistry {
     }
   }
 
-  upsert(driveId: string, sessionId: string, user: { id: string; email: string }, state: PresenceState): PresenceSession {
+  upsert(
+    driveId: string,
+    sessionId: string,
+    user: { id: string; email: string; displayName?: string | null },
+    state: PresenceState
+  ): PresenceSession {
     const entries = this.entries(driveId);
     let entry = entries.get(sessionId);
     this.assertOwner(entry, user.id);
@@ -60,7 +62,7 @@ export class PresenceRegistry {
     entry.state = structuredClone(state);
     entry.session = {
       ...entry.state, sessionId, userId: user.id, email: user.email,
-      displayName: entry.session ? entry.session.displayName : this.getDisplayName(user.id), updatedAt: at,
+      displayName: entry.session ? entry.session.displayName : user.displayName ?? null, updatedAt: at,
     };
     this.publish({ type: "presence.updated", driveId, session: structuredClone(entry.session), at });
     return structuredClone(entry.session);

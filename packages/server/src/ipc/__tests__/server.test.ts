@@ -11,7 +11,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Packr, Unpackr } from "msgpackr";
-import { createTestDb, MockS3Client } from "../../../../core/src/test-utils.js";
+import { createTestDb, MockS3Client, rawDb } from "../../../../core/src/test-utils.js";
 import {
   createUser,
   listUserOrgs,
@@ -40,15 +40,15 @@ interface TestHarness {
   stop: () => void;
 }
 
-function setup(): TestHarness {
+async function setup(): Promise<TestHarness> {
   const tmpDir = mkdtempSync(join(tmpdir(), "agent-fs-ipc-test-"));
   const socketPath = join(tmpDir, "ipc.sock");
 
   const db = createTestDb();
   const s3 = new MockS3Client();
-  const { user, apiKey } = createUser(db, { email: "ipc-test@example.com" });
-  const orgs = listUserOrgs(db, user.id);
-  const drives = listDrives(db, orgs[0].id);
+  const { user, apiKey } = await createUser(db, { email: "ipc-test@example.com" });
+  const orgs = await listUserOrgs(db, user.id);
+  const drives = await listDrives(db, orgs[0].id);
 
   let currentApiKey = apiKey;
   const server = startIpcServer(socketPath, {
@@ -156,8 +156,8 @@ async function exchange(socketPath: string, bodies: unknown[]): Promise<any[]> {
 describe("IPC server — round-trip", () => {
   let harness: TestHarness;
 
-  beforeEach(() => {
-    harness = setup();
+  beforeEach(async () => {
+    harness = await setup();
   });
 
   afterEach(() => {
@@ -321,10 +321,10 @@ describe("IPC server — round-trip", () => {
   });
 
   test("each IPC write handler enqueues one file.changed per version; a deduped write enqueues none", async () => {
-    const raw = harness.db.$client;
-    const orgId = (raw.prepare("SELECT org_id FROM drives WHERE id = ?").get(harness.driveId) as { org_id: string }).org_id;
+    const raw = rawDb(harness.db);
+    const orgId = (await raw.prepare("SELECT org_id FROM drives WHERE id = ?").get(harness.driveId) as { org_id: string }).org_id;
     const now = Date.now();
-    raw
+    await raw
       .prepare(
         "INSERT INTO webhook_subscriptions (id, org_id, drive_id, url, event_types, secret_ciphertext, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)"
       )
@@ -345,7 +345,7 @@ describe("IPC server — round-trip", () => {
     await send({ op: "unlink", path: "/ipc-moved.md" });
 
     const got = (
-      raw.prepare("SELECT event_type, payload FROM webhook_deliveries ORDER BY rowid").all() as Array<{
+      await raw.prepare("SELECT event_type, payload FROM webhook_deliveries").all() as Array<{
         event_type: string;
         payload: string;
       }>
@@ -353,14 +353,15 @@ describe("IPC server — round-trip", () => {
       const { data } = JSON.parse(r.payload);
       return [r.event_type, data.path, data.version, data.operation, data.size];
     });
-    expect(got).toEqual([
+    expect(got).toHaveLength(6);
+    expect(got).toEqual(expect.arrayContaining([
       ["file.changed", "/ipc.md", 1, "write", 0],
       ["file.changed", "/ipc.md", 2, "write", bytes.length],
       ["file.changed", "/ipc.md", 3, "write", 5],
       ["file.changed", "/ipc-moved.md", 1, "write", 5],
       ["file.changed", "/ipc.md", 4, "delete", null],
       ["file.changed", "/ipc-moved.md", 2, "delete", null],
-    ]);
+    ]));
   });
 
   // Larger than the kernel's socket buffer, so neither side can send it in one write.
@@ -385,14 +386,14 @@ describe("IPC server — round-trip", () => {
     // Add a viewer and an editor as explicit members of the owner's drive.
     // The drive is referenced by id (not slug) so the lookup can't collide
     // with the secondary users' own personal default drives.
-    const viewer = createUser(harness.db, { email: "ipc-viewer@example.com" });
-    setDriveMember(harness.db, {
+    const viewer = await createUser(harness.db, { email: "ipc-viewer@example.com" });
+    await setDriveMember(harness.db, {
       driveId: harness.driveId,
       userId: viewer.user.id,
       role: "viewer",
     });
-    const editor = createUser(harness.db, { email: "ipc-editor@example.com" });
-    setDriveMember(harness.db, {
+    const editor = await createUser(harness.db, { email: "ipc-editor@example.com" });
+    await setDriveMember(harness.db, {
       driveId: harness.driveId,
       userId: editor.user.id,
       role: "editor",
@@ -494,7 +495,7 @@ describe("IPC server — daemon credential after a self-reset (no restart)", () 
   test("frozen-at-startup resolver 401s after reset; getConfig()-per-call resolver keeps working", async () => {
     const db = createTestDb();
     const s3 = new MockS3Client();
-    const { user, apiKey } = createUser(db, { email: "reset-ipc@example.com" });
+    const { user, apiKey } = await createUser(db, { email: "reset-ipc@example.com" });
     setConfigValue("auth.apiKey", apiKey);
 
     // Mirrors the buggy packages/server/src/index.ts:16 — read once, before
@@ -519,7 +520,7 @@ describe("IPC server — daemon credential after a self-reset (no restart)", () 
       // Simulate `agent-fs auth reset-key`: rotate the DB-side key hash (the
       // server-side half of /auth/reset-key) and persist the new key to
       // config.json (the CLI-side half in auth.ts) — no daemon restart.
-      const { apiKey: newApiKey } = resetApiKeyOrgless(db, user.id);
+      const { apiKey: newApiKey } = await resetApiKeyOrgless(db, user.id);
       setConfigValue("auth.apiKey", newApiKey);
 
       // Pre-fix behavior: the resolver frozen at startup keeps offering the
@@ -535,7 +536,7 @@ describe("IPC server — daemon credential after a self-reset (no restart)", () 
       useFrozenSnapshot = false;
       const fresh: any = await roundTrip(socketPath, { op: "list_drives" });
       expect(fresh.drives).toBeInstanceOf(Array);
-      expect(fresh.drives[0].slug).toBe(listDrives(db, listUserOrgs(db, user.id)[0].id)[0].name);
+      expect(fresh.drives[0].slug).toBe((await listDrives(db, (await listUserOrgs(db, user.id))[0].id))[0].name);
     } finally {
       server.stop();
     }
@@ -544,11 +545,11 @@ describe("IPC server — daemon credential after a self-reset (no restart)", () 
 
 describe("IPC refuses org-scoped keys", () => {
   test("an admin-minted, org-scoped key is refused; the user's own extra key works", async () => {
-    const h = setup();
+    const h = await setup();
     try {
-      const orgId = listUserOrgs(h.db, h.userId)[0].id;
-      const scoped = createUserApiKey(h.db, { userId: h.userId, label: "s", actorId: h.userId, scopeOrgId: orgId });
-      const own = createUserApiKey(h.db, { userId: h.userId, label: "o", actorId: h.userId });
+      const orgId = (await listUserOrgs(h.db, h.userId))[0].id;
+      const scoped = await createUserApiKey(h.db, { userId: h.userId, label: "s", actorId: h.userId, scopeOrgId: orgId });
+      const own = await createUserApiKey(h.db, { userId: h.userId, label: "o", actorId: h.userId });
 
       h.setApiKey(scoped.apiKey);
       const refused: any = await roundTrip(h.socketPath, { op: "list_drives" });

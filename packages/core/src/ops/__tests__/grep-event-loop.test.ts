@@ -31,7 +31,7 @@ const MAX_GAP_MS = 250;
 
 describe("grep keeps the event loop responsive", () => {
   test("control: an ordinary pattern returns matches without holding the loop", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/notes.txt", content: "alpha\nbeta\ngamma beta" });
 
     const { gapMs, result, error } = await maxEventLoopGap(() =>
@@ -44,7 +44,7 @@ describe("grep keeps the event loop responsive", () => {
   });
 
   test("a pattern with heavy backtracking does not hold the loop", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/line.txt", content: "a".repeat(28) + "!" });
 
     const { gapMs } = await maxEventLoopGap(() =>
@@ -57,7 +57,7 @@ describe("grep keeps the event loop responsive", () => {
   }, 30_000);
 
   test("a pattern that runs past the timeout is stopped with a validation error", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     await dispatchOp(ctx, "write", { path: "/line.txt", content: "a".repeat(40) + "!" });
 
     const started = performance.now();
@@ -67,8 +67,22 @@ describe("grep keeps the event loop responsive", () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 
+  test("a pattern that is slow to compile does not hold the loop, valid or not", async () => {
+    const { ctx } = await createTestContext();
+    await dispatchOp(ctx, "write", { path: "/notes.txt", content: "alpha" });
+    const groups = Array.from({ length: 3_000 }, (_, i) => `(?<g${i}>a)`).join("");
+
+    const valid = await maxEventLoopGap(() => dispatchOp(ctx, "grep", { pattern: groups + "|alpha", path: "/" }));
+    expect((valid.result as any).matches).toHaveLength(1);
+    expect(valid.gapMs).toBeLessThan(MAX_GAP_MS);
+
+    const invalid = await maxEventLoopGap(() => dispatchOp(ctx, "grep", { pattern: groups + "(", path: "/" }));
+    expect(invalid.error).toBeInstanceOf(ValidationError);
+    expect(invalid.gapMs).toBeLessThan(MAX_GAP_MS);
+  }, 30_000);
+
   test("an invalid pattern is a validation error, not a raw SyntaxError", async () => {
-    const { ctx } = createTestContext();
+    const { ctx } = await createTestContext();
     const err = (await dispatchOp(ctx, "grep", { pattern: "(", path: "/" }).catch(
       (e) => e
     )) as ValidationError;

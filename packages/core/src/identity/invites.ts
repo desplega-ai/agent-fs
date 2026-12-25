@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, PermissionDeniedError } from "../errors.js";
@@ -99,7 +99,6 @@ function invalidInvite(): NotFoundError {
 }
 
 type InviteRow = typeof schema.orgInvites.$inferSelect;
-type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
 
 function toRecord(row: InviteRow): InviteRecord {
   return {
@@ -121,8 +120,8 @@ const isOpen = and(isNull(schema.orgInvites.acceptedAt), isNull(schema.orgInvite
  * Revoke the open invite for this org and email, if any. Returns whether one
  * was revoked. Pass a transaction to make it part of a larger write.
  */
-export function revokeOpenInviteForEmail(db: DB | Tx, orgId: string, email: string): boolean {
-  const result = db
+export async function revokeOpenInviteForEmail(db: DB, orgId: string, email: string): Promise<boolean> {
+  const result = await db
     .update(schema.orgInvites)
     .set({ revokedAt: new Date() })
     .where(
@@ -142,7 +141,7 @@ export function revokeOpenInviteForEmail(db: DB | Tx, orgId: string, email: stri
  * for the same org and email. `drives` must already be validated against the
  * org (inviteToOrg does that).
  */
-export function createPendingInvite(
+export async function createPendingInvite(
   db: DB,
   params: {
     orgId: string;
@@ -151,16 +150,16 @@ export function createPendingInvite(
     drives: DriveGrant[];
     invitedBy: string;
   }
-): PendingInviteResult {
+): Promise<PendingInviteResult> {
   const id = crypto.randomUUID();
   const token = randomBytes(TOKEN_BYTES).toString("base64url");
   const email = normalizeInviteEmail(params.email);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + INVITE_TTL_SECONDS * 1000);
 
-  db.transaction((tx) => {
-    revokeOpenInviteForEmail(tx, params.orgId, email);
-    tx.insert(schema.orgInvites)
+  await db.transaction(async (tx) => {
+    await revokeOpenInviteForEmail(tx, params.orgId, email);
+    await tx.insert(schema.orgInvites)
       .values({
         id,
         orgId: params.orgId,
@@ -179,9 +178,9 @@ export function createPendingInvite(
 }
 
 /** The open, unexpired invite for a token, or null. */
-export function getInviteByToken(db: DB, token: string): InviteRecord | null {
+export async function getInviteByToken(db: DB, token: string): Promise<InviteRecord | null> {
   if (!TOKEN_RE.test(token)) return null;
-  const row = db
+  const row = await db
     .select()
     .from(schema.orgInvites)
     .where(and(eq(schema.orgInvites.tokenHash, hashInviteToken(token)), isOpen))
@@ -195,29 +194,29 @@ export function getInviteByToken(db: DB, token: string): InviteRecord | null {
  * used tokens all throw the same NotFoundError, so a token's history is not
  * observable. Drives deleted since the invite are left out.
  */
-export function getInvitePreview(db: DB, token: string): InvitePreview {
-  const invite = getInviteByToken(db, token);
+export async function getInvitePreview(db: DB, token: string): Promise<InvitePreview> {
+  const invite = await getInviteByToken(db, token);
   if (!invite) throw invalidInvite();
 
-  const org = db
+  const org = await db
     .select({ name: schema.orgs.name })
     .from(schema.orgs)
     .where(eq(schema.orgs.id, invite.orgId))
     .get();
   if (!org) throw invalidInvite();
 
-  const inviter = db
+  const inviter = await db
     .select({ email: schema.users.email, displayName: schema.users.displayName })
     .from(schema.users)
     .where(eq(schema.users.id, invite.createdBy))
     .get();
 
   const names = new Map(
-    db
+    (await db
       .select({ id: schema.drives.id, name: schema.drives.name })
       .from(schema.drives)
       .where(eq(schema.drives.orgId, invite.orgId))
-      .all()
+      .all())
       .map((d) => [d.id, d.name] as const)
   );
 
@@ -241,38 +240,36 @@ export function getInvitePreview(db: DB, token: string): InvitePreview {
  * and refused. Org role and drive grants apply in one transaction, and the
  * invite is consumed in the same transaction so a token works exactly once.
  */
-export function acceptInvite(
+export async function acceptInvite(
   db: DB,
   params: { token: string; userId: string }
-): AcceptInviteResult {
-  const invite = getInviteByToken(db, params.token);
-  if (!invite) throw invalidInvite();
+): Promise<AcceptInviteResult> {
+  return db.transaction(async (db) => {
+    const invite = await getInviteByToken(db, params.token);
+    if (!invite) throw invalidInvite();
 
-  // Same rule as inviting an existing account: the invite email must resolve
-  // to the caller, not merely equal their email ignoring case.
-  const lookup = resolveUserByEmail(db, invite.email);
-  if (lookup.kind === "ambiguous") throw ambiguousEmailError(invite.email, lookup.candidates.length);
-  if (lookup.kind !== "found" || lookup.user.id !== params.userId) {
-    throw new PermissionDeniedError(`This invite is for ${invite.email}`, {
-      suggestion: `Sign in as ${invite.email} (register that email if it has no account yet), then accept again`,
-    });
-  }
+    // Same rule as inviting an existing account: the invite email must resolve
+    // to the caller, not merely equal their email ignoring case.
+    const lookup = await resolveUserByEmail(db, invite.email);
+    if (lookup.kind === "ambiguous") throw ambiguousEmailError(invite.email, lookup.candidates.length);
+    if (lookup.kind !== "found" || lookup.user.id !== params.userId) {
+      throw new PermissionDeniedError(`This invite is for ${invite.email}`, {
+        suggestion: `Sign in as ${invite.email} (register that email if it has no account yet), then accept again`,
+      });
+    }
 
-  const existing = new Set(
-    db
-      .select({ id: schema.drives.id })
-      .from(schema.drives)
-      .where(eq(schema.drives.orgId, invite.orgId))
-      .all()
-      .map((d) => d.id)
-  );
-  const granted = invite.drives.filter((g) => existing.has(g.driveId));
-  const skippedDrives = invite.drives.filter((g) => !existing.has(g.driveId)).map((g) => g.driveId);
+    const existing = new Set(
+      (await db
+        .select({ id: schema.drives.id })
+        .from(schema.drives)
+        .where(eq(schema.drives.orgId, invite.orgId))
+        .all())
+        .map((d) => d.id)
+    );
+    const granted = invite.drives.filter((g) => existing.has(g.driveId));
+    const skippedDrives = invite.drives.filter((g) => !existing.has(g.driveId)).map((g) => g.driveId);
 
-  let role: MemberRole = invite.orgRole;
-  const held: DriveGrant[] = [];
-  db.transaction((tx) => {
-    const consumed = tx
+    const consumed = await db
       .update(schema.orgInvites)
       .set({ acceptedAt: new Date(), acceptedBy: params.userId })
       .where(and(eq(schema.orgInvites.id, invite.id), isOpen))
@@ -283,30 +280,28 @@ export function acceptInvite(
 
     // Raise-only, like inviteToOrg: an account that was added or promoted
     // between the invite and its acceptance keeps the higher role.
-    role = grantOrgRole(tx, { orgId: invite.orgId, userId: params.userId, role: invite.orgRole });
-    for (const grant of granted) {
-      held.push({
-        driveId: grant.driveId,
-        role: grantDriveRole(tx, { driveId: grant.driveId, userId: params.userId, role: grant.role }).role,
-      });
+    const role = await grantOrgRole(db, { orgId: invite.orgId, userId: params.userId, role: invite.orgRole });
+    const held: DriveGrant[] = [];
+    for (const { driveId, role } of granted) {
+      held.push({ driveId, role: (await grantDriveRole(db, { driveId, userId: params.userId, role })).role });
     }
-  });
 
-  return { orgId: invite.orgId, role, drives: held, skippedDrives };
+    return { orgId: invite.orgId, role, drives: held, skippedDrives };
+  });
 }
 
 /** Open invites of an org, newest first. Expired ones are included and flagged. */
-export function listInvites(
+export async function listInvites(
   db: DB,
   orgId: string
-): Array<Omit<InviteRecord, "orgId"> & { expired: boolean }> {
+): Promise<Array<Omit<InviteRecord, "orgId"> & { expired: boolean }>> {
   const now = Date.now();
-  return db
+  return (await db
     .select()
     .from(schema.orgInvites)
     .where(and(eq(schema.orgInvites.orgId, orgId), isOpen))
-    .orderBy(sql`${schema.orgInvites.createdAt} DESC`)
-    .all()
+    .orderBy(desc(schema.orgInvites.createdAt), schema.orgInvites.email)
+    .all())
     .map((row) => {
       const { orgId: _orgId, ...rest } = toRecord(row);
       return { ...rest, expired: row.expiresAt.getTime() <= now };
@@ -314,8 +309,8 @@ export function listInvites(
 }
 
 /** Revoke an open invite. Unknown ids and other orgs' invites get the same 404. */
-export function revokeInvite(db: DB, params: { orgId: string; inviteId: string }): void {
-  const result = db
+export async function revokeInvite(db: DB, params: { orgId: string; inviteId: string }): Promise<void> {
+  const result = await db
     .update(schema.orgInvites)
     .set({ revokedAt: new Date() })
     .where(

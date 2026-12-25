@@ -30,7 +30,7 @@ function rawOf(db: DB): Database {
   return (db as unknown as { $client: Database }).$client;
 }
 
-function addSub(
+async function addSub(
   db: DB,
   params: {
     orgId: string;
@@ -40,10 +40,10 @@ function addSub(
     pathPrefix?: string | null;
     enabled?: boolean;
   }
-): string {
+): Promise<string> {
   const id = crypto.randomUUID();
   const now = new Date();
-  db.insert(schema.webhookSubscriptions)
+  await db.insert(schema.webhookSubscriptions)
     .values({
       id,
       orgId: params.orgId,
@@ -102,8 +102,8 @@ const summary = (d: Delivery) => [d.envelope.data.path, d.envelope.data.version,
 
 describe("file.changed webhook outbox", () => {
   test("one delivery per version from write, edit, append, cp, mv, revert and rm; none on a no-change write", async () => {
-    const { ctx, db } = createTestContext({ versioningEnabled: true });
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db } = await createTestContext({ versioningEnabled: true });
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     let notified = 0;
     const off = onWebhooksEnqueued(() => notified++);
     try {
@@ -134,10 +134,10 @@ describe("file.changed webhook outbox", () => {
     const got = deliveries(db, hook);
     expect(got.map(summary)).toEqual(expected);
     // Exactly the version rows that exist, no more and no fewer.
-    const versions = db
+    const versions = (await db
       .select({ path: schema.fileVersions.path, version: schema.fileVersions.version, operation: schema.fileVersions.operation })
       .from(schema.fileVersions)
-      .all()
+      .all())
       .map((v) => [v.path, v.version, v.operation]);
     expect(versions.sort()).toEqual([...expected].sort());
     expect(got.every((d) => d.eventType === "file.changed" && d.envelope.type === "file.changed" && d.status === "pending")).toBe(true);
@@ -146,8 +146,8 @@ describe("file.changed webhook outbox", () => {
   });
 
   test("data.source is what the context says, and there is no key without it", async () => {
-    const { ctx, db } = createTestContext({ versioningEnabled: true });
-    const hook = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const { ctx, db } = await createTestContext({ versioningEnabled: true });
+    const hook = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
     const task = { ...ctx, source: "task:1" };
     await write(task, { path: "/a.md", content: "one" });
     await edit(task, { path: "/a.md", old_string: "one", new_string: "two" });
@@ -164,8 +164,8 @@ describe("file.changed webhook outbox", () => {
   test("the delivery commits or rolls back with the version row", async () => {
     // Version write fails: no version, no delivery, no notify.
     {
-      const { ctx, db } = createTestContext();
-      addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+      const { ctx, db } = await createTestContext();
+      await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
       rawOf(db).exec("CREATE TRIGGER fail_file_insert BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
       let notified = 0;
       const off = onWebhooksEnqueued(() => notified++);
@@ -174,34 +174,34 @@ describe("file.changed webhook outbox", () => {
       } finally {
         off();
       }
-      expect(db.select().from(schema.fileVersions).all()).toEqual([]);
+      expect(await db.select().from(schema.fileVersions).all()).toEqual([]);
       expect(deliveries(db)).toEqual([]);
       expect(notified).toBe(0);
     }
     // Delivery insert fails: the version rolls back with it.
     {
-      const { ctx, db } = createTestContext();
-      addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+      const { ctx, db } = await createTestContext();
+      await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
       rawOf(db).exec("CREATE TRIGGER fail_delivery BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'outbox down'); END");
       await expect(createVersion(ctx, { path: "/failed.md", operation: "write", s3VersionId: "v1" })).rejects.toThrow("outbox down");
-      expect(db.select().from(schema.fileVersions).all()).toEqual([]);
-      expect(db.select().from(schema.files).all()).toEqual([]);
+      expect(await db.select().from(schema.fileVersions).all()).toEqual([]);
+      expect(await db.select().from(schema.files).all()).toEqual([]);
     }
     // Both commit together.
     {
-      const { ctx, db } = createTestContext();
-      const hook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+      const { ctx, db } = await createTestContext();
+      const hook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
       const version = await createVersion(ctx, { path: "/ok.md", operation: "write", s3VersionId: "v1", size: 3, etag: "e1" });
-      expect(db.select().from(schema.fileVersions).all()).toHaveLength(1);
+      expect(await db.select().from(schema.fileVersions).all()).toHaveLength(1);
       expect(deliveries(db, hook).map(summary)).toEqual([["/ok.md", version, "write"]]);
     }
   });
 
   test("pathPrefix includes /a/ children and excludes /ab, for absolute and relative stored paths", async () => {
-    const { ctx, db } = createTestContext();
-    const hook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, pathPrefix: "/a/" });
-    const deep = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, pathPrefix: "/a/b c/" });
-    const all = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+    const { ctx, db } = await createTestContext();
+    const hook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, pathPrefix: "/a/" });
+    const deep = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, pathPrefix: "/a/b c/" });
+    const all = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
 
     const paths = [
       "/a/x.md", "/a/b c/y.md", "a/rel.md", "a/b c/rel.md", // inside /a/
@@ -220,18 +220,18 @@ describe("file.changed webhook outbox", () => {
   });
 
   test("a drive hook never receives another drive's events; an org hook gets every drive of its org only", async () => {
-    const { ctx, db } = createTestContext();
-    const driveB = createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
-    const other = createUser(db, { email: "other@example.com" }).user;
-    const otherOrg = listUserOrgs(db, other.id)[0].id;
-    const otherDrive = listDrives(db, otherOrg)[0].id;
+    const { ctx, db } = await createTestContext();
+    const driveB = await createDrive(db, { orgId: ctx.orgId, name: "second", creatorUserId: ctx.userId });
+    const other = (await createUser(db, { email: "other@example.com" })).user;
+    const otherOrg = (await listUserOrgs(db, other.id))[0].id;
+    const otherDrive = (await listDrives(db, otherOrg))[0].id;
 
-    const hookA = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
-    const hookB = addSub(db, { orgId: ctx.orgId, driveId: driveB.id, createdBy: ctx.userId });
-    const orgHook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
-    const otherOrgHook = addSub(db, { orgId: otherOrg, createdBy: other.id });
-    const otherDriveHook = addSub(db, { orgId: otherOrg, driveId: otherDrive, createdBy: other.id });
-    const disabled = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, enabled: false });
+    const hookA = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId });
+    const hookB = await addSub(db, { orgId: ctx.orgId, driveId: driveB.id, createdBy: ctx.userId });
+    const orgHook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+    const otherOrgHook = await addSub(db, { orgId: otherOrg, createdBy: other.id });
+    const otherDriveHook = await addSub(db, { orgId: otherOrg, driveId: otherDrive, createdBy: other.id });
+    const disabled = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, enabled: false });
 
     await write(ctx, { path: "/on-a.md", content: "a" });
     await write({ ...ctx, driveId: driveB.id }, { path: "/on-b.md", content: "b" });
@@ -248,11 +248,11 @@ describe("file.changed webhook outbox", () => {
   });
 
   test("a hook without file.changed gets nothing, including every comment type and a corrupt row", async () => {
-    const { ctx, db } = createTestContext();
-    const comments = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: COMMENT_WEBHOOK_EVENT_TYPES });
-    const driveComments = addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId, eventTypes: ["comment.created"] });
-    const corrupt = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: "not json" });
-    const objectTypes = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: '{"file.changed":true}' });
+    const { ctx, db } = await createTestContext();
+    const comments = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: COMMENT_WEBHOOK_EVENT_TYPES });
+    const driveComments = await addSub(db, { orgId: ctx.orgId, driveId: ctx.driveId, createdBy: ctx.userId, eventTypes: ["comment.created"] });
+    const corrupt = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: "not json" });
+    const objectTypes = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: '{"file.changed":true}' });
     let notified = 0;
     const off = onWebhooksEnqueued(() => notified++);
     try {
@@ -264,17 +264,17 @@ describe("file.changed webhook outbox", () => {
     for (const id of [comments, driveComments, corrupt, objectTypes]) expect(deliveries(db, id)).toEqual([]);
     expect(notified).toBe(0);
     // The write itself went through.
-    expect(db.select().from(schema.fileVersions).all()).toHaveLength(2);
+    expect(await db.select().from(schema.fileVersions).all()).toHaveLength(2);
     // Every type, file.changed included, does receive it.
-    const everything = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: WEBHOOK_EVENT_TYPES });
+    const everything = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId, eventTypes: WEBHOOK_EVENT_TYPES });
     await write(ctx, { path: "/y.md", content: "y" });
     expect(deliveries(db, everything)).toHaveLength(1);
   });
 
   test("the payload is metadata only: path, version, operation, author, size, etag, never content", async () => {
-    const { ctx, db } = createTestContext();
-    db.update(schema.users).set({ displayName: "Tess" }).where(eq(schema.users.id, ctx.userId)).run();
-    const hook = addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
+    const { ctx, db } = await createTestContext();
+    await db.update(schema.users).set({ displayName: "Tess" }).where(eq(schema.users.id, ctx.userId)).run();
+    const hook = await addSub(db, { orgId: ctx.orgId, createdBy: ctx.userId });
     const content = "TOP-SECRET-BODY-4d1f";
     const appCtx = { ...ctx, appUrl: "https://live.example.com" };
     const written = await write(appCtx, { path: "notes/plan.md", content });

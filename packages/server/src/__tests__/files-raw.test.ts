@@ -37,13 +37,13 @@ beforeAll(async () => {
   driveId = meBody.defaultDriveId;
 
   // Secondary users with explicit drive roles for the RBAC tests below.
-  const viewer = createUser(db, { email: "raw-viewer@example.com" });
+  const viewer = await createUser(db, { email: "raw-viewer@example.com" });
   viewerKey = viewer.apiKey;
-  setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
+  await setDriveMember(db, { driveId, userId: viewer.user.id, role: "viewer" });
 
-  const editor = createUser(db, { email: "raw-editor@example.com" });
+  const editor = await createUser(db, { email: "raw-editor@example.com" });
   editorKey = editor.apiKey;
-  setDriveMember(db, { driveId, userId: editor.user.id, role: "editor" });
+  await setDriveMember(db, { driveId, userId: editor.user.id, role: "editor" });
 });
 
 function authedFetch(path: string, opts?: RequestInit) {

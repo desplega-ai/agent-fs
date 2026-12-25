@@ -22,7 +22,7 @@ beforeAll(() => {
 async function withAccept(res: Response | Promise<Response>): Promise<Response> {
   const response = await res;
   const body = await response.clone().json();
-  if (body.status === "pending" && body.token) acceptInviteAsInvitee(db, body.token);
+  if (body.status === "pending" && body.token) await acceptInviteAsInvitee(db, body.token);
   return response;
 }
 
@@ -251,7 +251,7 @@ describe("Error handling", () => {
     });
 
     // Invite viewer to org
-    await withAccept(authJsonPost(`/orgs/${orgId}/members/invite`, {
+    await withAccept(await authJsonPost(`/orgs/${orgId}/members/invite`, {
       email: "viewer@example.com",
       role: "viewer",
     }));
@@ -339,7 +339,7 @@ describe("Multi-tenant RBAC", () => {
       ["rbac-editor@example.com", "editor"],
       ["rbac-removable@example.com", "viewer"],
     ] as const) {
-      const res = await withAccept(keyReq(ownerKey, `/orgs/${tenantOrgId}/members/invite`, {
+      const res = await withAccept(await keyReq(ownerKey, `/orgs/${tenantOrgId}/members/invite`, {
         method: "POST",
         body: JSON.stringify({ email, role }),
       }));
@@ -592,7 +592,7 @@ describe("Multi-tenant RBAC", () => {
     expect(orgMembers.some((m: any) => m.userId === invitee.userId)).toBe(false);
 
     // Case-insensitive email, grants only the listed drive.
-    const inviteRes = await withAccept(post(ownerKey, `/orgs/${tenantOrgId}/members/invite`, {
+    const inviteRes = await withAccept(await post(ownerKey, `/orgs/${tenantOrgId}/members/invite`, {
       email: " RBAC-Drive-Invitee@example.com ",
       role: "viewer",
       drives: [{ driveId: ledgerId, role: "editor" }],
@@ -674,7 +674,7 @@ describe("Multi-tenant RBAC", () => {
     expect(await orgMemberIds()).not.toEqual(expect.arrayContaining([upper.userId]));
     expect(await orgMemberIds()).not.toEqual(expect.arrayContaining([lower.userId]));
 
-    const exactInvite = await withAccept(post(ownerKey, invitePath, { email: "rbac-twin@example.com", role: "viewer", drives: [] }));
+    const exactInvite = await withAccept(await post(ownerKey, invitePath, { email: "rbac-twin@example.com", role: "viewer", drives: [] }));
     expect((await exactInvite.json()).status).toBe("pending");
     expect(await orgMemberIds()).toEqual(expect.arrayContaining([lower.userId]));
     expect(await orgMemberIds()).not.toEqual(expect.arrayContaining([upper.userId]));
@@ -686,7 +686,7 @@ describe("Multi-tenant RBAC", () => {
 
     // Invites are stored by lowercased email, so the other twin joins through
     // the trusted in-process path.
-    inviteToOrg(db, { orgId: tenantOrgId, email: "RBAC-Twin@example.com", role: "viewer", drives: [] });
+    await inviteToOrg(db, { orgId: tenantOrgId, email: "RBAC-Twin@example.com", role: "viewer", drives: [] });
     const before = await driveMemberIds();
     expect((await post(ownerKey, addPath, { email: "Rbac-Twin@example.com", role: "admin" })).status).toBe(400);
     expect(await driveMemberIds()).toEqual(before);
@@ -750,7 +750,7 @@ describe("Pending invite routes", () => {
     const orgId = (await (await post(admin.apiKey, "/orgs", { name: "pend-org" })).json()).id;
     const workId = (await (await post(admin.apiKey, `/orgs/${orgId}/drives`, { name: "work" })).json()).id;
     const ledgerId = (await (await post(admin.apiKey, `/orgs/${orgId}/drives`, { name: "ledger" })).json()).id;
-    await withAccept(post(admin.apiKey, `/orgs/${orgId}/members/invite`, { email: "pend-viewer@example.com", role: "viewer" }));
+    await withAccept(await post(admin.apiKey, `/orgs/${orgId}/members/invite`, { email: "pend-viewer@example.com", role: "viewer" }));
     const invitePath = `/orgs/${orgId}/members/invite`;
     const body = {
       email: "Pend-New@example.com",
@@ -856,7 +856,7 @@ describe("Last drive admin guard", () => {
     const other = await register(`lda-${tag}-other@example.com`);
     const orgId = (await (await post(admin.apiKey, "/orgs", { name: `lda-${tag}` })).json()).id;
     const driveId = (await (await post(admin.apiKey, `/orgs/${orgId}/drives`, { name: "docs" })).json()).id;
-    await withAccept(post(admin.apiKey, `/orgs/${orgId}/members/invite`, {
+    await withAccept(await post(admin.apiKey, `/orgs/${orgId}/members/invite`, {
       email: `lda-${tag}-other@example.com`,
       role: "editor",
       drives: [{ driveId, role: "editor" }],
@@ -975,7 +975,7 @@ describe("API key reset routes", () => {
     expect(orgRes.status).toBe(201);
     const orgId = (await orgRes.json()).id;
 
-    const inviteRes = await withAccept(keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
+    const inviteRes = await withAccept(await keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
       method: "POST",
       body: JSON.stringify({ email: "reset-member@example.com", role: "viewer" }),
     }));
@@ -1012,7 +1012,7 @@ describe("API key reset routes", () => {
     const orgId = (await orgRes.json()).id;
 
     for (const email of ["reset-nonadmin-viewer@example.com", "reset-nonadmin-target@example.com"]) {
-      const res = await withAccept(keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
+      const res = await withAccept(await keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
         method: "POST",
         body: JSON.stringify({ email, role: "viewer" }),
       }));
@@ -1037,7 +1037,7 @@ describe("API key reset routes", () => {
       body: JSON.stringify({ name: "reset-outside-org" }),
     });
     const orgId = (await orgRes.json()).id;
-    await withAccept(keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
+    await withAccept(await keyReq(admin.apiKey, `/orgs/${orgId}/members/invite`, {
       method: "POST",
       body: JSON.stringify({ email: "reset-outside-target@example.com", role: "viewer" }),
     }));

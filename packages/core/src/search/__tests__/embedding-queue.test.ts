@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { heapStats } from "bun:jsc";
-import type { Database } from "bun:sqlite";
 import type { DB } from "../../db/index.js";
-import { createTestContext } from "../../test-utils.js";
+import { createTestContext, rawDb } from "../../test-utils.js";
 import { write } from "../../ops/write.js";
 import { indexTextForSearch } from "../../ops/search-index.js";
 import { createDrive } from "../../identity/drives.js";
@@ -12,9 +11,8 @@ import type { EmbeddingGemmaWorker } from "../embeddings/embeddinggemma-worker.j
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { MAX_QUEUED_EMBED_CHARS } from "../pipeline.js";
 
-const raw = (db: DB) => (db as any).$client as Database;
-const pendingCount = (db: DB) =>
-  (raw(db).prepare("SELECT COUNT(*) AS n FROM files WHERE embedding_status = 'pending'").get() as { n: number }).n;
+const pendingCount = async (db: DB) =>
+  (await rawDb(db).prepare("SELECT COUNT(*) AS n FROM files WHERE embedding_status = 'pending'").get() as { n: number }).n;
 
 /** JS heap after a full collection: strings count toward it, SQLite pages do not. */
 function heapBytes(): number {
@@ -28,7 +26,7 @@ const QUEUE_BUDGET_CHARS = MAX_QUEUED_EMBED_CHARS;
 
 describe("on-write embedding queue", () => {
   test("waiting jobs hold a bounded amount of text, and every file is embedded", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
     let calls = 0;
@@ -70,14 +68,14 @@ describe("on-write embedding queue", () => {
       open();
     }
 
-    for (let i = 0; i < 3000 && pendingCount(db) > 0; i++) await Bun.sleep(10);
-    expect(pendingCount(db)).toBe(0);
-    const statuses = raw(db).prepare("SELECT embedding_status AS s FROM files WHERE path LIKE '/big-%'").all() as { s: string }[];
+    for (let i = 0; i < 3000 && await pendingCount(db) > 0; i++) await Bun.sleep(10);
+    expect(await pendingCount(db)).toBe(0);
+    const statuses = await rawDb(db).prepare("SELECT embedding_status AS s FROM files WHERE path LIKE '/big-%'").all() as { s: string }[];
     expect(statuses.map((row) => row.s)).toEqual(new Array(FILES).fill("indexed"));
   }, 60_000);
 
   test("files past the budget are embedded from storage", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const embedded: string[] = [];
@@ -103,14 +101,14 @@ describe("on-write embedding queue", () => {
     }
 
     try {
-      for (let i = 0; i < 3000 && pendingCount(db) > 0; i++) await Bun.sleep(10);
+      for (let i = 0; i < 3000 && await pendingCount(db) > 0; i++) await Bun.sleep(10);
     } finally {
       if (savedShare === undefined) delete process.env.AGENT_FS_EMBEDDING_MIGRATION_CPU_SHARE;
       else process.env.AGENT_FS_EMBEDDING_MIGRATION_CPU_SHARE = savedShare;
     }
-    expect(pendingCount(db)).toBe(0);
+    expect(await pendingCount(db)).toBe(0);
     for (let i = 0; i < files; i++) {
-      const chunk = raw(db).prepare("SELECT content FROM content_chunks WHERE file_path = ? ORDER BY chunk_index LIMIT 1").get(`/big-${i}.txt`) as
+      const chunk = await rawDb(db).prepare("SELECT content FROM content_chunks WHERE file_path = ? ORDER BY chunk_index LIMIT 1").get(`/big-${i}.txt`) as
         | { content: string }
         | null;
       expect(chunk?.content.startsWith(`w${i} `)).toBe(true);
@@ -145,13 +143,13 @@ describe("embedding slot order", () => {
   }
 
   async function settle(db: DB) {
-    for (let i = 0; i < 3000 && pendingCount(db) > 0; i++) await Bun.sleep(5);
-    expect(pendingCount(db)).toBe(0);
+    for (let i = 0; i < 3000 && await pendingCount(db) > 0; i++) await Bun.sleep(5);
+    expect(await pendingCount(db)).toBe(0);
   }
 
   test("short files and another drive go ahead of long files", async () => {
-    const { ctx, db, orgId, userId } = createTestContext();
-    const other = { ...ctx, driveId: createDrive(db, { orgId, name: "other", creatorUserId: userId }).id };
+    const { ctx, db, orgId, userId } = await createTestContext();
+    const other = { ...ctx, driveId: (await createDrive(db, { orgId, name: "other", creatorUserId: userId })).id };
     const { provider, calls, open } = gatedProvider(1);
     ctx.embeddingProvider = other.embeddingProvider = provider;
     for (let i = 0; i < 3; i++) await write(ctx, { path: `/big-${i}.md`, content: paragraphs(40) });
@@ -166,30 +164,32 @@ describe("embedding slot order", () => {
     for (let i = 0; i < 4; i++) expect(order.indexOf(`small-${i}.md`)).toBeLessThan(12);
     // The long files finish one after the other instead of all at the end.
     expect(order.lastIndexOf("big-0.md")).toBeLessThan(order.lastIndexOf("big-2.md") - 30);
-    const chunks = raw(db).prepare("SELECT chunk_index AS i FROM content_chunks WHERE file_path = '/big-1.md' ORDER BY id").all() as { i: number }[];
+    const chunks = await rawDb(db).prepare("SELECT chunk_index AS i FROM content_chunks WHERE file_path = '/big-1.md' ORDER BY id").all() as { i: number }[];
     expect(chunks.map((row) => row.i)).toEqual(Array.from({ length: 40 }, (_, i) => i));
   }, 60_000);
 
   test("a long file finishes while short files of its drive keep arriving", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const { provider, calls, open } = gatedProvider(1);
     ctx.embeddingProvider = provider;
     open();
     await write(ctx, { path: "/big.md", content: paragraphs(10) });
-    const bigStatus = () => (raw(db).prepare("SELECT embedding_status AS s FROM files WHERE path = '/big.md'").get() as { s: string }).s;
+    const bigStatus = async () => (await rawDb(db).prepare("SELECT embedding_status AS s FROM files WHERE path = '/big.md'").get() as { s: string }).s;
     let next = 0;
-    for (; next < 1000 && bigStatus() === "pending"; ) {
+    for (; next < 1000 && await bigStatus() === "pending"; ) {
       // Keep at least five short files waiting.
-      while (pendingCount(db) < 6) await write(ctx, { path: `/small-${next++}.md`, content: "short note" });
+      if (await pendingCount(db) < 6) {
+        await Promise.all(Array.from({ length: 6 }, () => write(ctx, { path: `/small-${next++}.md`, content: "short note" })));
+      }
       await Bun.sleep(0);
     }
-    expect(bigStatus()).toBe("indexed");
+    expect(await bigStatus()).toBe("indexed");
     expect(calls.filter((call) => call.title === "big.md")).toHaveLength(10);
     await settle(db);
   }, 60_000);
 
   test("a newer write stops the embedding of the old text", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const { provider, calls, open } = gatedProvider(1);
     ctx.embeddingProvider = provider;
     await write(ctx, { path: "/note.md", content: paragraphs(40) });
@@ -197,11 +197,11 @@ describe("embedding slot order", () => {
     open();
     await settle(db);
     expect(calls.length).toBeLessThan(5);
-    expect(raw(db).prepare("SELECT content FROM content_chunks WHERE file_path = '/note.md'").all()).toEqual([{ content: "new text" }]);
+    expect(await rawDb(db).prepare("SELECT content FROM content_chunks WHERE file_path = '/note.md'").all()).toEqual([{ content: "new text" }]);
   }, 60_000);
 
   test("a failed batch keeps the old chunks, and the slot is free again", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const { provider, open } = gatedProvider(1);
     open();
     ctx.embeddingProvider = provider;
@@ -212,16 +212,16 @@ describe("embedding slot order", () => {
     for (let i = 0; i < 3; i++) {
       await write(ctx, { path: "/note.md", content: paragraphs(3 + i) });
       await settle(db);
-      expect(raw(db).prepare("SELECT embedding_status AS s FROM files").get()).toEqual({ s: "failed" });
+      expect(await rawDb(db).prepare("SELECT embedding_status AS s FROM files").get()).toEqual({ s: "failed" });
     }
-    expect(raw(db).prepare("SELECT content FROM content_chunks").all()).toEqual([{ content: "old text" }]);
+    expect(await rawDb(db).prepare("SELECT content FROM content_chunks").all()).toEqual([{ content: "old text" }]);
     ctx.embeddingProvider = provider;
     await write(ctx, { path: "/after.md", content: "short note" });
     await settle(db);
   }, 60_000);
 
   test("a provider without a batch size gets a file in one call", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     const { provider, calls, open } = gatedProvider();
     open();
     ctx.embeddingProvider = provider;
@@ -231,9 +231,9 @@ describe("embedding slot order", () => {
   }, 60_000);
 
   test("a long file in the migration gives its slot to short files between two EmbeddingGemma calls", async () => {
-    const { ctx, db } = createTestContext();
+    const { ctx, db } = await createTestContext();
     await write(ctx, { path: "/big.md", content: paragraphs(40) });
-    raw(db).run("UPDATE files SET embedding_status = 'pending'");
+    await rawDb(db).exec("UPDATE files SET embedding_status = 'pending'");
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const titles: string[] = [];

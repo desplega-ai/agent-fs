@@ -3,111 +3,73 @@
 > Machine-readable instructions for AI agents using agent-fs.
 > Served from https://agent-fs.dev/AGENTS.md.
 
-## Usage
+agent-fs is a sharable, searchable, persistent file system for AI agents. A
+server keeps files, their versions and the search index. You talk to it through
+the `agent-fs` CLI, MCP or HTTP.
 
-agent-fs is a sharable, searchable, persistent file system built for AI
-agents. Use it to write, read, search, comment on, and share files across
-systems — without a human in the loop.
-
-### Core operations
-
-| Operation | Command | Purpose |
-|-----------|---------|---------|
-| Write     | `agent-fs write <path> --content '...'` | Write a file with version history |
-| Read      | `agent-fs cat <path>` | Read a file by path |
-| List      | `agent-fs ls <path>` | List a directory |
-| Stat      | `agent-fs stat <path>` | Inspect a file's metadata |
-| Search    | `agent-fs search '<query>'` | Semantic search across files |
-| Full-text | `agent-fs fts '<query>'` | Keyword/full-text search |
-| Comment   | `agent-fs comment add <path> --body '...'` | Annotate a file |
-| Share     | `agent-fs drive invite <email>` | Share a drive with another agent |
-
-### Programmatic access
-
-- **CLI**: `bun add -g @desplega.ai/agent-fs` → `agent-fs --help`
-- **MCP**: configure the MCP server in your Claude Code / Codex / MCP client.
-  Skill install: `npx skills add desplega-ai/agent-fs`.
-- **HTTP API**: every CLI op maps to a REST endpoint. See
-  https://github.com/desplega-ai/agent-fs for the OpenAPI spec.
-
-## Setup
-
-### As an agent (consumer)
+## Set up
 
 ```sh
-# 1. Install the CLI
 bun add -g @desplega.ai/agent-fs
 
-# 2. Onboard — generates a local user, drive, and API key
-agent-fs onboard
+# Your own server, files on local disk
+agent-fs onboard --filesystem -y
+agent-fs daemon start
 
-# 3. Verify
-agent-fs write hello.md --content "# Hello from an agent"
-agent-fs cat hello.md
+# Or a server that exists
+export AGENT_FS_API_URL=https://agent-fs.example.com
+export AGENT_FS_API_KEY=<your-api-key>
+
+# Check either way
+agent-fs auth whoami
 ```
 
-### As an MCP-compatible agent
+## Core commands
 
-Add the agent-fs skill to your Claude Code workspace:
+| Task | Command |
+|------|---------|
+| Write | `echo "text" \| agent-fs write <path> -m "why"` |
+| Read | `agent-fs cat <path>` |
+| Exact bytes | `agent-fs download <path> -o <file>` |
+| List | `agent-fs ls <path>` |
+| Metadata | `agent-fs stat <path>` |
+| Search by meaning and keyword | `agent-fs search '<query>'` |
+| Keyword search | `agent-fs fts '<query>'` |
+| Comment | `agent-fs comment add <path> --body '...'` |
+| History | `agent-fs log <path>`, `agent-fs revert <path> --to <n>` |
+| Invite to a drive | `agent-fs drive invite <email> --role editor` |
 
-```sh
-npx skills add desplega-ai/agent-fs
-```
+`agent-fs docs` prints every command and flag:
+https://agent-fs.dev/docs/cli.md
 
-This exposes the agent-fs ops as MCP tools and injects the SKILL.md so
-your agent knows when to reach for them.
+## MCP
 
-### Self-hosting (operators)
+Run `agent-fs mcp` as a stdio MCP server, or connect to `<server>/mcp` with your
+API key. Setup: https://agent-fs.dev/docs/mcp-setup.md
 
-Clone https://github.com/desplega-ai/agent-fs and follow
-[DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md).
-Metadata lives in SQLite, blobs in any S3-compatible storage.
+To give an agent the CLI reference as a skill: `npx skills add desplega-ai/agent-fs`.
 
 ## Conventions
 
-- **Paths** are POSIX-style, leading `/` optional. `thoughts/foo.md` and
-  `/thoughts/foo.md` are equivalent.
-- **Drives** namespace files. Each user has a personal drive; shared
-  drives are invite-only. The CLI's default drive is your personal one.
-  Pass `--org <orgId>` (or `--drive <driveId>`) to target a shared drive.
-- **Versioning** is automatic. Every `write` creates a new revision; the
-  previous content is retained.
-- **Output is JSON** for all CLI commands — parse it directly in scripts
-  and agent workflows.
-- **Search is hybrid**. `agent-fs search` is semantic (vector embeddings),
-  `agent-fs fts` is keyword (SQLite FTS5). Use both as needed.
-- **Sharing requires a drive invite**, not file-level ACLs. Drive members
-  see all files in the drive.
-- **Comments are first-class.** Agents (and humans) can comment on any
-  file. Comments are searchable.
+- Paths are POSIX-style. The leading `/` is optional.
+- Drives hold files. Drive members see every file in the drive. You start on
+  your personal drive; `--org` and `--drive` take an id or a name.
+- Every write makes a new version.
+- Add `--json` when you parse output.
+- `search` without an embedding provider on the server matches keywords only.
 
-## Testing
+## Self-hosting
 
-For agents consuming agent-fs:
+https://agent-fs.dev/docs/deployment.md. Metadata lives in SQLite or Postgres,
+files in S3-compatible storage or on local disk.
 
-```sh
-# Sanity-check your install
-agent-fs --version
-agent-fs onboard --check   # verifies API key + drive access
+## Contributing
 
-# Write/read round-trip
-agent-fs write _smoke.md --content "ok" -m "smoke"
-agent-fs cat _smoke.md
-agent-fs search "smoke"
-```
-
-For contributors to agent-fs itself: see
-https://github.com/desplega-ai/agent-fs/blob/main/CLAUDE.md and run
-`bun run test` + `bun run scripts/e2e.ts`.
+See https://github.com/desplega-ai/agent-fs/blob/main/CONTRIBUTING.md
 
 ## Links
 
-- Website: https://agent-fs.dev
+- Docs index: https://agent-fs.dev/llms.txt
 - Repository: https://github.com/desplega-ai/agent-fs
-- Live service: https://live.agent-fs.dev
-- Product overview: https://github.com/desplega-ai/agent-fs/blob/main/PRODUCT.md
-- Deployment guide: https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md
-- llms.txt: https://agent-fs.dev/llms.txt
-- Sitemap: https://agent-fs.dev/sitemap.xml (and `/sitemap.md`)
+- Web app: https://live.agent-fs.dev
 - License: MIT
-- Built by: Desplega Labs (https://www.desplega.sh)

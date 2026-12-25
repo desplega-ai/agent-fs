@@ -48,12 +48,12 @@ describe("AGENT_FS_PUBLIC_URL", () => {
     expect(normalizePublicUrl("https://Example.COM/a b")).toBe("https://example.com/a%20b");
   });
 
-  test("anything else is refused, and the server does not start", () => {
+  test("anything else is refused, and the server does not start", async () => {
     for (const bad of ["ftp://files.example.com", "files.example.com", "https://x.example?tenant=a", "https://x.example/#home", "https://user:pw@x.example", "https://", "https://example.com/a//b", "https://example.com//a"]) {
       expect(() => normalizePublicUrl(bad), bad).toThrow(/Invalid AGENT_FS_PUBLIC_URL/);
     }
     process.env.AGENT_FS_PUBLIC_URL = "https://x.example?tenant=a";
-    const { db, s3 } = createTestContext();
+    const { db, s3 } = await createTestContext();
     expect(() => createApp(db, s3)).toThrow(/Invalid AGENT_FS_PUBLIC_URL/);
   });
 });
@@ -62,12 +62,12 @@ describe("AGENT_FS_PUBLIC_URL loading", () => {
   const writeConfig = (dir: string, publicUrl: string) =>
     writeFileSync(join(dir, "config.json"), JSON.stringify({ server: { publicUrl } }));
 
-  test("a config-file value is used, and an invalid one reaches validation", () => {
+  test("a config-file value is used, and an invalid one reaches validation", async () => {
     delete process.env.AGENT_FS_PUBLIC_URL;
     writeConfig(home, "https://file.example/");
     expect(getConfig().server.publicUrl).toBe("https://file.example/");
     writeConfig(home, "https://file.example?x=1");
-    const { db, s3 } = createTestContext();
+    const { db, s3 } = await createTestContext();
     expect(() => createApp(db, s3)).toThrow(/Invalid AGENT_FS_PUBLIC_URL/);
   });
 
@@ -86,7 +86,7 @@ describe("AGENT_FS_PUBLIC_URL loading", () => {
 
 /** share-create for a file and a folder, through the API, with a rewritten Host. */
 async function shareBoth() {
-  const { db, s3 } = createTestContext();
+  const { db, s3 } = await createTestContext();
   const app = createApp(db, s3);
   const reg = await app.request("/auth/register", {
     method: "POST",

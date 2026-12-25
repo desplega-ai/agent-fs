@@ -29,9 +29,9 @@ describe("invalid query embeddings", () => {
   ])("a %s query vector returns 502 EMBEDDING_PROVIDER_ERROR", async (_, vector) => {
     const db = createTestDb();
     const app = createApp(db, new MockS3Client(), providerReturning(vector));
-    const { user, apiKey } = createUser(db, { email: "embed@example.com" });
-    const orgId = listUserOrgs(db, user.id)[0].id;
-    const driveId = listDrives(db, orgId)[0].id;
+    const { user, apiKey } = await createUser(db, { email: "embed@example.com" });
+    const orgId = (await listUserOrgs(db, user.id))[0].id;
+    const driveId = (await listDrives(db, orgId))[0].id;
 
     for (const op of ["vec-search", "search"]) {
       const response = await app.request(`/orgs/${orgId}/ops`, {

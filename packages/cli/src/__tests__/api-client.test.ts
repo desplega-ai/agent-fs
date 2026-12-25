@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { resolve } from "node:path";
 import { createTestDb, MockS3Client } from "../../../core/src/test-utils.js";
 import { createApp } from "../../../server/src/app.js";
 // We test ApiClient by pointing it at a real in-memory Hono server.
@@ -178,7 +179,10 @@ describe("ApiClient", () => {
       },
     });
     const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    const saved = { TRACEPARENT: process.env.TRACEPARENT, TRACESTATE: process.env.TRACESTATE };
+    const { TRACEPARENT, TRACESTATE, OTEL_EXPORTER_OTLP_ENDPOINT } = process.env;
+    const saved = { TRACEPARENT, TRACESTATE, OTEL_EXPORTER_OTLP_ENDPOINT };
+    // The endpoint alone starts no span in the CLI, so the caller's own context goes out.
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:9";
     process.env.AGENT_FS_API_URL = `http://localhost:${proxy.port}`;
     process.env.AGENT_FS_API_HEADERS = JSON.stringify({ traceparent: "stale" });
     try {
@@ -202,6 +206,42 @@ describe("ApiClient", () => {
       proxy.stop(true);
     }
   });
+
+  test("a collector that never answers costs one bounded wait and hides no error", async () => {
+    const collector = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    const api = Bun.serve({ port: 0, fetch: () => Response.json({ message: "No such file" }, { status: 404 }) });
+    const script = `
+      import { ApiClient } from ${JSON.stringify(resolve(import.meta.dir, "../api-client.ts"))};
+      const client = new ApiClient();
+      const calls = [];
+      for (let i = 0; i < 2; i++) {
+        const start = performance.now();
+        const message = await client.get("/x").catch((err) => err.message);
+        calls.push({ message, ms: performance.now() - start });
+      }
+      console.log(JSON.stringify(calls));
+      process.exit();
+    `;
+    try {
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        env: {
+          ...process.env,
+          AGENT_FS_API_URL: api.url.origin,
+          AGENT_FS_HTTP_TIMEOUT_MS: "1000",
+          OTEL_EXPORTER_OTLP_ENDPOINT: collector.url.origin,
+          AGENT_FS_OTEL_CLI: "1",
+        },
+        stderr: "inherit",
+      });
+      const calls = JSON.parse(await new Response(child.stdout).text());
+      expect(calls.map((call: any) => call.message)).toEqual(["No such file", "No such file"]);
+      expect(calls[0].ms).toBeGreaterThan(1_400);
+      expect(calls[1].ms).toBeLessThan(1_000);
+    } finally {
+      collector.stop(true);
+      api.stop(true);
+    }
+  }, 30_000);
 
   test("setApiKey() changes auth", async () => {
     const client = await makeClient();

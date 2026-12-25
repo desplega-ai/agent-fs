@@ -14,13 +14,14 @@ export async function ls(
   // List from S3 with delimiter for efficient immediate-children-only listing
   const { objects, prefixes } = await ctx.s3.listObjects(s3Prefix, {
     delimiter: "/",
+    abortSignal: ctx.signal,
   });
 
   // Read metadata only for the file objects in this listing, using exact indexed paths.
   const paths = objects
     .filter((obj) => obj.key !== s3Prefix && !obj.key.endsWith("/"))
     .map((obj) => prefix + obj.key.slice(s3Prefix.length));
-  const dbFileMap = liveFileMetadata(ctx.db, ctx.driveId, paths);
+  const dbFileMap = await liveFileMetadata(ctx.db, ctx.driveId, paths);
 
   const entries: LsEntry[] = [];
 

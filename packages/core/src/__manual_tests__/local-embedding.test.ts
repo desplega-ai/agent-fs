@@ -38,11 +38,11 @@ beforeAll(async () => {
   await s3.enableVersioning();
 
   const now = new Date();
-  db.insert(schema.users).values({ id: USER_ID, email: "local-embed@test.com", apiKeyHash: "test", createdAt: now }).run();
-  db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
-  db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
-  db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_ID, role: "admin" }).run();
-  db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_ID, role: "admin" }).run();
+  await db.insert(schema.users).values({ id: USER_ID, email: "local-embed@test.com", apiKeyHash: "test", createdAt: now }).run();
+  await db.insert(schema.orgs).values({ id: ORG_ID, name: "Test Org", createdAt: now }).run();
+  await db.insert(schema.drives).values({ id: DRIVE_ID, orgId: ORG_ID, name: "default", isDefault: true, createdAt: now }).run();
+  await db.insert(schema.orgMembers).values({ orgId: ORG_ID, userId: USER_ID, role: "admin" }).run();
+  await db.insert(schema.driveMembers).values({ driveId: DRIVE_ID, userId: USER_ID, role: "admin" }).run();
 
   console.log("Initializing local embedding provider (may download model ~329MB)...");
   provider = new LocalEmbeddingProvider();
@@ -106,7 +106,7 @@ describe.skipIf(SKIP)("Local embedding semantic search", () => {
       const s3Key = `${ORG_ID}/drives/${DRIVE_ID}${path}`;
       const result = await ctx.s3.getObject(s3Key);
       const content = new TextDecoder().decode(result.body);
-      const version = readCurrentVersion(db, { path, driveId: DRIVE_ID }) ?? null;
+      const version = await readCurrentVersion(db, { path, driveId: DRIVE_ID }) ?? null;
       await indexFileEmbeddings(db, provider, { path, driveId: DRIVE_ID, content, version });
     }
 

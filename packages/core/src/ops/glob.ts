@@ -1,9 +1,12 @@
-import { eq, and, gte, lt, sql } from "drizzle-orm";
+import { eq, and, gte, lt } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, GlobParams, GlobResult, GlobMatch } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { normalizePrefix } from "./paths.js";
 import { getCachedDriveListing } from "./glob-cache.js";
+
+/** Steps of the matcher (path length times pattern length) per turn of the event loop. */
+const STEPS_PER_TURN = 2_000_000;
 
 /**
  * Compile a glob pattern into a path matcher.
@@ -21,13 +24,18 @@ function globToMatcher(pattern: string): (path: string) => boolean {
       tokens.push(pattern[i]);
       i++;
     }
+    // "**" next to another wildcard already matches all that both match.
+    const [a, b] = tokens.slice(-2);
+    if ((a === "**" && (b === "**" || b === "*")) || (a === "*" && b === "**")) tokens.splice(-2, 2, "**");
   }
+  const minLength = tokens.filter((t) => t !== "*" && t !== "**").length;
 
   // Track every pattern position at once instead of compiling a RegExp: a
   // backtracking regex grows with path length to the power of the wildcard
   // count, this stays path length times pattern length.
   // live[j]: tokens[0..j) match the path read so far.
   return (path) => {
+    if (path.length < minLength) return false;
     let live = new Uint8Array(tokens.length + 1);
     let next = new Uint8Array(tokens.length + 1);
     live[0] = 1;
@@ -70,24 +78,31 @@ export async function glob(
     ctx.orgId,
     ctx.driveId,
     prefix,
-    () => ctx.s3.listObjects(s3Prefix),
+    (abortSignal) => ctx.s3.listObjects(s3Prefix, { abortSignal }),
+    ctx.signal,
   );
 
   const isMatch = globToMatcher(params.pattern);
   const matches: GlobMatch[] = [];
+  let steps = 0;
   for (const obj of objects) {
     const relativePath = obj.key.slice(s3Prefix.length);
+    steps += relativePath.length * params.pattern.length;
+    if (steps > STEPS_PER_TURN) {
+      steps = 0;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
     if (!relativePath || relativePath.endsWith("/") || !isMatch(relativePath)) continue;
     matches.push({ path: prefix + relativePath, size: obj.size, modifiedAt: obj.lastModified });
   }
 
-  // Take size and date from SQLite where it has the file. A few matches are looked
+  // Take size and date from the database where it has the file. A few matches are looked
   // up one by one. Many matches read the folder's index range, up to its last "/"
   // bumped to "0": a row costs less there than a lookup.
   const { path } = schema.files;
   const byPath = new Map(matches.map((match) => [match.path, match]));
   const fewMatches = matches.length * 4 < objects.length;
-  const dbFiles = ctx.db
+  const dbFiles = await ctx.db
     .select({ path, size: schema.files.size, modifiedAt: schema.files.modifiedAt })
     .from(schema.files)
     .where(
@@ -95,7 +110,7 @@ export async function glob(
         eq(schema.files.driveId, ctx.driveId),
         eq(schema.files.isDeleted, false),
         fewMatches
-          ? sql`${path} IN (SELECT value FROM json_each(${JSON.stringify([...byPath.keys()])}))`
+          ? ctx.db.oneOf(path, [...byPath.keys()])
           : and(gte(path, prefix), lt(path, prefix.slice(0, -1) + "0"))
       )
     )

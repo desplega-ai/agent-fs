@@ -72,6 +72,8 @@ describe("LaunchAgent and Quick Action", () => {
     expect(plist).toMatch(/<string>--org<\/string>\s*<string>org-1<\/string>\s*<string>--drive<\/string>\s*<string>drive-1<\/string>\s*<string>mount<\/string>\s*<string>\/Users\/t\/agent-fs<\/string>\s*<string>--foreground<\/string>/);
     expect(plist).toContain("<string>k&lt;1&gt;</string>");
     expect(plist).toContain("<key>RunAtLoad</key>");
+    // Longer than the 30 s that a stop waits for uploads, or launchd kills the server first.
+    expect(plist).toMatch(/<key>ExitTimeOut<\/key>\s*<integer>40<\/integer>/);
     expect(plist).toMatch(/<key>AGENT_FS_API_HEADERS<\/key>\s*<string>\{&quot;X-Example-Header&quot;:&quot;a&amp;b&quot;\}<\/string>/);
   });
 

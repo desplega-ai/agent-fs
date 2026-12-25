@@ -26,7 +26,7 @@ export function onboardCommand() {
       "--storage-root <dir>",
       "Directory for --filesystem storage (default: ~/.agent-fs/storage)"
     )
-    .option("--remote <url>", "Connect to a remote agent-fs server")
+    .option("--remote <url>", "Not supported yet: prints how to connect to that server")
     .option("-y, --yes", "Accept all defaults without prompts")
     .option("--s3-endpoint <url>", "S3 endpoint URL")
     .option("--s3-bucket <name>", "S3 bucket name")
@@ -38,15 +38,15 @@ export function onboardCommand() {
     .option("--gemini-key <key>", "Gemini API key for embeddings")
     .option("--openrouter-key <key>", "OpenRouter API key for embeddings")
     .option("--cheaperinference-key <key>", "Cheaper Inference API key for embeddings")
-    .option("--no-daemon", "Skip starting the daemon")
+    .option("--no-daemon", "No effect: onboard does not start the daemon")
     .action(async (opts) => {
       // Step 0: API mode
       if (opts.remote) {
         console.error(
           "Remote mode is not yet supported in the onboard wizard.\n" +
             "To connect to a remote server, configure manually:\n" +
-            '  agent-fs config set api.url "' + opts.remote + '"\n' +
-            '  agent-fs config set api.key "<your-api-key>"'
+            '  agent-fs config set apiUrl "' + opts.remote + '"\n' +
+            '  agent-fs config set apiKey "<your-api-key>"'
         );
         process.exit(1);
       }
@@ -100,14 +100,14 @@ export function onboardCommand() {
 
       // Step 3: Initialize database + user
       console.log("\nInitializing database...");
-      const { createDatabase, createUser, ensureLocalUser, getUserByApiKey, listUserOrgs } = await import("@/core");
-      const db = createDatabase();
+      const { openDatabase, createUser, ensureLocalUser, getUserByApiKey, listUserOrgs } = await import("@/core");
+      const db = await openDatabase();
       console.log("Database ready.");
 
       if (isLocal || isFilesystem || opts.yes) {
-        const { apiKey } = ensureLocalUser(db);
-        const user = getUserByApiKey(db, apiKey)!;
-        const orgs = listUserOrgs(db, user.id);
+        const { apiKey } = await ensureLocalUser(db);
+        const user = (await getUserByApiKey(db, apiKey))!;
+        const orgs = await listUserOrgs(db, user.id);
 
         console.log(`\nUser registered: ${user.email}`);
         console.log(`API Key: ${apiKey}`);
@@ -115,8 +115,8 @@ export function onboardCommand() {
       } else {
         const email = await promptEmail();
         try {
-          const result = createUser(db, { email });
-          const orgs = listUserOrgs(db, result.user.id);
+          const result = await createUser(db, { email });
+          const orgs = await listUserOrgs(db, result.user.id);
           setConfigValue("auth.apiKey", result.apiKey);
 
           console.log(`\nUser registered: ${email}`);

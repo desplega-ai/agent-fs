@@ -1,11 +1,5 @@
-export { createDatabase, schema } from "./db/index.js";
+export { createDatabase, openDatabase, schema } from "./db/index.js";
 export type { DB } from "./db/index.js";
-export {
-  prepareFtsMigration,
-  runFtsMigration,
-  hasLegacyFts,
-} from "./db/fts-migration.js";
-export type { FtsMigrationResult } from "./db/fts-migration.js";
 export {
   getConfig,
   getStoredConfig,
@@ -18,6 +12,7 @@ export {
   getConfigPath,
   getDbPath,
   getHome,
+  getDatabaseUrl,
 } from "./config.js";
 export { isLocalStorageConfig } from "./config.js";
 export { startServerTelemetry } from "./telemetry.js";
@@ -89,6 +84,7 @@ export {
   createVersion,
 } from "./ops/versioning.js";
 export type { HeadVersionRow } from "./ops/versioning.js";
+export { liveFileSize } from "./ops/path-kind.js";
 export { reconcileStorageIntents, drainStorageIntents } from "./ops/storage-intent.js";
 export {
   shareCreate,
@@ -220,6 +216,8 @@ export {
   fetchWithTrace,
   initOtel,
   isOtelEnabled,
+  observeGauge,
+  runDetached,
   setActiveSpanAttributes,
   shutdownOtel,
   withSpan,
@@ -228,7 +226,13 @@ export type { OtelSpan, SpanOptions } from "./otel.js";
 export { publishDriveEvent, subscribeDrive } from "./events/bus.js";
 export type { DriveEvent } from "./events/bus.js";
 export { loadTransformers } from "./search/embeddings/embeddinggemma.js";
-export { createEmbeddingProviderFromEnv, NOMIC_MODEL, EMBEDDINGGEMMA_MODEL } from "./search/embeddings/index.js";
+export {
+  createEmbeddingProviderFromEnv,
+  traceEmbeddingProvider,
+  NOMIC_MODEL,
+  EMBEDDINGGEMMA_MODEL,
+} from "./search/embeddings/index.js";
+export { embeddingQueueDepth } from "./search/pipeline.js";
 export {
   runEmbeddingMigration,
   prepareHtmlTextRefresh,
@@ -238,8 +242,6 @@ export {
 } from "./search/embedding-migration.js";
 export { canRenderPdfPages } from "./search/pdf.js";
 export { prepareImageEmbeddings, scheduleImageEmbeddings } from "./search/image-embedding.js";
-export { startVectorSearchWorker } from "./search/vector-worker.js";
-export { startFtsSearchWorker, stopFtsSearchWorker, ftsWorkerRunning, runFts } from "./search/fts-worker.js";
 export type { EmbeddingProvider } from "./search/embeddings/index.js";
 export { generateOpenAPISpec } from "./openapi.js";
 export * from "./webhooks/index.js";

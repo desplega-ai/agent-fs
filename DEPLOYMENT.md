@@ -170,8 +170,7 @@ curl -X POST https://your-app.fly.dev/auth/register \
 | `shared-cpu-2x` | 2 shared | 512 MB–1 GB | Small teams, moderate traffic |
 | `performance-1x` | 1 dedicated | 2 GB | Production, heavy embedding workloads |
 
-The repo's `fly.toml` temporarily uses `performance-8x` with 16 GB for the prod re-embed.
-A later PR sets `performance-1x` with 4 GB.
+The repo's `fly.toml` uses `performance-1x` with 4 GB.
 On `shared-cpu-1x`, a large index exhausted the shared CPU budget and delayed searches and health checks.
 `flyctl deploy` applies the `[[vm]]` size on every deploy and overrides manual scaling.
 Adjust `[[vm]]` in `fly.toml` or select the instance size when the deploy script prompts you.
@@ -367,6 +366,7 @@ All environment variables supported by the server. Priority: env vars > config.j
 | `AGENT_FS_MAX_UPLOAD_BYTES` | — | `104857600` (100 MiB) | Raw upload (`PUT /raw`) limit in bytes; positive safe integer, invalid values use the default. Other routes keep a 50 MiB body limit. Larger files (up to 5 GiB) use presigned multipart uploads on S3/MinIO, which never pass through the server. Restart the daemon after changing. |
 | `AGENT_FS_MAX_DRIVE_BYTES` | — | No limit | Storage limit per drive in bytes. Writes, copies, moves and reverts past it fail with `QUOTA_EXCEEDED`. With bucket versioning or local storage, every kept version counts, so deleting files does not free space. Unset or invalid means no limit. |
 | `AGENT_FS_HOME` | — | `~/.agent-fs` | Data directory (SQLite DB, logs, pid file) |
+| `AGENT_FS_DATABASE_URL` | _(env only)_ | _(unset: SQLite)_ | `postgres://` or `postgresql://` URL. The server then keeps its data in that Postgres database. See [Postgres instead of SQLite](#postgres-instead-of-sqlite). |
 | `AWS_ENDPOINT_URL_S3` / `S3_ENDPOINT` | `s3.endpoint` | `http://localhost:9000` | Tigris auto-injects `AWS_ENDPOINT_URL_S3` |
 | `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY_ID` | `s3.accessKeyId` | — | Tigris auto-injects `AWS_ACCESS_KEY_ID`. Leave both keys unset to use the AWS SDK's default credential chain (EKS Pod Identity, IRSA, ECS or EC2 role, SSO profile). With `AWS_SESSION_TOKEN` set, the `AWS_*` pair also goes to that chain, as temporary credentials. |
 | `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_ACCESS_KEY` | `s3.secretAccessKey` | — | Tigris auto-injects `AWS_SECRET_ACCESS_KEY` |
@@ -384,9 +384,16 @@ All environment variables supported by the server. Priority: env vars > config.j
 | `CHEAPER_INFERENCE_API_KEY` | _(env only)_ | _(unset)_ | Supplies the key when Cheaper Inference is selected through `EMBEDDING_PROVIDER` or config and `embedding.apiKey` is empty. Does not select a provider on its own. |
 | `OPENAI_API_KEY` | _(env only)_ | _(unset)_ | Selects OpenAI when `EMBEDDING_PROVIDER` is absent. Supplies the key for explicit OpenAI when `embedding.apiKey` is empty. |
 | `GEMINI_API_KEY` | _(env only)_ | _(unset)_ | Selects Gemini when the explicit provider and `OPENAI_API_KEY` are absent. Supplies the key for explicit Gemini when `embedding.apiKey` is empty. |
+| `PORT` / `HOST` | `server.port` / `server.host` | — | Used when `SERVER_PORT` / `SERVER_HOST` are unset. |
+| `AGENT_FS_STORAGE_PROVIDER` | `s3.provider` | `minio` | `local` stores files on disk instead of S3. Wins over the config file. |
+| `AGENT_FS_LOCAL_ROOT` | `s3.root` | `$AGENT_FS_HOME/storage` | Folder for the `local` provider. |
+| `AGENT_FS_APP_URL` | `appUrl` | _(unset)_ | Web app address, e.g. `https://live.agent-fs.dev`. Adds `appUrl` to results, links in invites and webhooks, and lets `signed-url` work on local storage. |
+| `AGENT_FS_RATE_LIMIT` | `server.rateLimit.requestsPerMinute` | `3000` | Requests per minute per API key on `/orgs/*`, `/auth/*` and `/mcp`; `0` disables. |
+| `AGENT_FS_VECTOR_INDEX` | _(env only)_ | _(unset: HNSW)_ | `exact` turns HNSW off. SQLite only. See [Vector search cost](#vector-search-cost). |
+| `AGENT_FS_SQL_*` | _(env only)_ | See [docs/sql.md](./docs/sql.md#sandboxing--limits) | Timeout, size, memory and concurrency limits of the `sql` op. |
 | `ANONYMIZED_TELEMETRY` | _(env only)_ | `true` | Set to `false` to stop anonymous usage events. See [docs/telemetry.md](./docs/telemetry.md). |
 | `DO_NOT_TRACK` | _(env only)_ | _(unset)_ | Any value except empty, `0`, `false`, `no`, or `off` also stops telemetry. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(env only)_ | _(unset)_ | Base URL of an OTLP/HTTP receiver. Turns on OpenTelemetry traces. See [docs/observability.md](./docs/observability.md) for the other `OTEL_*` variables. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(env only)_ | _(unset)_ | Base URL of an OTLP/HTTP receiver. Turns on OpenTelemetry traces and metrics in the server. See [docs/observability.md](./docs/observability.md) for the other `OTEL_*` variables. |
 | `AGENT_FS_PUBLIC_URL` | `server.publicUrl` | _(derived from the request)_ | Public address of this API server (e.g. `https://agent-fs-acme.fly.dev`, or `https://example.com/agent-fs` behind a path prefix), used to build absolute `/share/<token>` and `/site/<token>/` links. Set it when a proxy does not forward `Host` / `X-Forwarded-Proto`, or when the web app reaches the API on a private address: `share-create` then returns `urlSource: "configured"` and the app copies that link as is. It must be an absolute `http`/`https` URL with a host and no credentials, query or fragment; a trailing slash is dropped. An empty or whitespace-only value means unset (an empty variable leaves the config file's `server.publicUrl`); any other invalid value, from either place, stops the server at startup. Without it the app builds links on the address it reaches the API at, which is also what older servers (no `urlSource`) get. |
 | `AGENT_FS_SHARE_RATE_LIMIT` | `server.shareRateLimit.requestsPerMinute` | `120` | Per-IP requests per minute for the public `/share/*` routes; `0` disables. Behind a reverse proxy other than Fly, all traffic shares the proxy's address, so raise it. |
 | `AGENT_FS_PRESENCE_RATE_LIMIT` | `server.presenceRateLimit.requestsPerMinute` | `1200` | Per-API-key requests per minute for the live UI presence routes (`/orgs/*/drives/*/presence`). They skip the general limit, so cursor updates cannot use up the normal API budget. `0` disables. |
@@ -428,6 +435,84 @@ raising the upload setting does not raise that cap. Use HTTP raw uploads for
 larger files. Uploads are buffered in memory, so provision memory for the chosen
 limit and concurrent uploads, and align any reverse-proxy request limits.
 
+
+## Postgres instead of SQLite
+
+SQLite is the default and needs no setup. Set `AGENT_FS_DATABASE_URL` on the server to keep everything that `agent-fs.db` holds in Postgres: files, versions, comments, webhooks and both search indexes. File contents stay in the storage backend (S3 or the local folder) either way.
+
+```bash
+AGENT_FS_DATABASE_URL=postgres://user:password@db.example.com:5432/agent_fs
+```
+
+The plain `DATABASE_URL` is not read, because on a shared machine it is often another program's database. The variable is for the server only. The CLI and MCP talk to the server over HTTP and need no change.
+
+What the database needs:
+
+- [pgvector](https://github.com/pgvector/pgvector) 0.8 or newer. The server runs `CREATE EXTENSION vector` on its first start. If its user may not, an administrator has to run it once.
+- The UTF8 encoding.
+- A direct connection, not a pooler in transaction mode. The server holds a session lock and up to 20 connections.
+
+agent-fs is tested on Postgres 17 and 18. The first start creates the tables.
+
+### Which one to pick
+
+Stay on SQLite unless you have a reason to move: a single request is faster on it, because no statement crosses a process or a network. Pick Postgres when many agents write or run vector searches at the same time, or when you want managed backups and failover. `fts` and `search` are slower on Postgres, most of all for words that a large part of the files contain, because it ranks every match. Put the database near the server: a read makes about 5 round trips and a write about 20. `bun run scripts/bench/engines.ts` measures both on your hardware ([scripts/bench/README.md](./scripts/bench/README.md#sqlite-against-postgres)).
+
+### Move an existing database
+
+`db copy` fills an empty Postgres database from the SQLite file. It opens the file read-only.
+
+```bash
+agent-fs daemon stop
+AGENT_FS_DATABASE_URL=postgres://... agent-fs db copy   # --from <file> for another file
+AGENT_FS_DATABASE_URL=postgres://... agent-fs daemon start
+```
+
+It reads every table back and prints its row count and checksum. If any table differs, it exits with an error and leaves the target empty.
+
+- Stop the server first. `db copy` notices a daemon on the same machine, but not a server in another container.
+- Start an older database file once with this release before you copy it, so that the server upgrades it.
+- Keep the storage settings (`S3_*`, `AWS_*` or the local folder) as they are. The copy does not touch stored files.
+- Keep `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`. Webhook secrets are encrypted with it, and a server without a persistent disk needs the variable.
+- `AGENT_FS_DATABASE_URL` is not saved in the config file. Set it on every start, or the server uses SQLite again.
+- To go back, unset `AGENT_FS_DATABASE_URL`. The SQLite file is as it was at the copy. Nothing copies later changes back. A file first written on Postgres stays in storage, so `ls` and `cat` still find it, with no history, comments or search entry.
+
+### What differs from SQLite
+
+| | SQLite | Postgres |
+|---|---|---|
+| `fts` query syntax | FTS5 | The same operators, matches and error messages. `NEAR(a b, n)` ignores the distance and matches both words anywhere in the file |
+| `fts` order | bm25 | Close to bm25. In a test on generated text, 84% of the first ten results were the same |
+| `search`, `vec-search` | HNSW from 10,000 chunks in a drive, else exact | HNSW when the drive has enough chunks to make it cheaper, else exact. A file can be missed in the HNSW case |
+| `grep` | Reads one file at a time | Loads the text of all files under the path first |
+| Paths | Any length | Up to about 2,600 bytes |
+| NUL characters in text | Kept | Stored as U+FFFD in the search index. The file itself keeps them |
+
+`AGENT_FS_VECTOR_INDEX` has no effect on Postgres.
+
+### One server per database
+
+One API server can use a Postgres database at a time. A second one waits up to 60 seconds for the first to stop, then exits with an error. A deploy that starts the new server before it stops the old one therefore works, with the new one answering once the old one is gone.
+
+These are still in the memory of one process and block a second replica: the locks that order writes to a path, the recovery of storage writes that a crash cut off, live events and presence, the embedding queue, the glob cache, and the counters for rate limits and share passwords.
+
+## Back up
+
+A full backup is three things:
+
+1. **The database.** SQLite: `sqlite3 ~/.agent-fs/agent-fs.db ".backup agent-fs-backup.db"`. Postgres: `pg_dump -Fc -f agent-fs.dump "$AGENT_FS_DATABASE_URL"`. Both work while the server runs.
+2. **The file contents.** Your bucket, or the local storage folder. `revert` and historical `diff` need the old object versions too.
+3. **The webhook secrets key.** `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`, if you use webhooks.
+
+Copy the database and the files with the server stopped when they must match exactly.
+
+To restore Postgres, load the dump into an empty database and point the server at it:
+
+```bash
+pg_restore --no-owner -d postgres://user:password@db.example.com:5432/agent_fs_restored agent-fs.dump
+```
+
+The role that restores must be able to create the `vector` extension.
 
 ## LiteFS Upgrade Path
 

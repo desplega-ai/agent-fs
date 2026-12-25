@@ -152,6 +152,8 @@ ${env}
 \t</dict>
 \t<key>ThrottleInterval</key>
 \t<integer>30</integer>
+\t<key>ExitTimeOut</key>
+\t<integer>40</integer>
 \t<key>StandardOutPath</key>
 \t<string>${xml(spec.logPath)}</string>
 \t<key>StandardErrorPath</key>

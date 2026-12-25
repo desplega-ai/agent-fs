@@ -1,7 +1,7 @@
 import { getConfig } from "@/core/config.js";
 import { parseSource, SOURCE_HEADER } from "@/core/webhooks/source.js";
 import { listFolderSuggestion, normalizePath } from "@/core/ops/paths.js";
-import { fetchWithTrace } from "@/core/otel.js";
+import { fetchWithTrace, flushOtel, initOtel, isOtelEnabled, traceHeaders, withSpan } from "@/core/otel.js";
 import { ApiHeadersError, resolveApiHeaders } from "./lib/api-headers.js";
 
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
@@ -25,6 +25,13 @@ const API_ERROR_CODES = new Set([
   "STORAGE_UNAVAILABLE", "UNAUTHORIZED", "UNSUPPORTED_OPERATION", "VALIDATION_ERROR",
   "VERSIONING_REQUIRED",
 ]);
+
+let commandName = "request";
+
+/** Names this process's request spans, for example `cli write`. */
+export function setCommandName(name: string): void {
+  commandName = name;
+}
 
 type ErrorContext = { path?: unknown; from?: unknown; driveId?: unknown };
 
@@ -163,6 +170,34 @@ export class ApiClient {
   }
 
   private async fetchApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
+    await initOtel("cli");
+    let failed = true;
+    try {
+      const res = await withSpan(
+        `cli ${commandName}`,
+        async (span) => {
+          const res = await this.sendApi(path, opts, context);
+          span.setAttributes({ "http.response.status_code": res.status });
+          return res;
+        },
+        {
+          kind: "client",
+          parent: new Headers(traceHeaders()),
+          attributes: { "http.request.method": opts.method ?? "GET", "server.address": URL.parse(this.baseUrl)?.hostname },
+        },
+      );
+      failed = !res.ok;
+      if (res.ok || !isOtelEnabled()) return res;
+      // Read the body before the flush: the request's timeout could cut it off meanwhile.
+      const body = await res.arrayBuffer();
+      return new Response(body.byteLength ? body : null, res);
+    } finally {
+      // Commands call process.exit() on an error, which would drop the span. A mount runs on.
+      if (failed && commandName !== "mount") await flushOtel();
+    }
+  }
+
+  private async sendApi(path: string, opts: BunFetchRequestInit, context?: ErrorContext): Promise<Response> {
     const extra = this.getExtraHeaders();
     const url = `${this.baseUrl}${path}`;
     const source = parseSource(process.env.AGENT_FS_SOURCE);

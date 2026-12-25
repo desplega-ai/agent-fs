@@ -1,5 +1,4 @@
 import type { OpContext } from "./types.js";
-import { runFts } from "../search/fts-worker.js";
 import { findVectorCandidates } from "../search/vector-candidates.js";
 import { queryVector } from "../search/query-vector.js";
 import { similarityFromDistance } from "../search/vectors.js";
@@ -195,7 +194,7 @@ async function keywordSearch(
   if (!ftsPattern) return [];
 
   try {
-    const results = await runFts(ctx.db, {
+    const results = await ctx.db.search.keywordSearch({
       pattern: ftsPattern,
       driveId: ctx.driveId,
     }, ctx.signal);

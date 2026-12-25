@@ -42,7 +42,7 @@ export function authMiddleware(db: DB) {
     }
 
     const apiKey = authHeader.slice(7);
-    const user = getUserByApiKey(db, apiKey);
+    const user = await getUserByApiKey(db, apiKey);
 
     if (!user) {
       return c.json(
