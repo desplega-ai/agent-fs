@@ -30,6 +30,8 @@ const B = 0.75;
 const MIN_WEIGHT = 1e-6;
 /** An OR first reads the files that hold this share of the weight of its words. Too few files: this share of that. */
 const REACH = 0.6;
+/** With this many files or fewer to rank, an OR ranks every match: one read is faster than several narrow ones. */
+const FEW_FILES = 2_000;
 /** ANALYZE changes the common words, and it runs rarely. */
 const COMMON_WORDS_TTL_MS = 60_000;
 /** The average length comes from about this many table pages. */
@@ -39,8 +41,8 @@ const INSERT_BATCH = 100;
 /** One vector found through the graph costs about as much time as reading this many in a row. */
 const GRAPH_STEP_COST = 32;
 
-/** Without a weight, `rank` counts the files that hold the leaf among those it reads. */
-type RankedLeaf = Leaf & { index: number; weight?: number };
+/** Without a weight, `rank` counts the files that hold the leaf among those it reads. `files` is missing for a common word. */
+type RankedLeaf = Leaf & { index: number; weight?: number; files?: number };
 
 type RankedFile = { path: string; score: number; text: string };
 
@@ -127,6 +129,13 @@ export class PostgresSearch implements SearchStore {
    */
   private async rankOr(query: KeywordQuery, search: KeywordSearch, all: RankedLeaf[], signal?: AbortSignal): Promise<RankedFile[]> {
     const leaves = all.filter((leaf): leaf is RankedLeaf & WeightedLeaf => leaf.weight !== undefined);
+    let most = leaves.reduce((sum, { files = Infinity }) => sum + files, 0);
+    if (most > FEW_FILES) {
+      const inDrive = sql`SELECT 1 FROM files_fts_docs WHERE ${inScope(query)} LIMIT ${FEW_FILES + 1}`;
+      [[most]] = await waitForSearch(this.db.values<[number]>(sql`SELECT count(*) FROM (${inDrive}) docs`), signal);
+    }
+    if (most <= FEW_FILES) return waitForSearch(this.rank(query, search, leaves), signal);
+
     const lightest = leaves[leaves.length - 1].weight;
     let reach = REACH * leaves.reduce((sum, { weight }) => sum + weight, 0);
     let hits: RankedFile[] = [];
@@ -158,7 +167,7 @@ export class PostgresSearch implements SearchStore {
         LATERAL (SELECT count(DISTINCT doc_id) AS files FROM files_fts_parts WHERE tsv @@ leaf.query::tsquery) held
       ORDER BY leaf.n`);
     return leaves
-      .flatMap(({ count, ...leaf }, i) => (count === null ? [leaf] : counts[i][0] > 0 ? [{ ...leaf, weight: counts[i][1] }] : []))
+      .flatMap(({ count, ...leaf }, i) => (count === null ? [leaf] : counts[i][0] > 0 ? [{ ...leaf, files: counts[i][0], weight: counts[i][1] }] : []))
       .sort((a, b) => (b.weight ?? Infinity) - (a.weight ?? Infinity) || a.index - b.index);
   }
 
@@ -207,9 +216,7 @@ export class PostgresSearch implements SearchStore {
       return sql`greatest(ln(greatest(total - ${files} + 0.5, 0.5) / (${files} + 0.5)), ${MIN_WEIGHT})::float8`;
     };
     const norm = sql.raw(`${K1} * (${1 - B} + ${B} * length / average)`);
-    const under = query.pathPrefix
-      ? sql`AND doc_id IN (SELECT id FROM files_fts_docs WHERE drive_id = ${query.driveId} AND starts_with(path, ${query.pathPrefix}))`
-      : sql``;
+    const under = query.pathPrefix ? sql`AND doc_id IN (SELECT id FROM files_fts_docs WHERE ${inScope(query)})` : sql``;
 
     return this.db.all<RankedFile>(sql`
       WITH split AS (
@@ -315,6 +322,10 @@ export class PostgresSearch implements SearchStore {
       LIMIT ${k}`);
   }
 }
+
+/** The files of the drive, or of the folder in it. */
+const inScope = ({ driveId, pathPrefix }: KeywordQuery): SQL =>
+  sql`drive_id = ${driveId}${pathPrefix ? sql` AND starts_with(path, ${pathPrefix})` : sql``}`;
 
 /** Nine digits bring every float32 back exactly. */
 export function vectorText(vector: Float32Array): string {
