@@ -11,6 +11,7 @@ import mountingE2b from "../../../docs/mounting/e2b.md?raw"
 import mountingHetzner from "../../../docs/mounting/hetzner.md?raw"
 import mountingSprite from "../../../docs/mounting/sprite.md?raw"
 import observability from "../../../docs/observability.md?raw"
+import postgres from "../../../docs/postgres.md?raw"
 import sqlQueries from "../../../docs/sql.md?raw"
 import telemetry from "../../../docs/telemetry.md?raw"
 import webhooks from "../../../docs/webhooks.md?raw"
@@ -27,6 +28,7 @@ const MARKDOWN_BY_SLUG: Record<string, string> = {
   "api-reference": apiReference,
   "mcp-setup": mcpSetup,
   deployment,
+  postgres,
   sql: sqlQueries,
   telemetry,
   observability,

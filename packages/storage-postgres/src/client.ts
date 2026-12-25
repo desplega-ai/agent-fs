@@ -9,7 +9,7 @@ import {
 } from "@/storage";
 
 /** Requests past this many wait for a connection. Managed servers often allow about 100 in total. */
-const POOL_SIZE = 20;
+export const POOL_SIZE = 20;
 
 const RETRYABLE = new Set([
   "40001", // serialization_failure

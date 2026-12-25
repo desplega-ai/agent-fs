@@ -71,3 +71,17 @@ class LazyDriver extends PostgresDriver {
     return super.execute(...args);
   }
 }
+
+/** For tests that need the address of an empty database. */
+export async function withEmptyDatabase(run: (url: string, admin: SQL) => Promise<void>, options = ""): Promise<void> {
+  const server = process.env.AGENT_FS_TEST_POSTGRES_URL!;
+  const name = `afs_test_empty_${crypto.randomUUID().slice(0, 8)}`;
+  const admin = new SQL(server, { max: 1 });
+  await admin.unsafe(`CREATE DATABASE ${name} ${options}`);
+  try {
+    await run(Object.assign(new URL(server), { pathname: `/${name}` }).href, admin);
+  } finally {
+    await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
+    await admin.close();
+  }
+}

@@ -447,13 +447,7 @@ AGENT_FS_DATABASE_URL=postgres://user:password@db.example.com:5432/agent_fs
 
 The plain `DATABASE_URL` is not read, because on a shared machine it is often another program's database. The variable is for the server only. The CLI and MCP talk to the server over HTTP and need no change.
 
-What the database needs:
-
-- [pgvector](https://github.com/pgvector/pgvector) 0.8 or newer. The server runs `CREATE EXTENSION vector` on its first start. If its user may not, an administrator has to run it once.
-- The UTF8 encoding.
-- A direct connection, not a pooler in transaction mode. The server holds a session lock and up to 20 connections.
-
-agent-fs is tested on Postgres 17 and 18. The first start creates the tables.
+The database must be Postgres 17 or 18 with the UTF8 encoding and [pgvector](https://github.com/pgvector/pgvector) 0.8 or newer, reached directly and not through a pooler. The server uses up to 21 connections. The first start creates the tables. `agent-fs db check` tests all of this and says how to fix what is missing.
 
 ### Which one to pick
 
@@ -461,22 +455,7 @@ Stay on SQLite unless you have a reason to move: a single request is faster on i
 
 ### Move an existing database
 
-`db copy` fills an empty Postgres database from the SQLite file. It opens the file read-only.
-
-```bash
-agent-fs daemon stop
-AGENT_FS_DATABASE_URL=postgres://... agent-fs db copy   # --from <file> for another file
-AGENT_FS_DATABASE_URL=postgres://... agent-fs daemon start
-```
-
-It reads every table back and prints its row count and checksum. If any table differs, it exits with an error and leaves the target empty.
-
-- Stop the server first. `db copy` notices a daemon on the same machine, but not a server in another container.
-- Start an older database file once with this release before you copy it, so that the server upgrades it.
-- Keep the storage settings (`S3_*`, `AWS_*` or the local folder) as they are. The copy does not touch stored files.
-- Keep `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`. Webhook secrets are encrypted with it, and a server without a persistent disk needs the variable.
-- `AGENT_FS_DATABASE_URL` is not saved in the config file. Set it on every start, or the server uses SQLite again.
-- To go back, unset `AGENT_FS_DATABASE_URL`. The SQLite file is as it was at the copy. Nothing copies later changes back. A file first written on Postgres stays in storage, so `ls` and `cat` still find it, with no history, comments or search entry.
+`agent-fs db check` tests the Postgres database while the server still runs on SQLite, and `agent-fs db copy` fills it from the SQLite file. Follow [Move from SQLite to Postgres](./docs/postgres.md): prepare, check, rehearse, switch, verify and go back. It also covers a Postgres server that another app already uses.
 
 ### Upgrade the server
 
@@ -522,10 +501,10 @@ Copy the database and the files with the server stopped when they must match exa
 To restore Postgres, load the dump into an empty database and point the server at it:
 
 ```bash
-pg_restore --no-owner -d postgres://user:password@db.example.com:5432/agent_fs_restored agent-fs.dump
+pg_restore --no-owner --no-comments -d postgres://user:password@db.example.com:5432/agent_fs_restored agent-fs.dump
 ```
 
-The role that restores must be able to create the `vector` extension.
+If the role that restores may not create the `vector` extension, an administrator runs `CREATE EXTENSION vector;` in the empty database first. Without `--no-comments`, `pg_restore` then ends with an error, because that role does not own the extension.
 
 ## LiteFS Upgrade Path
 

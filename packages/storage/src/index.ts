@@ -25,7 +25,7 @@ export {
   type VectorHit,
   type VectorQuery,
 } from "./search.js";
-export type { CopySource } from "./copy.js";
+export { schemaDifferences, type CopySource } from "./copy.js";
 export { FILE_QUEUES } from "./file-queues.js";
 export * from "./snippet.js";
 export { waitForSearch, workerSearch, workerTimes } from "./cancellation.js";

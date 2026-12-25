@@ -1,4 +1,4 @@
-import { arrayLiteral, type CopySource, type SqlParam, type StorageDatabase } from "@/storage";
+import { arrayLiteral, schemaDifferences, type CopySource, type SqlParam, type StorageDatabase } from "@/storage";
 import { replaceNul } from "./client.js";
 import { documentParts } from "./fts-index.js";
 import { SEARCH_INDEXES } from "./schema.js";
@@ -34,7 +34,8 @@ export async function copyToPostgres(
     const query = async <T extends unknown[]>(sql: string, params: SqlParam[] = []) =>
       (await tx.client.execute(sql, params, "rows")).rows as T[];
     await query("SET LOCAL statement_timeout = 0");
-    await query("SET LOCAL maintenance_work_mem = '256MB'");
+    // The vector index build is much faster when the whole graph fits, so a larger setting stays.
+    await query("SELECT set_config('maintenance_work_mem', '256MB', true) WHERE pg_size_bytes(current_setting('maintenance_work_mem')) < 256 * 1024 * 1024");
     // A parallel build of the vector index needs all of that in /dev/shm, and a container has 64 MB there.
     await query("SET LOCAL max_parallel_maintenance_workers = 0");
 
@@ -77,7 +78,9 @@ export async function copyToPostgres(
     }
     for (const statement of Object.values(SEARCH_INDEXES)) await query(statement);
     await query("ANALYZE");
-  });
+    // SERIALIZABLE would make Postgres keep the predicate locks of every other database on the server until
+    // the copy ends, and their writes fail when that table is full. The server lock keeps other writers out.
+  }, { snapshot: true });
 }
 
 type RunQuery = <T extends unknown[]>(sql: string, params?: SqlParam[]) => Promise<T[]>;
@@ -102,15 +105,8 @@ async function targetTables(query: RunQuery): Promise<Map<string, Column[]>> {
   return ordered;
 }
 
-/** A column that only one side has would be lost without a word. */
 function checkSource(source: CopySource, tables: Map<string, Column[]>): void {
-  const problems: string[] = [];
-  for (const [table, columns] of tables) {
-    const found = source.tables.get(table) ?? [];
-    for (const { name } of columns) if (!found.includes(name)) problems.push(`${table}.${name} is missing in the source`);
-    for (const name of found) if (!columns.some((column) => column.name === name)) problems.push(`${table}.${name} is unknown`);
-  }
-  for (const table of source.tables.keys()) if (!tables.has(table)) problems.push(`${table} is unknown`);
+  const problems = schemaDifferences(source.tables, new Map([...tables].map(([table, columns]) => [table, columns.map(({ name }) => name)])));
   if (problems.length > 0) {
     throw new Error(`The source has another schema than this release: ${problems.join(", ")}. Start the daemon on it once with this release, stop it, then copy again`);
   }
