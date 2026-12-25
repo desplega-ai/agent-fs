@@ -10,8 +10,10 @@ import { listUserOrgs } from "../../identity/orgs.js";
 import { createUser } from "../../identity/users.js";
 import { dispatchOp } from "../../ops/index.js";
 import type { OpContext } from "../../ops/types.js";
+import type { DB } from "../index.js";
 import { createTestDb, MockS3Client, onPostgres, storedVectors } from "../../test-utils.js";
 
+const LONG = Array.from({ length: 9_000 }, (_, i) => `word${i}`).join(" ");
 const VECTOR = new Float32Array(768).map((_, i) => Math.sin(i) / 3);
 
 describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
@@ -31,7 +33,7 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
     for (let i = 0; i < 1_200; i++) await sqlite.search.putDocument({ driveId: "bulk", path: `/${i}.md`, content: `bulk text ${i}` });
     await dispatchOp(ctx, "write", { path: "/notes/a.md", content: "zebra crossing café 日本 \u{1F600}" });
     await dispatchOp(ctx, "write", { path: "/notes/a.md", content: "zebra crossing, second version" });
-    await dispatchOp(ctx, "write", { path: "/long.md", content: Array.from({ length: 9_000 }, (_, i) => `word${i}`).join(" ") });
+    await dispatchOp(ctx, "write", { path: "/long.md", content: LONG });
     await dispatchOp(ctx, "write", { path: "/nul.txt", content: "before\0after" });
     await dispatchOp(ctx, "write", { path: "/gone.md", content: "removed" });
     await dispatchOp(ctx, "rm", { path: "/gone.md" });
@@ -84,6 +86,12 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
       const paths = async (on: OpContext) => (await dispatchOp(on, "fts", { pattern }) as { matches: { path: string }[] }).matches.map((m) => m.path);
       expect(await paths(there)).toEqual(await paths(ctx));
     }
+    // As a write stores them.
+    const texts = (db: DB) => db.values("SELECT path, part, t.content FROM files_fts_texts t JOIN files_fts_docs ON id = doc_id ORDER BY path, part");
+    const written = createTestDb();
+    await written.search.putDocument({ driveId: ctx.driveId, path: "/long.md", content: LONG });
+    expect(await texts(target)).toHaveLength(3);
+    expect(await texts(target)).toEqual(await texts(written));
     expect((await storedVectors(target)).map((vector) => new Float32Array(vector))).toEqual([VECTOR]);
 
     // Writes go on after the last number that SQLite gave out.

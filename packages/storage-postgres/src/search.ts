@@ -63,29 +63,33 @@ export class PostgresSearch implements SearchStore {
   constructor(private readonly db: StorageDatabase) {}
 
   async putDocument({ driveId, path, content }: SearchDocument): Promise<void> {
-    const parts = documentParts(driveId, replaceNul(content)).map(
-      ({ charStart, charLength, tsv }, i) => sql`(${i}::int, ${charStart}::bigint, ${charLength}::bigint, ${tsv}::tsvector)`
-    );
+    const parts = documentParts(driveId, replaceNul(content));
+    const values = parts.map(({ charLength, tsv }, i) => sql`(${i}::int, ${charLength}::bigint, ${tsv}::tsvector)`);
     await this.db.transaction(async (tx) => {
       await this.deleteDocument({ driveId, path });
       const { id } = await tx.get<{ id: number }>(sql`
         WITH doc AS (
           INSERT INTO files_fts_docs (drive_id, path, content) VALUES (${driveId}, ${path}, ${content}) RETURNING id
         ), first_part AS (
-          INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-          SELECT doc.id, p.* FROM doc, (VALUES ${parts[0]}) AS p
+          INSERT INTO files_fts_parts (doc_id, part, char_length, tsv)
+          SELECT doc.id, p.* FROM doc, (VALUES ${values[0]}) AS p
         )
         SELECT id FROM doc`);
       for (let i = 1; i < parts.length; i += INSERT_BATCH) {
         await tx.run(sql`
-          INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-          SELECT ${id}::bigint, p.* FROM (VALUES ${sql.join(parts.slice(i, i + INSERT_BATCH), sql`, `)}) AS p`);
+          INSERT INTO files_fts_parts (doc_id, part, char_length, tsv)
+          SELECT ${id}::bigint, p.* FROM (VALUES ${sql.join(values.slice(i, i + INSERT_BATCH), sql`, `)}) AS p`);
+      }
+      if (parts.length > 1) {
+        await tx.run(sql`
+          INSERT INTO files_fts_texts (doc_id, part, content)
+          SELECT ${id}::bigint, n - 1, content FROM unnest(${arrayLiteral(parts.map(({ text }) => text))}::text[]) WITH ORDINALITY AS t(content, n)`);
       }
     });
   }
 
   async deleteDocument({ driveId, path }: SearchKey): Promise<void> {
-    // The parts go with it: ON DELETE CASCADE.
+    // The parts and their texts go with it: ON DELETE CASCADE.
     await this.db.run(sql`DELETE FROM files_fts_docs WHERE drive_id = ${driveId} AND path = ${path}`);
   }
 
@@ -229,8 +233,9 @@ export class PostgresSearch implements SearchStore {
         SELECT doc_id, part, char_length, ${tsv}
         FROM files_fts_parts WHERE tsv @@ ${search.whole}::tsquery ${under}
         UNION ALL
-        SELECT doc_id, part, char_length, ${tsv}
-        FROM files_fts_parts WHERE tsv @@ ${search.anyLeaf}::tsquery AND doc_id IN (SELECT doc_id FROM split) ${under}
+        SELECT * FROM (
+          SELECT doc_id, part, char_length, ${tsv} FROM files_fts_parts WHERE doc_id IN (SELECT doc_id FROM split) ${under} OFFSET 0
+        ) read WHERE tsv @@ ${search.anyLeaf}::tsquery
         OFFSET 0
       ), ranks AS (
         -- OFFSET 0 keeps Postgres from writing ts_rank into every place below that uses its result.
@@ -253,10 +258,10 @@ export class PostgresSearch implements SearchStore {
         ORDER BY score DESC, doc_id
         LIMIT ${KEYWORD_MAX_RESULTS}
       )
-      SELECT d.path, best.score, substr(d.content, p.char_start::int + 1, p.char_length::int) AS text
+      SELECT d.path, best.score, coalesce(t.content, d.content) AS text
       FROM best
       JOIN files_fts_docs d ON d.id = best.doc_id
-      JOIN files_fts_parts p ON p.doc_id = best.doc_id AND p.part = best.part
+      LEFT JOIN files_fts_texts t ON t.doc_id = best.doc_id AND t.part = best.part
       ORDER BY best.score DESC, best.doc_id`);
   }
 

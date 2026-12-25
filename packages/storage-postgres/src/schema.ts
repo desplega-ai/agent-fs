@@ -18,6 +18,9 @@ export const SEARCH_INDEXES = {
     "CREATE INDEX files_fts_parts_tsv_idx ON files_fts_parts USING gin (tsv) WITH (fastupdate = off)",
 };
 
+/** SQLite has no such tables: a copy fills them from the documents. */
+export const POSTGRES_ONLY_TABLES = ["agent_fs_schema", "files_fts_parts", "files_fts_texts"];
+
 const V1 = `
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
@@ -361,9 +364,33 @@ DROP INDEX chunk_vectors_embedding_idx;
 CREATE INDEX chunk_vectors_embedding_idx ON chunk_vectors USING hnsw (embedding vector_l2_ops) WITH (m = 24, ef_construction = 160);
 `;
 
+/** Reads every document that has several parts, so it can take minutes too. */
+const V3 = `
+-- The text of each part of a split document. Postgres reads a text from its start to find a
+-- character, and a snippet can stand millions of characters into the document.
+CREATE TABLE files_fts_texts (
+  doc_id BIGINT NOT NULL REFERENCES files_fts_docs(id) ON DELETE CASCADE,
+  part INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY (doc_id, part)
+);
+-- Cuts each document into stretches of many parts first: cutting every part out of the whole would read it once per part.
+INSERT INTO files_fts_texts (doc_id, part, content)
+SELECT stretch.doc_id, p.part, substr(stretch.content, (p.char_start - stretch.char_start)::int + 1, p.char_length::int)
+FROM (
+  SELECT doc_id, min(char_start) AS char_start, array_agg(part) AS parts, array_agg(char_start) AS starts, array_agg(char_length) AS lengths,
+    (SELECT substr(content, min(char_start)::int + 1, (max(char_start + char_length) - min(char_start))::int) FROM files_fts_docs WHERE id = doc_id) AS content
+  FROM files_fts_parts WHERE doc_id IN (SELECT doc_id FROM files_fts_parts WHERE part = 1)
+  GROUP BY doc_id, char_start / 250000
+  OFFSET 0
+) stretch, unnest(parts, starts, lengths) AS p(part, char_start, char_length);
+ALTER TABLE files_fts_parts DROP COLUMN char_start;
+`;
+
 /** Applied in order, once each. Never edit one that a release shipped: add the next. */
 export const MIGRATIONS: readonly string[] = [
   // Byte order, as in SQLite: path ranges and sort orders depend on it.
   V1.replace(/\bTEXT\b/g, 'TEXT COLLATE "C"'),
   V2,
+  V3.replace(/\bTEXT\b/g, 'TEXT COLLATE "C"'),
 ];

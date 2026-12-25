@@ -1,7 +1,7 @@
 import { arrayLiteral, type CopySource, type SqlParam, type StorageDatabase } from "@/storage";
 import { replaceNul } from "./client.js";
 import { documentParts } from "./fts-index.js";
-import { SEARCH_INDEXES } from "./schema.js";
+import { POSTGRES_ONLY_TABLES, SEARCH_INDEXES } from "./schema.js";
 import { vectorText } from "./search.js";
 
 const BATCH_ROWS = 500;
@@ -86,8 +86,8 @@ type RunQuery = <T extends unknown[]>(sql: string, params?: SqlParam[]) => Promi
 async function targetTables(query: RunQuery): Promise<Map<string, Column[]>> {
   const rows = await query<[string, string, string, string]>(`
     SELECT table_name, column_name, udt_name, is_identity FROM information_schema.columns
-    WHERE table_schema = current_schema() AND table_name NOT IN ('agent_fs_schema', 'files_fts_parts')
-    ORDER BY table_name, ordinal_position`);
+    WHERE table_schema = current_schema() AND table_name <> ALL($1::text[])
+    ORDER BY table_name, ordinal_position`, [arrayLiteral(POSTGRES_ONLY_TABLES)]);
   const references = await query<[string, string]>(`
     SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint
     WHERE contype = 'f' AND connamespace = current_schema()::regnamespace AND conrelid <> confrelid`);
@@ -98,7 +98,7 @@ async function targetTables(query: RunQuery): Promise<Map<string, Column[]>> {
     const columns = rows.filter((row) => row[0] === table);
     ordered.set(table, columns.map(([, name, type, identity]) => ({ name, type, identity: identity === "YES" })));
   };
-  for (const [table] of rows) if (table !== "files_fts_parts") visit(table);
+  for (const [table] of rows) visit(table);
   return ordered;
 }
 
@@ -145,17 +145,19 @@ async function insert(query: RunQuery, table: string, columns: Column[], rows: u
 async function insertParts(query: RunQuery, columns: string[], docs: unknown[][]): Promise<void> {
   const field = (row: unknown[], name: string) => row[columns.indexOf(name)];
   for (const doc of docs) {
+    const id = field(doc, "id") as number;
     const parts = documentParts(field(doc, "drive_id") as string, field(doc, "content") as string);
     await query(
-      `INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-       SELECT $1::bigint, p.n - 1, p.char_start, p.char_length, p.tsv::tsvector
-       FROM unnest($2::bigint[], $3::bigint[], $4::text[]) WITH ORDINALITY AS p(char_start, char_length, tsv, n)`,
-      [
-        field(doc, "id") as number,
-        arrayLiteral(parts.map((part) => part.charStart)),
-        arrayLiteral(parts.map((part) => part.charLength)),
-        arrayLiteral(parts.map((part) => part.tsv)),
-      ]
+      `INSERT INTO files_fts_parts (doc_id, part, char_length, tsv)
+       SELECT $1::bigint, p.n - 1, p.char_length, p.tsv::tsvector
+       FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p(char_length, tsv, n)`,
+      [id, arrayLiteral(parts.map((part) => part.charLength)), arrayLiteral(parts.map((part) => part.tsv))]
+    );
+    if (parts.length === 1) continue;
+    await query(
+      `INSERT INTO files_fts_texts (doc_id, part, content)
+       SELECT $1::bigint, t.n - 1, t.content FROM unnest($2::text[]) WITH ORDINALITY AS t(content, n)`,
+      [id, arrayLiteral(parts.map((part) => part.text))]
     );
   }
 }

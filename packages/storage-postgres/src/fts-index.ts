@@ -66,15 +66,16 @@ export function driveLexeme(driveId: string, documents: "whole" | "split"): stri
 
 export interface DocumentPart {
   tsv: string;
-  /** The part's text, in code points as Postgres counts characters. */
-  charStart: number;
+  text: string;
+  /** In code points, as Postgres counts characters. */
   charLength: number;
 }
 
 export function documentParts(driveId: string, content: string): DocumentPart[] {
-  const parts: DocumentPart[] = [];
+  const parts: Omit<DocumentPart, "charLength">[] = [];
   let tokens: { word: string; start: number; end: number }[] = [];
   let counts = new Map<string, number>();
+  let start = 0;
   const count = (word: string) => counts.set(word, (counts.get(word) ?? 0) + 1);
 
   const flush = () => {
@@ -85,11 +86,10 @@ export function documentParts(driveId: string, content: string): DocumentPart[] 
       if (list) list.push(i + 2);
       else positions.set(word, [i + 2]);
     });
-    const start = parts.length === 0 ? 0 : tokens[0].start;
+    start = parts.length === 0 ? 0 : tokens[0].start;
     parts.push({
       tsv: Array.from(positions, ([word, at]) => `${lexeme(word)}:${at.join(",")}`).join(" "),
-      charStart: start,
-      charLength: (tokens.at(-1)?.end ?? start) - start,
+      text: content.slice(start, tokens.at(-1)?.end),
     });
   };
 
@@ -111,34 +111,16 @@ export function documentParts(driveId: string, content: string): DocumentPart[] 
     fresh++;
   }
   flush();
-  parts.at(-1)!.charLength = content.length - parts.at(-1)!.charStart;
+  // The last part goes on to the end, past its last token.
+  parts.at(-1)!.text = content.slice(start);
 
   const marker = driveLexeme(driveId, parts.length === 1 ? "whole" : "split");
-  for (const part of parts) part.tsv = `${marker} ${part.tsv}`;
-  toCodePoints(content, parts);
-  return parts;
+  return parts.map(({ tsv, text }) => ({ tsv: `${marker} ${tsv}`, text, charLength: codePoints(text) }));
 }
 
-/** Rewrites UTF-16 offsets. `parts` start in order, and may overlap. */
-function toCodePoints(content: string, parts: DocumentPart[]): void {
-  if (parts.length === 1) {
-    parts[0].charLength = codePoints(content, 0, content.length);
-    return;
-  }
-  let at = 0;
-  let points = 0;
-  for (const part of parts) {
-    const end = part.charStart + part.charLength;
-    points += codePoints(content, at, part.charStart);
-    at = part.charStart;
-    part.charStart = points;
-    part.charLength = codePoints(content, at, end);
-  }
-}
-
-function codePoints(text: string, start: number, end: number): number {
-  let count = end - start;
-  for (let i = start; i < end; i++) {
+function codePoints(text: string): number {
+  let count = text.length;
+  for (let i = 0; i < text.length; i++) {
     const unit = text.charCodeAt(i);
     if (unit >= 0xd800 && unit < 0xdc00 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) count--;
   }

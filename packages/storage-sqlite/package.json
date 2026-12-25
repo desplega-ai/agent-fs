@@ -1,6 +1,6 @@
 {
   "name": "@desplega.ai/agent-fs-storage-sqlite",
-  "version": "0.18.62",
+  "version": "0.18.63",
   "private": true,
   "type": "module",
   "main": "src/index.ts",

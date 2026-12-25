@@ -40,6 +40,7 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
     await withEmptyDatabase(async (url) => {
       const old = await openPostgresDatabase(url);
       const current = await vectorIndex(old);
+      await backToVersion2(old);
       await old.run("DROP INDEX chunk_vectors_embedding_idx");
       await old.run("CREATE INDEX chunk_vectors_embedding_idx ON chunk_vectors USING hnsw (embedding vector_l2_ops)");
       await old.run("UPDATE agent_fs_schema SET version = 1");
@@ -52,6 +53,30 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
       expect(await vectorIndex(upgraded)).toBe(current);
       expect(await upgraded.values("SELECT chunk_id FROM chunk_vectors ORDER BY embedding <-> array_fill(7, ARRAY[768])::vector LIMIT 3")).toContainEqual([7]);
       expect(await upgraded.$count(sql.raw("chunk_vectors"))).toBe(300);
+      await upgraded.close();
+    });
+  }, 30_000);
+
+  test("cuts the text of every part out of the documents that an older release split", async () => {
+    await withEmptyDatabase(async (url) => {
+      const old = await openPostgresDatabase(url);
+      // Characters of one to four bytes, and enough of them for several cuts.
+      const long = Array.from({ length: 60_000 }, (_, i) => `${["a", "é", "日", "\u{1D4B3}"][i % 4]}${i}`).join(" ");
+      const documents = { "/long": long, "/longer": `${long} -- ${long.toUpperCase()}`, "/short": "one part" };
+      for (const [path, content] of Object.entries(documents)) await old.search.putDocument({ driveId: "d1", path, content });
+      const texts = (db: DB) => db.values<[string, number, string]>("SELECT path, part, t.content FROM files_fts_texts t JOIN files_fts_docs ON id = doc_id ORDER BY path, part");
+      const written = await texts(old);
+      expect(new Set(written.map(([path]) => path))).toEqual(new Set(["/long", "/longer"]));
+      expect(written.every(([path, , text]) => documents[path as "/long"].includes(text))).toBe(true);
+      await backToVersion2(old);
+      await old.close();
+
+      const upgraded = await openPostgresDatabase(url);
+      expect(Bun.deepEquals(await texts(upgraded), written)).toBe(true);
+      const [hit] = await upgraded.search.keywordSearch({ driveId: "d1", pattern: "日59998" });
+      expect(hit).toMatchObject({ path: "/long", snippet: expect.stringContaining("é59997 <b>日59998</b> \u{1D4B3}59999") });
+      await upgraded.search.deleteDocument({ driveId: "d1", path: "/long" });
+      expect((await texts(upgraded)).every(([path]) => path === "/longer")).toBe(true);
       await upgraded.close();
     });
   }, 30_000);
@@ -79,6 +104,14 @@ describe.skipIf(!onPostgres)("the server lock", () => {
     });
   }, 30_000);
 });
+
+const backToVersion2 = async (db: DB) => {
+  await db.run("ALTER TABLE files_fts_parts ADD char_start BIGINT NOT NULL DEFAULT 0");
+  await db.run(`UPDATE files_fts_parts p SET char_start = strpos(d.content, t.content) - 1
+    FROM files_fts_docs d JOIN files_fts_texts t ON t.doc_id = d.id WHERE d.id = p.doc_id AND t.part = p.part`);
+  await db.run("DROP TABLE files_fts_texts");
+  await db.run("UPDATE agent_fs_schema SET version = 2");
+};
 
 const vectorIndex = async (db: DB) => (await db.values<[string]>("SELECT pg_get_indexdef('chunk_vectors_embedding_idx'::regclass)"))[0][0];
 
