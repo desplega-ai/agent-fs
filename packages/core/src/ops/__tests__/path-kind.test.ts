@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
-import { schema } from "../../db/index.js";
-import { createTestContext } from "../../test-utils.js";
+import { schema, type DB } from "../../db/index.js";
+import { createTestContext, recordQueries } from "../../test-utils.js";
+import { ls } from "../ls.js";
 import { liveFolderPrefixes, resolvePathKind } from "../path-kind.js";
 import { getS3Key } from "../versioning.js";
 
-const databases: Database[] = [];
-afterEach(() => {
-  for (const sqlite of databases.splice(0)) sqlite.close();
+const databases: DB[] = [];
+afterEach(async () => {
+  for (const db of databases.splice(0)) await db.close();
 });
 
 async function setup() {
   const { ctx } = await createTestContext();
-  databases.push((ctx.db as unknown as { $client: Database }).$client);
+  databases.push(ctx.db);
   return { ctx, key: (path: string) => getS3Key(ctx.orgId, ctx.driveId, path) };
 }
 
@@ -63,6 +63,29 @@ describe("folder validation", () => {
 
     expect(await liveFolderPrefixes(ctx, paths.map(key))).toEqual([key("/100%/"), key("/東京/"), key("/untracked/")]);
     expect(calls).toEqual([key("/a_b/"), key("/deleted/"), key("/untracked/"), key("/empty/")]);
+  });
+
+  test("checks the database once per 500 folders, however many ls lists", async () => {
+    const { ctx, key } = await setup();
+    // Characters that the list parameter of either engine has to escape.
+    const names = ['a"b', "a\\b", "{x,y}", "NULL", "it's", "😀 é", ...Array.from({ length: 1195 }, (_, i) => `folder-${i}`)];
+    const live = new Set(names.filter((_, i) => i % 2 === 0));
+    for (const name of live) {
+      await ctx.db.insert(schema.files).values({
+        path: `/${name}/file`, driveId: ctx.driveId, size: 1, author: ctx.userId,
+        createdAt: new Date(0), modifiedAt: new Date(0),
+      }).run();
+    }
+    let prefixes: string[] = [];
+    ctx.s3.listObjects = async (_prefix, options) => ({ objects: [], prefixes: options?.delimiter ? prefixes : [] });
+
+    for (const [folders, statements] of [[1, 1], [500, 1], [names.length, 3]]) {
+      prefixes = names.slice(0, folders).map((name) => key(`/${name}/`));
+      const queries = recordQueries(ctx.db);
+      const { entries } = await ls(ctx, { path: "/" });
+      expect(entries.map((entry) => entry.name)).toEqual(names.slice(0, folders).filter((name) => live.has(name)));
+      expect(queries.length).toBe(statements);
+    }
   });
 
   test("propagates storage errors", async () => {

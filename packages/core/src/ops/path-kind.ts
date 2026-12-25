@@ -1,9 +1,10 @@
-import { and, eq, gte, lt } from "drizzle-orm";
+import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { schema, type DB } from "../db/index.js";
 import type { OpContext } from "./types.js";
 import { getS3Key } from "./versioning.js";
 import { listFolderSuggestion, normalizePrefix } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
+import { perConnection } from "../identity/rbac.js";
 
 /**
  * Folder checks at one time, over all calls in this process. The S3 client opens
@@ -14,6 +15,38 @@ let freeChecks = FOLDER_CHECK_CONCURRENCY;
 const waitingChecks: Array<() => void> = [];
 /** A listing can bring 1,000 keys, and parsing them blocks the server. */
 const FOLDER_LIST_CONCURRENCY = 8;
+/** Folders that one query checks. SQLite runs it on the main thread. */
+const FOLDER_ROW_BATCH_SIZE = 500;
+
+/**
+ * The directory prefixes (each ends in `/`) among `dirs` that hold a
+ * non-deleted file. Each one is an index seek that stops at the first live row.
+ */
+const liveDirs = perConnection((db) => {
+  const dir = sql<string>`value`;
+  // Every path starting with `dir` sorts in [dir, dir with its last `/` bumped
+  // to `0`), the next character, so the (drive_id, path) index answers it.
+  // A scalar subquery with ORDER BY, not EXISTS: Postgres drops the order from
+  // an EXISTS and may then scan the table for a folder.
+  const liveRow = db
+    .select({ one: sql`1` })
+    .from(schema.files)
+    .where(
+      and(
+        eq(schema.files.driveId, sql.placeholder("driveId")),
+        gte(schema.files.path, dir),
+        lt(schema.files.path, sql`substr(${dir}, 1, length(${dir}) - 1) || '0'`),
+        eq(schema.files.isDeleted, false)
+      )
+    )
+    .orderBy(schema.files.path)
+    .limit(1);
+  return db
+    .select({ dir })
+    .from(db.eachOf(sql.placeholder("dirs")))
+    .where(sql`(${liveRow}) IS NOT NULL`)
+    .prepare();
+});
 
 /**
  * What a normalized path names in storage right now: `file`, `directory`, or
@@ -103,10 +136,13 @@ async function hasObject(ctx: OpContext, s3Prefix: string): Promise<boolean> {
 /** The folder prefixes no live `files` row proves. Each one costs `liveFolderPrefixes` a storage read. */
 export async function foldersWithoutLiveRow(ctx: OpContext, prefixes: string[]): Promise<string[]> {
   const driveKey = getS3Key(ctx.orgId, ctx.driveId, "/");
-  const live = await Promise.all(
-    prefixes.map((s3Prefix) => hasLiveFileRow(ctx, "/" + s3Prefix.slice(driveKey.length)))
-  );
-  return prefixes.filter((_, i) => !live[i]);
+  const dirs = prefixes.map((s3Prefix) => "/" + s3Prefix.slice(driveKey.length));
+  const live = new Set<string>();
+  for (let offset = 0; offset < dirs.length; offset += FOLDER_ROW_BATCH_SIZE) {
+    const batch = ctx.db.list(dirs.slice(offset, offset + FOLDER_ROW_BATCH_SIZE));
+    for (const { dir } of await liveDirs(ctx.db).all({ driveId: ctx.driveId, dirs: batch })) live.add(dir);
+  }
+  return prefixes.filter((_, i) => !live.has(dirs[i]));
 }
 
 /** One storage read per folder, at most `concurrency` at a time. Results keep the input order. */
@@ -120,26 +156,6 @@ export async function readFolders<T>(
     results.push(...await Promise.all(prefixes.slice(offset, offset + concurrency).map(read)));
   }
   return results;
-}
-
-/** Whether a non-deleted file exists under the directory prefix `dir` (ends in `/`). */
-async function hasLiveFileRow(ctx: OpContext, dir: string): Promise<boolean> {
-  // Every path starting with `dir` sorts in [dir, dir with its last `/` bumped
-  // to `0`), the next character, so the (drive_id, path) index answers it.
-  const row = await ctx.db
-    .select({ path: schema.files.path })
-    .from(schema.files)
-    .where(
-      and(
-        eq(schema.files.driveId, ctx.driveId),
-        gte(schema.files.path, dir),
-        lt(schema.files.path, dir.slice(0, -1) + "0"),
-        eq(schema.files.isDeleted, false)
-      )
-    )
-    .limit(1)
-    .get();
-  return row !== undefined;
 }
 
 /** The size in the live row of a file, or `undefined` when it has none. Storage can be ahead of it. */
