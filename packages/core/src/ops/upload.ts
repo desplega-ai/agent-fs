@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { OpContext, WriteResult } from "./types.js";
 import { getS3Key, assertExpectedVersion, assertDriveBudget, createVersion } from "./versioning.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { detectMimeType, htmlPageText } from "./mime.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -90,6 +90,7 @@ function assertSize(size: number): void {
 export async function uploadStart(ctx: OpContext, params: { path: string; size: number }) {
   const s3 = adapter(ctx, "upload-start");
   const path = normalizePath(params.path);
+  assertFilePath(path);
   assertSize(params.size);
   // Fail before the client sends gigabytes; upload-finish checks again with the real size.
   await assertDriveBudget(ctx, params.size, [path]);
@@ -141,6 +142,7 @@ export async function uploadFinish(
 ): Promise<WriteResult> {
   const s3 = adapter(ctx, "upload-finish");
   const path = normalizePath(params.path);
+  assertFilePath(path);
   const key = getS3Key(ctx.orgId, ctx.driveId, path);
   assertSize(params.size);
   await assertOwnUpload(ctx, path, params.uploadId);
