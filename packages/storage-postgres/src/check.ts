@@ -1,7 +1,7 @@
 import type { SQL, TransactionSQL } from "bun";
 import { connect, POOL_SIZE } from "./client.js";
 import { applyMigrations, requireVectorExtension } from "./migrate.js";
-import { SERVER_LOCK } from "./schema.js";
+import { POSTGRES_ONLY_TABLES, SERVER_LOCK } from "./schema.js";
 
 /** One requirement of `agent-fs db check`. */
 export interface Check {
@@ -189,7 +189,7 @@ async function targetProblem(tx: SQL, tables: Set<string>): Promise<Check | unde
     WHERE relnamespace = current_schema()::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f') ORDER BY relname`
   ).map(({ relname }: { relname: string }) => relname);
   const ours = found.includes("agent_fs_schema");
-  const foreign = found.filter((name) => !ours || (!tables.has(name) && !["agent_fs_schema", "files_fts_parts"].includes(name)));
+  const foreign = found.filter((name) => !ours || (!tables.has(name) && !POSTGRES_ONLY_TABLES.includes(name)));
   if (foreign.length > 0) {
     const more = foreign.length > 5 ? ` and ${foreign.length - 5} more` : "";
     return problem(`the schema has tables or views of another program: ${foreign.slice(0, 5).join(", ")}${more}`);

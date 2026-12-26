@@ -156,7 +156,7 @@ export async function deleteChunks(db: DB, params: { path: string; driveId: stri
       )
       .returning({ id: schema.contentChunks.id });
     await tx.search.deleteVectors(removed.map((chunk) => chunk.id));
-  });
+  }, { join: true });
 }
 
 /**

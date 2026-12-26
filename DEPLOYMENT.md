@@ -466,8 +466,10 @@ A new release upgrades the tables on its first start, before it opens its port. 
 ALTER DATABASE agent_fs SET maintenance_work_mem = '2GB';
 ```
 
-- The server does not answer during the rebuild. Raise the start timeout of your health check, or the platform stops the server and the rebuild starts again from zero.
-- A rebuild that stops halfway changes nothing: the old index stays.
+The search index splits a file that has more than about 4,000 words or 250,000 characters, or that uses one word 256 times. Release 0.18.63 also stores the text of these files a second time, cut into parts, so that a search result no longer reads the whole file for its snippet. On our test machine that took 5 to 10 seconds, and 30 to 60 MB of disk, for every 100 million characters in such files.
+
+- The server does not answer during the upgrade. Raise the start timeout of your health check, or the platform stops the server and the upgrade starts again from zero.
+- An upgrade that stops halfway changes nothing: the old tables and indexes stay.
 
 ### What differs from SQLite
 

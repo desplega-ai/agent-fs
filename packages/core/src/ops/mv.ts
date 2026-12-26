@@ -9,9 +9,9 @@ import {
 import { readCurrentVersion } from "../search/pipeline.js";
 import { schema } from "../db/index.js";
 import { extractIndexableText, copiedMimeType, htmlPageText, isHtmlMimeType } from "./mime.js";
-import { clearSearchData, indexTextForSearch } from "./search-index.js";
+import { clearSearchData, embedText } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { favoritesAfterMove } from "./favorite.js";
 import { imageEligible, queueImageEmbeddings } from "../search/image-embedding.js";
@@ -26,6 +26,7 @@ export async function mv(
 ): Promise<MvResult> {
   const from = normalizePath(params.from);
   const to = normalizePath(params.to);
+  assertFilePath(to, "to");
   if (from === to) {
     throw new ValidationError("Source and destination are the same path");
   }
@@ -118,6 +119,12 @@ export async function mv(
       // An HTML page renamed to another type is indexed as its source from now on, so its chunks no longer match.
       const sameText = preserveText ||
         (extracted !== null && isHtmlMimeType(head.contentType ?? contentType) === isHtmlMimeType(contentType));
+      // A pending source has no job for the new path, and changed text has no chunks: both are embedded after the commit.
+      // Plain text stored under a .pdf name has no PDF text: keep what the index held.
+      const toEmbed = extracted === null || (sameText && !textPending)
+        ? null
+        : extracted.text || !content ? extracted : { text: content, pageStarts: undefined };
+      const document = toEmbed?.text ?? content;
       const moved = await ctx.db.transaction(async (tx) => {
         if ((await readCurrentVersion(tx, { path: to, driveId: ctx.driveId })) !== targetVersion) {
           await clearSearchData(ctx, from, "all");
@@ -125,8 +132,8 @@ export async function mv(
         }
         await clearSearchData(ctx, to, "all");
         if (!preserveImages) await clearSearchData(ctx, from, "image");
-        if (content !== null && content !== undefined) {
-          await tx.search.putDocument({ path: to, driveId: ctx.driveId, content });
+        if (document !== null && document !== undefined) {
+          await tx.search.putDocument({ path: to, driveId: ctx.driveId, content: document });
         }
         if (sameText) {
           // Move chunks in place so their vectors keep the same IDs.
@@ -137,15 +144,13 @@ export async function mv(
         }
         await tx.update(schema.files).set({
           imageEmbeddingStatus: preserveImages ? sourceFile?.imageStatus ?? null : null,
-          embeddingStatus: sameText ? sourceFile?.textStatus ?? null : null,
+          embeddingStatus: sameText ? sourceFile?.textStatus ?? null : toEmbed && ctx.embeddingProvider ? "pending" : null,
         }).where(and(eq(schema.files.path, to), eq(schema.files.driveId, ctx.driveId))).run();
         return true;
       }, { snapshot: true });
-      // A pending source has no job for the new path, so start one.
-      if (moved && extracted !== null && (!sameText || textPending)) {
-        // Plain text stored under a .pdf name has no PDF text: keep what the index held.
-        const { text, pageStarts } = extracted.text || !content ? extracted : { text: content, pageStarts: undefined };
-        await indexTextForSearch(ctx, to, text, pageStarts);
+      // `undefined`: no live file, so there is no version to embed for.
+      if (moved && toEmbed && targetVersion !== undefined) {
+        embedText(ctx, to, toEmbed.text, targetVersion, toEmbed.pageStarts);
       }
       if (moved && preserveImages && sourceFile?.imageStatus === "pending") queueImageEmbeddings(ctx);
 

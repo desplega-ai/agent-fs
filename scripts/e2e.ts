@@ -1678,6 +1678,17 @@ async function runStandardTests(daemonUrl: string) {
     assert(runJson("cat /dash-mv/report.md").content, "keep");
   });
 
+  await test("write, mv and cp refuse the drive root as a file path", () => {
+    runJson("write /root-path.md --content keep");
+    for (const command of ["write / --content x", "mv /root-path.md /", "mv /root-path.md ///", "cp /root-path.md /"]) {
+      expectCliError(() => run(command), "not the drive root");
+    }
+    const names = runJson("ls /").entries.map((e: any) => e.name);
+    assert(names.includes("root-path.md"), true, "root-path.md should still be listed");
+    assert(runJson("cat /root-path.md").content, "keep");
+    runJson("rm /root-path.md");
+  });
+
   await test("write --expected-version 0 recreates a moved or removed path", () => {
     runJson("write /recreate/a.txt --content one --expected-version 0");
     runJson("mv /recreate/a.txt /recreate/b.txt");
