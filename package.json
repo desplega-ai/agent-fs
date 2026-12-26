@@ -1,6 +1,6 @@
 {
   "name": "agent-fs",
-  "version": "0.18.63",
+  "version": "0.18.64",
   "packageManager": "bun@1.5.0",
   "private": true,
   "workspaces": [

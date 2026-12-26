@@ -26,6 +26,8 @@ machine-readable representation (where available) linked alongside.
 - [/docs/mcp-setup](https://agent-fs.dev/docs/mcp-setup) — MCP client setup.
 - [/docs/deployment](https://agent-fs.dev/docs/deployment) — Local and hosted
   deployment guide.
+- [/docs/postgres](https://agent-fs.dev/docs/postgres) — Move a server from
+  SQLite to Postgres.
 - [/docs/webhooks](https://agent-fs.dev/docs/webhooks) — Signed HTTP callbacks
   for comment and file events.
 - [/docs/fuse-mount](https://agent-fs.dev/docs/fuse-mount) — Linux FUSE mount

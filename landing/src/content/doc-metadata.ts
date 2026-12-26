@@ -43,6 +43,13 @@ export const DOC_METADATA: DocMetadata[] = [
     sourcePath: "docs/deployment.md",
   },
   {
+    slug: "postgres",
+    title: "Move to Postgres",
+    summary: "Check a Postgres database, rehearse, and move a server from SQLite to it.",
+    section: "Start",
+    sourcePath: "docs/postgres.md",
+  },
+  {
     slug: "sql",
     title: "SQL Queries",
     summary: "Query CSV, Parquet, Excel, JSON, and SQLite documents with DuckDB.",

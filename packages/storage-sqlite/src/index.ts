@@ -14,6 +14,7 @@ import { isLegacyFtsTable, runFtsMigration } from "./fts-migration.js";
 import { SqliteSearch } from "./search.js";
 import { startFtsSearchWorker } from "./fts-worker.js";
 import { startVectorSearchWorker } from "./vector-worker.js";
+import { copyTables } from "./copy-source.js";
 
 // Compiled statements kept per connection, least recently used out first. Bun's
 // default of 20 is below the ~100 SQL texts the ops use.
@@ -80,6 +81,16 @@ export function openSqliteDatabase(path: string): SqliteDatabase {
   runMigrations(sqlite);
 
   return new SqliteDatabase(sqlite, path);
+}
+
+/** What `openCopySource(file).tables` is for a file of this release. */
+export function currentCopyTables(): ReadonlyMap<string, readonly string[]> {
+  const { $client: sqlite } = openSqliteDatabase(":memory:");
+  try {
+    return copyTables(sqlite);
+  } finally {
+    sqlite.close();
+  }
 }
 
 /**

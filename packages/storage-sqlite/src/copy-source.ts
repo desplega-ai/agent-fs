@@ -21,20 +21,7 @@ export function openCopySource(path: string): CopySource {
     throw new Error("This database still has the search index of an older release. Start the daemon on it once with this release, wait for the index migration, then stop the daemon and copy again");
   }
 
-  const names = sqlite
-    .query<{ name: string }, []>(
-      `SELECT name FROM pragma_table_list WHERE schema = 'main' AND name <> 'files_fts'
-       AND type IN ('table', 'virtual') AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'chunk_vectors_*'`
-    )
-    .all();
-  const tables = new Map<string, readonly string[]>();
-  for (const { name } of names) {
-    const columns = sqlite.query<{ name: string }, []>(`PRAGMA table_info(${name})`).all().map((column) => column.name);
-    if (name === "chunk_vectors") columns.push("drive_id");
-    if (WITH_ROWID.includes(name)) columns.push("rowid");
-    tables.set(name, columns);
-  }
-
+  const tables = copyTables(sqlite);
   return {
     tables,
     *rows(table, columns) {
@@ -59,4 +46,22 @@ export function openCopySource(path: string): CopySource {
     },
     close: () => sqlite.close(),
   };
+}
+
+/** Every table that holds data, with its columns. */
+export function copyTables(sqlite: Database): Map<string, readonly string[]> {
+  const names = sqlite
+    .query<{ name: string }, []>(
+      `SELECT name FROM pragma_table_list WHERE schema = 'main' AND name <> 'files_fts'
+       AND type IN ('table', 'virtual') AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'chunk_vectors_*'`
+    )
+    .all();
+  const tables = new Map<string, readonly string[]>();
+  for (const { name } of names) {
+    const columns = sqlite.query<{ name: string }, []>(`PRAGMA table_info(${name})`).all().map((column) => column.name);
+    if (name === "chunk_vectors") columns.push("drive_id");
+    if (WITH_ROWID.includes(name)) columns.push("rowid");
+    tables.set(name, columns);
+  }
+  return tables;
 }

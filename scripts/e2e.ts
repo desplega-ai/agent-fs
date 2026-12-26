@@ -5781,7 +5781,7 @@ async function tracingSuite() {
 }
 
 // ---------------------------------------------------------------------------
-// `agent-fs db copy`: a SQLite daemon moves to Postgres (--postgres only)
+// `agent-fs db check` and `db copy`: a SQLite daemon moves to Postgres (--postgres only)
 // ---------------------------------------------------------------------------
 
 async function databaseCopySuite() {
@@ -5792,11 +5792,24 @@ async function databaseCopySuite() {
   const env = b.env() as Record<string, string>;
   const copy = () => execSync(`${cmd} db copy`, { encoding: "utf-8", env, stdio: "pipe", timeout: 60_000 });
 
-  await test("[db copy] refuses while the daemon runs, then copies every table", () => {
+  const check = () => {
+    const { stdout, exitCode } = Bun.spawnSync(["sh", "-c", `${cmd} db check`], { env, timeout: 60_000 });
+    return { out: stdout.toString(), exitCode };
+  };
+
+  await test("[db check] passes while the daemon runs on SQLite, and leaves the target empty", async () => {
     runOn(b, 'write /moved.md --content "zebra crossing v1"');
+    env.AGENT_FS_DATABASE_URL = createdDatabases.get(b.home)!;
+    const { out, exitCode } = check();
+    assert(exitCode, 0, out);
+    assertIncludes(out, "has the schema of this release");
+    assertIncludes(out, "Ready for agent-fs db copy.");
+    assert((await query(b.home, "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace")).length, 0);
+  });
+
+  await test("[db copy] refuses while the daemon runs, then copies every table", () => {
     runOn(b, 'write /moved.md --content "zebra crossing v2"');
     runOn(b, 'comment add /moved.md --body "keep me"');
-    env.AGENT_FS_DATABASE_URL = createdDatabases.get(b.home)!;
     expectCliError(copy, "Stop the daemon first");
     execSync(`${cmd} daemon stop`, { env, stdio: "pipe", timeout: 15_000 });
     const out = copy();
@@ -5804,8 +5817,11 @@ async function databaseCopySuite() {
     assertIncludes(out, "same count and checksum");
   });
 
-  await test("[db copy] refuses a target that has rows", () => {
+  await test("[db copy] and [db check] refuse a target that has rows", () => {
     expectCliError(copy, "is not empty");
+    const { out, exitCode } = check();
+    assert(exitCode, 1, out);
+    assertIncludes(out, "has rows");
   });
 
   await test("[db copy] the daemon continues on Postgres with the same key, files, history and search", async () => {

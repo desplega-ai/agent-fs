@@ -5,6 +5,10 @@
  * The contract tests compare the two schemas.
  */
 
+/** Advisory lock numbers. Any fixed values do; other programs must not share them. */
+export const MIGRATION_LOCK = 4_172_301;
+export const SERVER_LOCK = 4_172_302;
+
 /**
  * Built after the rows in a bulk load, which is many times faster than row by row. A change here
  * also needs a migration: the ones below hold their own text.
