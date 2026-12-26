@@ -106,6 +106,22 @@ describe("transactions", () => {
     expect(await userIds(db)).toEqual(["later", "outer"]);
   });
 
+  test("a joined call is part of the open transaction, and a transaction of its own outside one", async () => {
+    const db = createTestDb();
+    await db.transaction(async (tx) => {
+      await tx.transaction(async (inner) => {
+        await inner.insert(schema.users).values(user("joined")).run();
+      }, { join: true });
+      // No savepoint: a caught failure does not roll the joined rows back on their own.
+      await tx.transaction(async () => { throw new Error("no"); }, { join: true }).catch(() => {});
+    });
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.users).values(user("alone")).run();
+      throw new Error("no");
+    }, { join: true }).catch(() => {});
+    expect(await userIds(db)).toEqual(["joined"]);
+  });
+
   test("a failed statement fails the transaction even when the callback catches it", async () => {
     const db = createTestDb();
     await expect(

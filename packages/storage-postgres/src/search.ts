@@ -81,7 +81,7 @@ export class PostgresSearch implements SearchStore {
           INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
           SELECT ${id}::bigint, p.* FROM (VALUES ${sql.join(parts.slice(i, i + INSERT_BATCH), sql`, `)}) AS p`);
       }
-    });
+    }, { join: true });
   }
 
   async deleteDocument({ driveId, path }: SearchKey): Promise<void> {
