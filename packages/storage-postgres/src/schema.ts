@@ -366,25 +366,45 @@ CREATE INDEX chunk_vectors_embedding_idx ON chunk_vectors USING hnsw (embedding 
 
 /** Reads every document that has several parts, so it can take minutes too. */
 const V3 = `
--- The text of each part of a split document. Postgres reads a text from its start to find a
--- character, and a snippet can stand millions of characters into the document.
+-- The text of a part of a split document. Postgres reads a text from its start to find a character,
+-- and a snippet can stand millions of characters into the document. A part has no row here when a
+-- long gap or word makes its text too large (documentParts): a search cuts it out of the document.
 CREATE TABLE files_fts_texts (
   doc_id BIGINT NOT NULL REFERENCES files_fts_docs(id) ON DELETE CASCADE,
   part INTEGER NOT NULL,
   content TEXT NOT NULL,
   PRIMARY KEY (doc_id, part)
 );
--- Cuts each document into stretches of many parts first: cutting every part out of the whole would read it once per part.
-INSERT INTO files_fts_texts (doc_id, part, content)
-SELECT stretch.doc_id, p.part, substr(stretch.content, (p.char_start - stretch.char_start)::int + 1, p.char_length::int)
-FROM (
-  SELECT doc_id, min(char_start) AS char_start, array_agg(part) AS parts, array_agg(char_start) AS starts, array_agg(char_length) AS lengths,
-    (SELECT substr(content, min(char_start)::int + 1, (max(char_start + char_length) - min(char_start))::int) FROM files_fts_docs WHERE id = doc_id) AS content
-  FROM files_fts_parts WHERE doc_id IN (SELECT doc_id FROM files_fts_parts WHERE part = 1)
-  GROUP BY doc_id, char_start / 250000
-  OFFSET 0
-) stretch, unnest(parts, starts, lengths) AS p(part, char_start, char_length);
-ALTER TABLE files_fts_parts DROP COLUMN char_start;
+-- Walks through the bytes of each document once: substr() on the text would read it from its start for every part.
+DO $$
+DECLARE
+  doc RECORD;
+  cut RECORD;
+  bytes BYTEA;
+  first INTEGER;
+  last INTEGER;
+  piece TEXT;
+BEGIN
+  FOR doc IN SELECT id, content FROM files_fts_docs WHERE id IN (SELECT doc_id FROM files_fts_parts WHERE part = 1) LOOP
+    bytes := convert_to(doc.content, 'UTF8');
+    first := 0;
+    FOR cut IN
+      SELECT part, char_length::int AS length, (lead(char_start) OVER parts - char_start)::int AS step,
+        char_length <= 500000 AND coalesce(lag(char_start + char_length) OVER parts - char_start <= 50000, true) AS stored
+      FROM files_fts_parts WHERE doc_id = doc.id WINDOW parts AS (ORDER BY part)
+    LOOP
+      CONTINUE WHEN NOT cut.stored AND cut.step IS NULL;
+      -- A character has at most four bytes, and must not be cut in two.
+      last := least(first + 4 * CASE WHEN cut.stored THEN cut.length ELSE cut.step END::bigint, length(bytes));
+      WHILE last < length(bytes) AND get_byte(bytes, last) & 192 = 128 LOOP last := last - 1; END LOOP;
+      piece := convert_from(substr(bytes, first + 1, last - first), 'UTF8');
+      IF cut.stored THEN
+        INSERT INTO files_fts_texts (doc_id, part, content) VALUES (doc.id, cut.part, left(piece, cut.length));
+      END IF;
+      first := first + octet_length(left(piece, cut.step));
+    END LOOP;
+  END LOOP;
+END $$;
 `;
 
 /** Applied in order, once each. Never edit one that a release shipped: add the next. */

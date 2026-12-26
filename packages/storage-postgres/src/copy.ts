@@ -2,10 +2,7 @@ import { arrayLiteral, type CopySource, type SqlParam, type StorageDatabase } fr
 import { replaceNul } from "./client.js";
 import { documentParts } from "./fts-index.js";
 import { POSTGRES_ONLY_TABLES, SEARCH_INDEXES } from "./schema.js";
-import { vectorText } from "./search.js";
-
-const BATCH_ROWS = 500;
-const BATCH_CHARS = 4_000_000;
+import { BATCH_ROWS, batches, vectorText } from "./search.js";
 
 export interface TableCopy {
   table: string;
@@ -116,20 +113,6 @@ function checkSource(source: CopySource, tables: Map<string, Column[]>): void {
   }
 }
 
-function* batches(rows: Iterable<unknown[]>): Generator<unknown[][]> {
-  let batch: unknown[][] = [];
-  let chars = 0;
-  for (const row of rows) {
-    batch.push(row);
-    for (const value of row) chars += typeof value === "string" ? value.length : 0;
-    if (batch.length < BATCH_ROWS && chars < BATCH_CHARS) continue;
-    yield batch;
-    batch = [];
-    chars = 0;
-  }
-  if (batch.length > 0) yield batch;
-}
-
 async function insert(query: RunQuery, table: string, columns: Column[], rows: unknown[][]): Promise<void> {
   // One array per column: the statement stays the same for every batch size.
   const arrays = columns.map((_, i) =>
@@ -142,23 +125,20 @@ async function insert(query: RunQuery, table: string, columns: Column[], rows: u
   );
 }
 
+const PART_COLUMNS = [["doc_id", "int8"], ["part", "int4"], ["char_start", "int8"], ["char_length", "int8"], ["tsv", "tsvector"]];
+const TEXT_COLUMNS = [["doc_id", "int8"], ["part", "int4"], ["content", "text"]];
+
 async function insertParts(query: RunQuery, columns: string[], docs: unknown[][]): Promise<void> {
   const field = (row: unknown[], name: string) => row[columns.indexOf(name)];
+  const insertAll = async (table: string, types: string[][], rows: unknown[][]) => {
+    const to = types.map(([name, type]) => ({ name, type, identity: false }));
+    for (const batch of batches(rows)) await insert(query, table, to, batch);
+  };
   for (const doc of docs) {
-    const id = field(doc, "id") as number;
+    const id = field(doc, "id");
     const parts = documentParts(field(doc, "drive_id") as string, field(doc, "content") as string);
-    await query(
-      `INSERT INTO files_fts_parts (doc_id, part, char_length, tsv)
-       SELECT $1::bigint, p.n - 1, p.char_length, p.tsv::tsvector
-       FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p(char_length, tsv, n)`,
-      [id, arrayLiteral(parts.map((part) => part.charLength)), arrayLiteral(parts.map((part) => part.tsv))]
-    );
-    if (parts.length === 1) continue;
-    await query(
-      `INSERT INTO files_fts_texts (doc_id, part, content)
-       SELECT $1::bigint, t.n - 1, t.content FROM unnest($2::text[]) WITH ORDINALITY AS t(content, n)`,
-      [id, arrayLiteral(parts.map((part) => part.text))]
-    );
+    await insertAll("files_fts_parts", PART_COLUMNS, parts.map(({ charStart, charLength, tsv }, i) => [id, i, charStart, charLength, tsv]));
+    await insertAll("files_fts_texts", TEXT_COLUMNS, parts.flatMap(({ text }, i) => (text === null ? [] : [[id, i, text]])));
   }
 }
 

@@ -487,7 +487,7 @@ A new release upgrades the tables on its first start, before it opens its port. 
 ALTER DATABASE agent_fs SET maintenance_work_mem = '2GB';
 ```
 
-Release 0.18.63 also stores the text of every file of more than about 4,000 words a second time, cut into parts, so that a search result no longer reads the whole file for its snippet. That took 2 minutes for 1.3 billion characters in such files, and added 500 MB to a database of 5 GB.
+Release 0.18.63 also stores the text of every file of more than about 4,000 words a second time, cut into parts, so that a search result no longer reads the whole file for its snippet. On our test machine that took 5 to 10 seconds, and 30 to 60 MB of disk, for every 100 million characters in such files.
 
 - The server does not answer during the upgrade. Raise the start timeout of your health check, or the platform stops the server and the upgrade starts again from zero.
 - An upgrade that stops halfway changes nothing: the old tables and indexes stay.

@@ -62,21 +62,26 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
       const old = await openPostgresDatabase(url);
       // Characters of one to four bytes, and enough of them for several cuts.
       const long = Array.from({ length: 60_000 }, (_, i) => `${["a", "é", "日", "\u{1D4B3}"][i % 4]}${i}`).join(" ");
-      const documents = { "/long": long, "/longer": `${long} -- ${long.toUpperCase()}`, "/short": "one part" };
+      const documents = {
+        "/gaps": `${long} ${"-".repeat(300_000)} ${long} ${"\u{1F600}".repeat(600_000)} ${long}`,
+        "/long": long, "/longer": `${long} -- ${long.toUpperCase()}`, "/short": "one part",
+      };
       for (const [path, content] of Object.entries(documents)) await old.search.putDocument({ driveId: "d1", path, content });
       const texts = (db: DB) => db.values<[string, number, string]>("SELECT path, part, t.content FROM files_fts_texts t JOIN files_fts_docs ON id = doc_id ORDER BY path, part");
       const written = await texts(old);
-      expect(new Set(written.map(([path]) => path))).toEqual(new Set(["/long", "/longer"]));
+      expect(new Set(written.map(([path]) => path))).toEqual(new Set(["/gaps", "/long", "/longer"]));
       expect(written.every(([path, , text]) => documents[path as "/long"].includes(text))).toBe(true);
+      expect(written.filter(([, , text]) => text.includes("-".repeat(1_000)))).toHaveLength(1);
+      expect(written.some(([, , text]) => text.includes("\u{1F600}"))).toBe(false);
       await backToVersion2(old);
       await old.close();
 
       const upgraded = await openPostgresDatabase(url);
       expect(Bun.deepEquals(await texts(upgraded), written)).toBe(true);
-      const [hit] = await upgraded.search.keywordSearch({ driveId: "d1", pattern: "日59998" });
+      const [hit] = await upgraded.search.keywordSearch({ driveId: "d1", pattern: "日59998", pathPrefix: "/long" });
       expect(hit).toMatchObject({ path: "/long", snippet: expect.stringContaining("é59997 <b>日59998</b> \u{1D4B3}59999") });
       await upgraded.search.deleteDocument({ driveId: "d1", path: "/long" });
-      expect((await texts(upgraded)).every(([path]) => path === "/longer")).toBe(true);
+      expect((await texts(upgraded)).some(([path]) => path === "/long")).toBe(false);
       await upgraded.close();
     });
   }, 30_000);
@@ -106,9 +111,6 @@ describe.skipIf(!onPostgres)("the server lock", () => {
 });
 
 const backToVersion2 = async (db: DB) => {
-  await db.run("ALTER TABLE files_fts_parts ADD char_start BIGINT NOT NULL DEFAULT 0");
-  await db.run(`UPDATE files_fts_parts p SET char_start = strpos(d.content, t.content) - 1
-    FROM files_fts_docs d JOIN files_fts_texts t ON t.doc_id = d.id WHERE d.id = p.doc_id AND t.part = p.part`);
   await db.run("DROP TABLE files_fts_texts");
   await db.run("UPDATE agent_fs_schema SET version = 2");
 };
