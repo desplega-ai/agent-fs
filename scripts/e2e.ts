@@ -5938,8 +5938,32 @@ async function nfsServeOnlySuite() {
 
       // The folder listing of the mount can be 2 s old: the read must see the new size.
       await waitFor(async () => (await rpc!.readAll(fh)) === "agent v3", "agent v3 through the mount");
+      // The Mac had the old size during that read, so it drops the bytes and reads again.
+      assert(await rpc!.readAll(fh), "agent v3");
       assert(await rpc!.rename(root, "agent.md", root, "moved.md"), 0, "RENAME after a read failed");
       assert(run(`--drive ${nfsDriveId} cat --raw /moved.md`), "agent v3");
+    });
+
+    await test("[nfs] a save after a read that the Mac cut to an older size gives a conflict copy", async () => {
+      const agentText = "the longer text of an agent";
+      runJson(`--drive ${nfsDriveId} write /cut.md --content "0123456789"`);
+      const fh = await waitFor(async () => (await rpc!.lookup(root, "cut.md")).fh, "cut.md on the mount");
+      runJson(`--drive ${nfsDriveId} write /cut.md --content "${agentText}"`);
+      // The Mac knows 10 bytes since the LOOKUP, so an app gets the first 10 bytes of this reply.
+      // Two READs, as for a large file: the second one comes after the reply that told the new size.
+      const cut = ((await rpc!.readAt(fh, 0, 4)) + (await rpc!.readAt(fh, 4, 1024))).slice(0, 10);
+      assert(cut, agentText.slice(0, 10));
+
+      assert(await rpc!.rename(root, "cut.md", root, "moved-cut.md"), 5, "RENAME after a cut read must fail with NFS3ERR_IO");
+      assert(await rpc!.setattrSize(fh, 0), 0, "SETATTR size=0 failed");
+      await rpc!.write(fh, 0, cut);
+      assert(await rpc!.commit(fh), 0, "COMMIT cut.md failed");
+
+      assert(run(`--drive ${nfsDriveId} cat --raw /cut.md`), agentText);
+      const names = ((runJson(`--drive ${nfsDriveId} ls /`).entries ?? []) as Array<{ name: string }>).map((e) => e.name);
+      const copy = names.find((n) => /^cut \(conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/.test(n));
+      assert(Boolean(copy), true, `Expected a conflict copy of cut.md in ${JSON.stringify(names)}`);
+      assert(run(`--drive ${nfsDriveId} cat --raw "/${copy}"`), cut);
     });
 
     await test("[nfs] a macOS safe-save after an agent edit gives a conflict copy, and no temp name reaches the drive", async () => {
