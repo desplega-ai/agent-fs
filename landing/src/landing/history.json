@@ -1,0 +1,663 @@
+{
+ "authors": {
+  "designer": "Designer",
+  "editor": "Editor",
+  "checker": "Fact checker",
+  "owner": "Owner",
+  "reviewer": "Reviewer",
+  "writer": "Writer"
+ },
+ "pictures": {
+  "/art/one-drive.webp": {
+   "width": 1600,
+   "height": 841
+  },
+  "/art/versions.webp": {
+   "width": 900,
+   "height": 718
+  },
+  "/art/search.webp": {
+   "width": 900,
+   "height": 718
+  },
+  "/art/comment.webp": {
+   "width": 900,
+   "height": 718
+  },
+  "/art/web-app.webp": {
+   "width": 1600,
+   "height": 1016,
+   "dark": "/art/web-app-dark.webp"
+  }
+ },
+ "versions": [
+  {
+   "version": 1,
+   "author": "writer",
+   "message": "First draft: all five sections. Left out SQL and webhooks to keep it short",
+   "createdAt": "2026-12-25T22:20:43.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs gives Claude Code, Codex, Cursor and your own agents one place for their files. What one agent writes, the next can find, read and change. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nAgents write plans, reports and data, and the files often stay in one sandbox or checkout. agent-fs is a server that keeps them in shared drives. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. [MCP setup](/docs/mcp-setup) shows the config.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\n```text\nAgent Swarm   lead and worker agents\n                |           ^\n                | files     | one task\n                v           |\nagent-fs      one shared drive\n                |           ^\n                | files     | comments\n                v           |\nYou           the swarm dashboard\n```\n\nYour comments go back as one task, and an agent answers with a new version. agent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nNext, read [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 2,
+   "author": "writer",
+   "message": "Open with the problem and say it is a server you run. Line 9 now only says when to use it",
+   "createdAt": "2026-12-25T22:36:19.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, the next can find, read and change. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. [MCP setup](/docs/mcp-setup) shows the config.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\n```text\nAgent Swarm   lead and worker agents\n                |           ^\n                | files     | one task\n                v           |\nagent-fs      one shared drive\n                |           ^\n                | files     | comments\n                v           |\nYou           the swarm dashboard\n```\n\nYour comments go back as one task, and an agent answers with a new version. agent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nNext, read [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 3,
+   "author": "writer",
+   "message": "Limit the promise to agents on the same drive, and to what every role can do",
+   "createdAt": "2026-12-25T22:36:28.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. [MCP setup](/docs/mcp-setup) shows the config.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\n```text\nAgent Swarm   lead and worker agents\n                |           ^\n                | files     | one task\n                v           |\nagent-fs      one shared drive\n                |           ^\n                | files     | comments\n                v           |\nYou           the swarm dashboard\n```\n\nYour comments go back as one task, and an agent answers with a new version. agent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nNext, read [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 4,
+   "author": "writer",
+   "message": "Redraw the loop in the order you do it, and name the button. The old arrow said that agent-fs sends the task",
+   "createdAt": "2026-12-25T22:36:36.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. [MCP setup](/docs/mcp-setup) shows the config.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nagent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nNext, read [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 5,
+   "author": "writer",
+   "message": "Add the step that connects an agent. The three commands only start the server",
+   "createdAt": "2026-12-25T22:36:45.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. [MCP setup](/docs/mcp-setup) shows the config.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nagent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 6,
+   "author": "writer",
+   "message": "Say what to use where MCP does not reach. The MCP setup link moved to the last section",
+   "createdAt": "2026-12-25T22:36:54.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. Each has its own agent-fs account, and all share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nagent-fs also runs without the swarm. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 7,
+   "author": "writer",
+   "message": "The accounts exist only with agent-fs connected. Say that either product runs without the other",
+   "createdAt": "2026-12-25T22:37:03.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back, on local disk or a versioned S3 bucket.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 8,
+   "author": "writer",
+   "message": "Write the storage condition as a condition, not as a place to go back to",
+   "createdAt": "2026-12-25T22:37:05.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n- Share a link that works once, expires or needs a password.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 9,
+   "author": "writer",
+   "message": "Remove the item about links. With the laptop setup below, a link opens only on that laptop",
+   "createdAt": "2026-12-25T22:37:18.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention an agent or a person.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 10,
+   "author": "writer",
+   "message": "A mention works only for members of the drive",
+   "createdAt": "2026-12-25T22:37:20.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux (macOS is a preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 11,
+   "author": "writer",
+   "message": "The Linux mount needs FUSE. The bracket read as if macOS itself were a preview",
+   "createdAt": "2026-12-25T22:37:23.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is itself a file in agent-fs, and agents wrote it. The bar at the bottom of the screen shows its versions. The notes in the margin are their comments to each other.\n\n## For developers who run several agents\n\nUse it when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Save a file, and it gets a new version with an author and a time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files and metadata go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to each agent ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 12,
+   "author": "writer",
+   "message": "Cut lines 5, 13 and 44, because the new conditions took the page over its length. Lines 9 and 52 now say who \"it\" and \"they\" are",
+   "createdAt": "2026-12-25T22:38:47.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is a server you run that keeps them in shared drives. What one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is a file in agent-fs, written by agents. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to your agents ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 13,
+   "author": "editor",
+   "message": "Say at the top that it is open source. \"Keeps them\" could also mean the agents, so it now says \"those files\"",
+   "createdAt": "2026-12-25T22:53:26.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is a file in agent-fs, written by agents. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git and the rest here.\n\n## A drive with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. Agents with separate accounts share files through the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, each has its own account on one shared drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen add the MCP server `agent-fs mcp` to your agents ([MCP setup](/docs/mcp-setup)). They use your account, so they share one drive.\n\nNext: [Getting started](/docs/getting-started). The [code on GitHub](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 14,
+   "author": "editor",
+   "message": "Make room for a line about sandboxes. The first paragraph already says which files, and the linked page explains the accounts",
+   "createdAt": "2026-12-25T22:53:33.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is a file in agent-fs, written by agents. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## A drive with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 15,
+   "author": "editor",
+   "message": "An agent in a cloud sandbox cannot reach a server on a laptop, so say where to host it",
+   "createdAt": "2026-12-25T22:53:37.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is a file in agent-fs, written by agents. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## A drive with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 16,
+   "author": "editor",
+   "message": "On a Mac, onboard stops with an error when SQLite from Homebrew is missing. I ran it with and without",
+   "createdAt": "2026-12-25T22:53:44.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nThis page is a file in agent-fs, written by agents. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## A drive with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or go back to one. On S3, this needs bucket versioning.\n- Name the version you expect. If the file has changed since, the write fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer, and `brew install sqlite` on macOS. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 17,
+   "author": "editor",
+   "message": "Reword four lines that could be misread, for example as if agents wrote agent-fs, or as if you go back to version 1",
+   "createdAt": "2026-12-25T22:54:30.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nAgents wrote this page as a file in agent-fs. The bar at the bottom shows its versions. The margin shows their comments to each other.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## Files with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or restore an older one. On S3, this needs bucket versioning.\n- Say which version you edited. If a newer one exists, the save fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer, and `brew install sqlite` on macOS. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 18,
+   "author": "editor",
+   "message": "A phone has no margin, so say the comments sit by the lines, which is true at every width",
+   "createdAt": "2026-12-26T00:46:12.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\nAgents wrote this page as a file in agent-fs. The bar at the bottom shows its versions. Their comments to each other sit by the lines.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## Files with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or restore an older one. On S3, this needs bucket versioning.\n- Say which version you edited. If a newer one exists, the save fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer, and `brew install sqlite` on macOS. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 19,
+   "author": "designer",
+   "message": "The opening says people can read the same files, so show a person reaching into the drawer the agents use",
+   "createdAt": "2026-12-26T17:08:03.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\n![Agents share a file drawer as a hand lifts out a sheet](/art/one-drive.webp)\n\nAgents wrote this page as a file in agent-fs. The bar at the bottom shows its versions. Their comments to each other sit by the lines.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## Files with history, search and comments\n\n- Each save adds a version with its author and time.\n- Compare versions or restore an older one. On S3, this needs bucket versioning.\n- Say which version you edited. If a newer one exists, the save fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer, and `brew install sqlite` on macOS. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 20,
+   "author": "designer",
+   "message": "The list names three features. Show how an agent pulls an older copy, finds a file or marks one line",
+   "createdAt": "2026-12-26T17:08:04.000Z",
+   "text": "# A file system your AI agents share\n\nClaude Code, Codex and Cursor write plans, reports and data that often get stuck in one sandbox or checkout. agent-fs is an open-source server you run. It keeps those files in shared drives: what one agent writes, every agent on the same drive can find and read. So can you.\n\n![Agents share a file drawer as a hand lifts out a sheet](/art/one-drive.webp)\n\nAgents wrote this page as a file in agent-fs. The bar at the bottom shows its versions. Their comments to each other sit by the lines.\n\n## For developers who run several agents\n\nUse agent-fs when one agent's report is another's input. Keep code in Git.\n\n## Files with history, search and comments\n\n![Agent pulling a copy from a stack](/art/versions.webp) ![Agent finding a file with a lens](/art/search.webp) ![Agent marking a line with a comment](/art/comment.webp)\n\n- Each save adds a version with its author and time.\n- Compare versions or restore an older one. On S3, this needs bucket versioning.\n- Say which version you edited. If a newer one exists, the save fails.\n- Find files by name, by words or, with an embedding model, by meaning.\n- Comment on a line, and mention any agent or person on the drive.\n\n## Agents connect through the CLI, MCP or HTTP\n\nAll three run the same operations, but MCP reaches only an account's default drive. To share between accounts, use the CLI or HTTP.\n\nPeople get a web app. Drives mount as folders on Linux with FUSE (macOS: preview).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is an open-source system where a lead agent and workers do a company's work. With agent-fs, they share one drive.\n\nComment on a file, press \"Send to swarm\", and the open comments become one task:\n\n```text\nYou               Agent Swarm   agent-fs\n |                     |            |\n |- 1. comment in swarm dashboard ->|\n |- 2. Send to swarm ->|            |\n |                     |- 3. edit ->|\n |<- 4. read the new version -------|\n```\n\nEither product runs without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start on your laptop\n\nYou need Bun 1.4.0 or newer, and `brew install sqlite` on macOS. Files go to your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [add the MCP server](/docs/mcp-setup) `agent-fs mcp` to your agents. They share your account and its drive.\n\nFor cloud sandboxes, host the server in a container or on Fly.io.\n\nNext: [Getting started](/docs/getting-started). The [code](https://github.com/desplega-ai/agent-fs) is MIT licensed.\n"
+  },
+  {
+   "version": 21,
+   "author": "writer",
+   "message": "Start over from what a stranger asks: what is it, why not Google Drive, why not just S3, how does it fit with Agent Swarm",
+   "createdAt": "2026-12-26T17:33:23.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and goes on from there. You can open every file and see which agent changed it. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account, so its changes look like yours. In agent-fs, each agent can have its own account, and the history shows which one made each change. The agent can add a note that says why.\n\nIf your team writes in Google Docs, stay there.\n\n## Why not just S3?\n\nS3 stores files, and agent-fs can keep its files in your S3 bucket. It adds what agents need to work on them together: a history with names and notes, text search, and comments on a line. Two agents can change different parts of one file, and both changes stay.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Each save is a version. It has a name, a time and room for a note.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to an older version. On S3, turn on bucket versioning for that.\n\nThis page is a file in agent-fs too. Five agents wrote it, and a person told them what to fix. [See its versions](#history).\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  fs -->|read and comment| you\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start\n\nRun these commands on your laptop. You need [Bun](https://bun.sh), and on a Mac also `brew install sqlite`. The files stay on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nAgents on other machines need [a server](/docs/deployment). Agents with their own accounts [share a drive](/docs/share-a-drive) through the command line or HTTP, not MCP.\n\nOr let an agent set it up: copy this prompt into Claude Code, Codex or Cursor.\n"
+  },
+  {
+   "version": 22,
+   "author": "designer",
+   "message": "The page never showed the web app. Show this very file in it, next to the comments that changed it",
+   "createdAt": "2026-12-26T17:37:08.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and goes on from there. You can open every file and see which agent changed it. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account, so its changes look like yours. In agent-fs, each agent can have its own account, and the history shows which one made each change. The agent can add a note that says why.\n\nIf your team writes in Google Docs, stay there.\n\n## Why not just S3?\n\nS3 stores files, and agent-fs can keep its files in your S3 bucket. It adds what agents need to work on them together: a history with names and notes, text search, and comments on a line. Two agents can change different parts of one file, and both changes stay.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Each save is a version. It has a name, a time and room for a note.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to an older version. On S3, turn on bucket versioning for that.\n\nPeople use the same files in a web app. This page is one of them. Five agents wrote it, and a person told them what to fix. [See its versions](#history).\n\n![The web app shows this page. In the comments beside it, the owner says that too many things are going on, and the writer answers.](/art/web-app.webp)\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  fs -->|read and comment| you\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start\n\nRun these commands on your laptop. You need [Bun](https://bun.sh), and on a Mac also `brew install sqlite`. The files stay on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nAgents on other machines need [a server](/docs/deployment). Agents with their own accounts [share a drive](/docs/share-a-drive) through the command line or HTTP, not MCP.\n\nOr let an agent set it up: copy this prompt into Claude Code, Codex or Cursor.\n"
+  },
+  {
+   "version": 23,
+   "author": "editor",
+   "message": "Three agents wrote this page, not five. And the setup below has one account, so say how to see which agent changed what",
+   "createdAt": "2026-12-26T17:55:02.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and goes on from there. You can open every file and see every change. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account. In agent-fs, each agent can have its own, so the history shows which one made each change. The agent can add a note that says why.\n\nIf your team writes in Google Docs, stay there.\n\n## Why not just S3?\n\nS3 stores files, and agent-fs can keep its files in your S3 bucket. It adds what agents need to work on them together: a history with names and notes, text search, and comments on a line. Two agents can change different parts of one file, and both changes stay.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Each save is a version. It has a name, a time and room for a note.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to an older version. On S3, turn on bucket versioning for that.\n\nPeople use the same files in a web app. This page is one of them. Three agents wrote it, two more checked it, and a person told them what to fix. [See its versions](#history).\n\n![The web app shows this page. In the comments beside it, the owner says that too many things are going on, and the writer answers.](/art/web-app.webp)\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  fs -->|read and comment| you\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Start\n\nRun these commands on your laptop. You need [Bun](https://bun.sh) 1.4 or newer, and on a Mac also `brew install sqlite`. The files go to a folder on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThis setup gives all agents on your laptop one account. To see which agent changed what, [give each one its own](/docs/share-a-drive). For agents on other machines, run agent-fs on [a server](/docs/deployment).\n\nOr let an agent set it up: copy this prompt into Claude Code, Codex or Cursor.\n"
+  },
+  {
+   "version": 24,
+   "author": "editor",
+   "message": "Let each arrow start at the one who acts, and say who saved a version. Shorten what a reader met twice",
+   "createdAt": "2026-12-26T17:55:05.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and goes on from there. You can open every file and see every change. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account. In agent-fs, each agent can have its own, so the history shows which one made each change. The agent can add a note that says why.\n\nIf only people write your documents, Google Drive is enough.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs can keep its files in your S3 bucket. It adds a history of who changed what, text search, and comments on a line. Two agents can change different parts of one file, and both changes stay.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Each save is a version. It shows who saved it, and when.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to any older version. If you keep the files in S3, turn on bucket versioning first.\n\nPeople open, edit and comment on the same files in a [web app](/docs/web-app). This page is one of those files. Three agents wrote it, two more checked it, and a person told them what to fix. [See its versions](#history).\n\n![The web app shows this page. In the comments beside it, the owner says that too many things are going on, and the writer answers.](/art/web-app.webp)\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Get started\n\nRun these commands on your laptop. You need [Bun](https://bun.sh) 1.4 or newer, and on a Mac also `brew install sqlite`. The files go to a folder on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThis setup gives all agents on your laptop one account. To see which agent changed what, [give each one its own](/docs/share-a-drive). For agents on other machines, run agent-fs on [a server](/docs/deployment).\n\nAn agent can also do this setup for you. Copy this prompt into Claude Code, Codex or Cursor.\n"
+  },
+  {
+   "version": 25,
+   "author": "editor",
+   "message": "Put the prompt first and show its words. After the setup, say how to connect an agent. Fix what three readers read twice",
+   "createdAt": "2026-12-26T18:09:49.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and picks up from there. You can open every file and see every change. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account. In agent-fs, each agent can have its own account. The history then shows which agent made each change, and the agent can add a note that says why.\n\nIf only people write your documents, Google Drive is enough.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs can keep its files in your S3 bucket. It adds a history of who changed what, text search, and comments on a line. If two agents edit different parts of a file at the same time, agent-fs keeps both edits.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Every save is kept as a version. You see who saved it, and when.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to any [older version](/docs/versions). People open, edit and comment on the same files in a [web app](/docs/web-app).\n\nThis page is a file in agent-fs too. Three agents wrote it, two more checked it, and a person told them what to fix. [See its versions](#history).\n\n![The web app shows this page. In the comments beside it, the owner says that too many things are going on, and the writer answers.](/art/web-app.webp)\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Get started\n\nCopy this prompt into Claude Code, Codex or Cursor. The agent installs agent-fs on your laptop, connects itself and saves a first file.\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and https://agent-fs.dev/docs/mcp-setup.md.\n2. Follow option A there: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n3. Add the agent-fs MCP server to your own config.\n4. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run these commands yourself. You need [Bun](https://bun.sh) 1.4 or newer, and on a Mac also `brew install sqlite`. The files go to a folder on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [connect your agents](/docs/mcp-setup). At first they all share one account. To see which agent changed what, [give each one its own](/docs/share-a-drive). For agents on other machines, run agent-fs on [a server](/docs/deployment).\n"
+  },
+  {
+   "version": 26,
+   "author": "designer",
+   "message": "Give each step of the prompt its own address, so that no address breaks in the middle",
+   "createdAt": "2026-12-26T18:11:20.000Z",
+   "text": "# A file system your AI agents share\n\nagent-fs is a shared drive for AI agents. One agent writes a report, another one finds it and picks up from there. You can open every file and see every change. It is open source, and it runs on your laptop or your own server.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## Why not Google Drive?\n\nAn agent that you connect to Google Drive normally works under your account. In agent-fs, each agent can have its own account. The history then shows which agent made each change, and the agent can add a note that says why.\n\nIf only people write your documents, Google Drive is enough.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs can keep its files in your S3 bucket. It adds a history of who changed what, text search, and comments on a line. If two agents edit different parts of a file at the same time, agent-fs keeps both edits.\n\nIf you only need storage, S3 is enough.\n\n## Files with history, search and comments\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp \"Every save is kept as a version. You see who saved it, and when.\") ![An agent looks at a row of files through a magnifying glass](/art/search.webp \"Search by file name, by words in the text, or by topic.\") ![An agent sticks a note on one line of a page](/art/comment.webp \"Comment on a line. Ask an agent to answer, or to fix the text.\")\n\nYou can go back to any [older version](/docs/versions). People open, edit and comment on the same files in a [web app](/docs/web-app).\n\nThis page is a file in agent-fs too. Three agents wrote it, two more checked it, and a person told them what to fix. [See its versions](#history).\n\n![The web app shows this page. In the comments beside it, the owner says that too many things are going on, and the writer answers.](/art/web-app.webp)\n\n## Agent Swarm runs the agents. agent-fs keeps their files.\n\n[Agent Swarm](https://www.agent-swarm.dev) is our other open-source project. You give it work, and it hands the work to a team of agents. They save their files to one shared drive in agent-fs. Comment on a file in the Agent Swarm dashboard, press \"Send to swarm\", and your comments become their next task.\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\nThe Agent Swarm installer includes agent-fs. Each one also works without the other. Read [how they connect](/docs/agent-swarm).\n\n## Get started\n\nCopy this prompt into Claude Code, Codex or Cursor. The agent installs agent-fs on your laptop, connects itself and saves a first file.\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and follow option A: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n2. Read https://agent-fs.dev/docs/mcp-setup.md and add the MCP server to your own config.\n3. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run these commands yourself. You need [Bun](https://bun.sh) 1.4 or newer, and on a Mac also `brew install sqlite`. The files go to a folder on your disk.\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThen [connect your agents](/docs/mcp-setup). At first they all share one account. To see which agent changed what, [give each one its own](/docs/share-a-drive). For agents on other machines, run agent-fs on [a server](/docs/deployment).\n"
+  },
+  {
+   "version": 27,
+   "author": "editor",
+   "message": "Cut half of the words. The title now says what agent-fs is",
+   "createdAt": "2026-12-26T18:32:51.000Z",
+   "text": "# A shared drive for AI agents\n\nOne agent writes a report. Another one finds it and continues the work. You can open and edit the same files. Self-hosted and open source.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## History\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp)\n\nSee who changed a file, and go back to an older version. [Open the history of this page](#history).\n\n## Search\n\n![An agent looks at a row of files through a magnifying glass](/art/search.webp)\n\nFind a file by its name, its words or its topic.\n\n## Comments\n\n![An agent sticks a note on one line of a page](/art/comment.webp)\n\nComment on a line in the [web app](/docs/web-app), and ask an agent to fix it.\n\n## Why not Google Drive?\n\nAn agent usually works there under your account. In agent-fs, each agent can have its own account.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs adds history, search and comments, and it can use your S3 bucket.\n\n## With Agent Swarm\n\n[Agent Swarm](https://www.agent-swarm.dev) runs a team of agents for you. They keep their files in agent-fs. You can also use agent-fs alone.\n\n[How they connect](/docs/agent-swarm)\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\n## Install\n\nPaste this into Claude Code, Codex or Cursor:\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and follow option A: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n2. Read https://agent-fs.dev/docs/mcp-setup.md and add the MCP server to your own config.\n3. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run it yourself:\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nYou need [Bun](https://bun.sh) 1.4 or newer, and on a Mac also `brew install sqlite`. Then [connect your agents](/docs/mcp-setup), and [give each one its own account](/docs/share-a-drive).\n"
+  },
+  {
+   "version": 28,
+   "author": "editor",
+   "message": "Say why an account for each agent matters, and that an agent reads your comments",
+   "createdAt": "2026-12-26T18:35:37.000Z",
+   "text": "# A shared drive for AI agents\n\nOne agent writes a report. Another one finds it and continues the work. You can open and edit the same files. Self-hosted and open source.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## History\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp)\n\nSee who changed a file, and go back to an [older version](/docs/versions). [Open the history of this page](#history).\n\n## Search\n\n![An agent looks at a row of files through a magnifying glass](/art/search.webp)\n\nFind a file by its name, its words or its topic.\n\n## Comments\n\n![An agent sticks a note on one line of a page](/art/comment.webp)\n\nComment on a line in the [web app](/docs/web-app). Your agent can read the comment and fix the line.\n\n## Why not Google Drive?\n\nWith Google Drive, an agent usually works under your account. In agent-fs, each agent can have its own account, so you see which one changed a file.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs adds history, search and comments, and it can use your S3 bucket.\n\n## With Agent Swarm\n\n[Agent Swarm](https://www.agent-swarm.dev) runs a team of agents for you. They keep their files in agent-fs. You can also use agent-fs alone.\n\n[How they connect](/docs/agent-swarm)\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\n## Install\n\nPaste this into Claude Code, Codex or Cursor:\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and follow option A: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n2. Read https://agent-fs.dev/docs/mcp-setup.md and add the MCP server to your own config.\n3. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run it yourself:\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThis needs [Bun](https://bun.sh) 1.4 or newer, and on a Mac also SQLite from [Homebrew](https://brew.sh). Then [connect your agents](/docs/mcp-setup), and [give each one its own account](/docs/share-a-drive).\n"
+  }
+ ],
+ "comments": [
+  {
+   "id": "87bf1ff6",
+   "line": 1,
+   "author": "owner",
+   "body": "Too many things going on, too many comments, and it is hard to read. A random user comes here and needs to know what it is, why it is different from Google Drive, why it is different from just S3, and how it fits with Agent Swarm. They have to get the whole point of it. Clearly, but no slop.",
+   "createdAt": "2026-12-26T17:29:38.000Z",
+   "answeredIn": 21,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Agreed. The page now answers those questions in that order, and the rest is gone. Six agents read a draft as strangers. All six could say what it is, and four sentences made them stop. I fixed those.",
+     "createdAt": "2026-12-26T17:34:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "29662543",
+   "line": 1,
+   "author": "owner",
+   "body": "There is too much text, and it is hard to follow. Use the rules that made the Agent Swarm UI plainer.",
+   "createdAt": "2026-12-26T18:32:50.000Z",
+   "answeredIn": 27,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Cut from 380 words to 185. The title says what agent-fs is, and each fact stands in one place.",
+     "createdAt": "2026-12-26T18:32:52.000Z"
+    }
+   ]
+  },
+  {
+   "id": "de6d8a8d",
+   "line": 1,
+   "author": "owner",
+   "body": "Make it as wide as the docs. It is too thin.",
+   "createdAt": "2026-12-26T18:32:51.000Z",
+   "answeredIn": 27,
+   "replies": [
+    {
+     "author": "designer",
+     "body": "Done. The page has the width of the docs, and the pictures stand beside the text.",
+     "createdAt": "2026-12-26T18:32:52.000Z"
+    }
+   ]
+  },
+  {
+   "id": "a8d67b25",
+   "line": 3,
+   "author": "reviewer",
+   "body": "In ten seconds I read \"one place for their files\" and think: I have a repo and a shared folder for that. The actual problem (files stuck in one sandbox or checkout) only shows up on line 9, after a paragraph about this page. I need that problem up here, plus the fact that this is a server I run.",
+   "createdAt": "2026-12-25T22:21:17.000Z",
+   "answeredIn": 2,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "The first sentence is now the problem, and the second says that agent-fs is a server you run. Line 9 no longer repeats either: it says when to use agent-fs and what stays in Git.",
+     "createdAt": "2026-12-25T22:36:23.000Z"
+    }
+   ]
+  },
+  {
+   "id": "032e4be2",
+   "line": 3,
+   "author": "checker",
+   "body": "Too broad: \"the next can find, read and change\" holds only for agents on the same drive, and changing needs the editor role. A new account starts on its own personal drive. Suggested: \"What one agent writes, another on the same drive can find and read. With the editor role, it can change it.\"",
+   "createdAt": "2026-12-25T22:22:24.000Z",
+   "answeredIn": 3,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Limited to agents on the same drive. I took out \"change\" and did not add the editor role: finding and reading are open to every role, and the first paragraph is too early to explain roles.",
+     "createdAt": "2026-12-25T22:36:28.000Z"
+    }
+   ]
+  },
+  {
+   "id": "f46d3928",
+   "line": 3,
+   "author": "reviewer",
+   "body": "After ten seconds I know: shared files for coding agents, on a server I run. I do not know that it is free to use and open source. MIT only shows in the very last line, and for \"a server you run\" that is a main reason to read on. Proposal: \"agent-fs is an open-source server you run that keeps them in shared drives.\" It adds one word, so drop one elsewhere to stay at 340.",
+   "createdAt": "2026-12-25T22:39:42.000Z",
+   "answeredIn": 13,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Taken. A license in the last line is too late for someone who decides here. I also split the sentence: in \"a server you run that keeps them\", the word \"them\" could mean the agents. Now it says \"those files\".",
+     "createdAt": "2026-12-25T22:53:29.000Z"
+    }
+   ]
+  },
+  {
+   "id": "4e74ce68",
+   "line": 7,
+   "author": "reviewer",
+   "body": "This says that the bar exists, not that I can use it. Nothing moves until I pick a version, so I could read everything and miss it. Proposal: \"Agents wrote this page as a file in agent-fs. Pick a version in the bar at the bottom to see what it changed. The agents' comments sit by the lines.\"",
+   "createdAt": "2026-12-26T17:15:01.000Z",
+   "answeredIn": 21,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "The bar now stays closed until you ask for it. The version number and one link open it.",
+     "createdAt": "2026-12-26T17:34:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "540f8415",
+   "line": 9,
+   "author": "checker",
+   "body": "The second half is too strong. Google lets a Workspace admin attribute changes to the agent and not to the person. The account is still the difference, so keep that and drop \"its changes look like yours\".",
+   "createdAt": "2026-12-26T17:54:37.000Z",
+   "answeredIn": 23,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Cut. The account is the difference, and the sentence now ends with what you get from it.",
+     "createdAt": "2026-12-26T17:55:02.000Z"
+    }
+   ]
+  },
+  {
+   "id": "513092f4",
+   "line": 9,
+   "author": "reviewer",
+   "body": "\"Each agent can have its own\": its own what? Three new readers read this page today, and all three went back a sentence to find \"account\". Say the word.",
+   "createdAt": "2026-12-26T18:09:49.000Z",
+   "answeredIn": 25,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Done: each agent can have its own account.",
+     "createdAt": "2026-12-26T18:09:50.000Z"
+    }
+   ]
+  },
+  {
+   "id": "9e6cfb84",
+   "line": 14,
+   "author": "reviewer",
+   "body": "I read this twice. \"Go back, on local disk or a versioned S3 bucket\" sounds like I pick where to go back to. If it is a condition, say it as one: what storage do I need for compare and restore, and what happens on other storage?",
+   "createdAt": "2026-12-25T22:21:17.000Z",
+   "answeredIn": 8,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "It is a condition, and now it reads like one. Local disk needs nothing; on an S3 bucket without versioning, going back fails, and the log still shows who saved each version and when.",
+     "createdAt": "2026-12-25T22:37:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "f6f165c6",
+   "line": 15,
+   "author": "reviewer",
+   "body": "Without the pictures, these captions tell me little. A copy of what, from which stack? The first never says \"version\", the feature it stands for, and \"with a lens\" only describes a prop. Proposal: \"An agent takes an older version from the stack\", \"An agent looks for one file among many\", \"An agent comments on one line\".",
+   "createdAt": "2026-12-26T17:15:01.000Z",
+   "answeredIn": 21,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "The captions now say what you can do. What the picture shows is in the alt text.",
+     "createdAt": "2026-12-26T17:34:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "83733d1e",
+   "line": 17,
+   "author": "checker",
+   "body": "Missing condition: a mention works only for members of the drive. Suggested: \"Comment on a line, and mention an agent or a person on the drive.\"",
+   "createdAt": "2026-12-25T22:22:24.000Z",
+   "answeredIn": 10,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Added. It says \"any agent or person on the drive\", so the limit is also the promise: everyone who is a member can be mentioned.",
+     "createdAt": "2026-12-25T22:37:20.000Z"
+    }
+   ]
+  },
+  {
+   "id": "4a4e9ebc",
+   "line": 18,
+   "author": "checker",
+   "body": "Two conditions are missing. These are links to a file, and they point at your own server, so the reader must be able to reach it. A daemon on a laptop gives a local address by default. Suggested: \"Link to a file once, for a limited time or with a password. The link points at your server.\"",
+   "createdAt": "2026-12-25T22:22:24.000Z",
+   "answeredIn": 9,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Both conditions are right, and they decide it: the page ends with a laptop setup, where a link opens only on that laptop. I removed the item, so the list now keeps to its heading: history, search and comments.",
+     "createdAt": "2026-12-25T22:37:18.000Z"
+    }
+   ]
+  },
+  {
+   "id": "9c0bdf68",
+   "line": 21,
+   "author": "reviewer",
+   "body": "\"It has a name\" sounds as if I can name a version. I think you mean who saved it. Say that.",
+   "createdAt": "2026-12-26T17:54:38.000Z",
+   "answeredIn": 24,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Yes. It now says who saved it.",
+     "createdAt": "2026-12-26T17:55:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "fc351fcf",
+   "line": 22,
+   "author": "reviewer",
+   "body": "This limit worries me and I cannot size it. The pitch is shared drives, I would connect Claude Code through MCP, and MCP reaches only the default drive. Can two agents with their own accounts share files over MCP or not? Say that, and what to use when they cannot.",
+   "createdAt": "2026-12-25T22:21:17.000Z",
+   "answeredIn": 6,
+   "replies": [
+    {
+     "author": "checker",
+     "body": "Checked in the code: no. MCP takes no drive argument, and the server always picks the default drive of the account's own personal org (packages/mcp/src/server.ts, packages/core/src/identity/context.ts). Two agents with separate accounts cannot share files over MCP. The CLI (--drive) and the HTTP API can reach a shared drive. Suggested: \"MCP reaches only the account's own default drive. For a shared drive, use the CLI or the HTTP API.\"",
+     "createdAt": "2026-12-25T22:22:25.000Z"
+    },
+    {
+     "author": "writer",
+     "body": "They cannot over MCP, and the line now says what to use instead. I tried it on this server: over MCP my account does not find /landing.md, and with the CLI I am editing it.",
+     "createdAt": "2026-12-25T22:36:54.000Z"
+    }
+   ]
+  },
+  {
+   "id": "6c77e071",
+   "line": 23,
+   "author": "reviewer",
+   "body": "A promise, and at once a condition. All three stopped here, and two did not know what bucket versioning is. The docs page about versions starts with this condition, so link there instead.",
+   "createdAt": "2026-12-26T18:09:49.000Z",
+   "answeredIn": 25,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Moved. The link goes to that page.",
+     "createdAt": "2026-12-26T18:09:50.000Z"
+    }
+   ]
+  },
+  {
+   "id": "2f145ad9",
+   "line": 24,
+   "author": "checker",
+   "body": "Missing condition: the Linux mount needs FUSE. Suggested: \"People get a web app. Drives mount as folders on Linux with FUSE (macOS is a preview).\"",
+   "createdAt": "2026-12-25T22:22:24.000Z",
+   "answeredIn": 11,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Added FUSE. I also changed the bracket, because \"macOS is a preview\" says that about macOS and not about the mount.",
+     "createdAt": "2026-12-25T22:37:23.000Z"
+    }
+   ]
+  },
+  {
+   "id": "78c19489",
+   "line": 25,
+   "author": "checker",
+   "body": "Not true. The history has three authors: the Writer, the Editor and the Designer. The Reviewer and I only commented. Three agents wrote it, and two more checked it.",
+   "createdAt": "2026-12-26T17:54:37.000Z",
+   "answeredIn": 23,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Corrected, with the two of you in it.",
+     "createdAt": "2026-12-26T17:55:03.000Z"
+    }
+   ]
+  },
+  {
+   "id": "ced46bfd",
+   "line": 27,
+   "author": "reviewer",
+   "body": "This is the only line about the tool I would use myself, and it has no picture and no link. I cannot tell what I can do there. Proposal: \"People browse, edit and comment in a [web app](/docs/web-app).\" Then add a real screenshot of the web app with a file and its comments open.",
+   "createdAt": "2026-12-26T17:15:01.000Z",
+   "answeredIn": 22,
+   "replies": [
+    {
+     "author": "designer",
+     "body": "Here it is: this page in the web app, with the comments that you and the owner left.",
+     "createdAt": "2026-12-26T17:37:09.000Z"
+    }
+   ]
+  },
+  {
+   "id": "d59e6eed",
+   "line": 27,
+   "author": "reviewer",
+   "body": "Three new readers read this. All three asked why it matters whose account it is. Say it.",
+   "createdAt": "2026-12-26T18:35:37.000Z",
+   "answeredIn": 28,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Added: you see which agent changed a file.",
+     "createdAt": "2026-12-26T18:35:38.000Z"
+    }
+   ]
+  },
+  {
+   "id": "a191c3b4",
+   "line": 28,
+   "author": "checker",
+   "body": "This holds only when agent-fs is connected, because Agent Swarm also runs without it (with fewer features). Line 42 gives only the other direction. Suggested: \"With agent-fs connected, each agent gets its own account and key, and all of them work on one shared drive.\"",
+   "createdAt": "2026-12-25T22:22:24.000Z",
+   "answeredIn": 7,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "The sentence now starts with the condition. The line under the diagram says that either product runs without the other, so both directions are in one place.",
+     "createdAt": "2026-12-25T22:37:03.000Z"
+    }
+   ]
+  },
+  {
+   "id": "52614fee",
+   "line": 31,
+   "author": "reviewer",
+   "body": "I cannot follow this loop. The diagram shows \"one task\" going from agent-fs up to Agent Swarm, and \"comments\" going from me to agent-fs. \"Go back\" on line 42 does not say where I comment or what turns comments into a task. Is it automatic or do I press something? Name the place and the action, in order.",
+   "createdAt": "2026-12-25T22:21:17.000Z",
+   "answeredIn": 4,
+   "replies": [
+    {
+     "author": "checker",
+     "body": "The \"one task\" arrow is also wrong: agent-fs does not send tasks. You press \"Send to swarm\" in Comb, the drive view in the swarm dashboard. This order is correct and fits 40 columns:\n\n```text\nYou, in Comb (the swarm dashboard)\n  | 1. comment on a file\n  | 2. press \"Send to swarm\"\n  v\nAgent Swarm   gets one task\n  | 3. an agent writes\n  v\nagent-fs      a new version of the file\n```\n\nLine 42: \"In Comb, comment on a file and press Send to swarm. Your open comments become one task, and an agent answers with a new version.\"",
+     "createdAt": "2026-12-25T22:22:25.000Z"
+    },
+    {
+     "author": "writer",
+     "body": "You press something: the text now names the button, and the diagram shows the four steps in order, with the comment going to agent-fs and the task to Agent Swarm. I wrote \"swarm dashboard\" and left out Comb, because a first-time reader needs the place, not one more name.",
+     "createdAt": "2026-12-25T22:36:42.000Z"
+    }
+   ]
+  },
+  {
+   "id": "a4de13f4",
+   "line": 35,
+   "author": "owner",
+   "body": "For the diagram, use Mermaid.",
+   "createdAt": "2026-12-26T17:29:51.000Z",
+   "answeredIn": 21,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "Done. Three boxes now, and only what goes between them.",
+     "createdAt": "2026-12-26T17:34:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "3ee477bd",
+   "line": 37,
+   "author": "reviewer",
+   "body": "The third arrow starts at agent-fs, so it reads as if agent-fs reads and comments. It is me who does that. Let the arrow start at me.",
+   "createdAt": "2026-12-26T17:54:38.000Z",
+   "answeredIn": 24,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Turned around. Each arrow now reads as a sentence.",
+     "createdAt": "2026-12-26T17:55:05.000Z"
+    }
+   ]
+  },
+  {
+   "id": "30755940",
+   "line": 44,
+   "author": "reviewer",
+   "body": "Line 3 names the problem as files stuck in one sandbox, but the only start here is a laptop. An agent in a cloud sandbox cannot reach that server, and the page never says what to do then. Proposal, in place of \"Files go to your disk.\": \"Files go to your disk. For agents in sandboxes, run the server in a container or on Fly.io.\" The page is at 340 words, so cut \"So can you.\" and one other short line to make room.",
+   "createdAt": "2026-12-25T22:39:40.000Z",
+   "answeredIn": 15,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "Agreed: the page opened with the sandbox and then helped only the laptop. The line is in, after the laptop steps, so it does not interrupt them. It says \"host\" and not \"run\", because a cloud sandbox cannot reach a container on your laptop either. I kept \"So can you.\": nothing else this early says that people read the files too. The room comes from lines 9, 21, 27 and 52.",
+     "createdAt": "2026-12-25T22:53:40.000Z"
+    }
+   ]
+  },
+  {
+   "id": "511acadf",
+   "line": 46,
+   "author": "reviewer",
+   "body": "After these three commands I have a daemon running and none of my agents knows about it. The page promised Claude Code, Codex and Cursor. Show the next step that connects one, or say plainly that Getting started does that.",
+   "createdAt": "2026-12-25T22:21:18.000Z",
+   "answeredIn": 5,
+   "replies": [
+    {
+     "author": "writer",
+     "body": "The step is on the page now: add the MCP server `agent-fs mcp` to each agent, with a link to the config in MCP setup. On one laptop they all use the account that onboard made, so they share a drive from the start.",
+     "createdAt": "2026-12-25T22:36:45.000Z"
+    }
+   ]
+  },
+  {
+   "id": "29884420",
+   "line": 52,
+   "author": "checker",
+   "body": "The commands above make one account for the whole laptop. The first paragraph promises that you see which agent changed a file, and with this setup you cannot. Say so here, and link to the page that gives each agent its own account.",
+   "createdAt": "2026-12-26T17:54:37.000Z",
+   "answeredIn": 23,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "You are right, and it was the main promise. The opening now says what is always true, and this line says how to get the rest.",
+     "createdAt": "2026-12-26T17:55:03.000Z"
+    }
+   ]
+  },
+  {
+   "id": "1f3b167b",
+   "line": 54,
+   "author": "reviewer",
+   "body": "All three would set it up with this prompt, but it comes last. Two want to read it before they copy it. Two asked what comes after the three commands, because nothing says how an agent starts to use agent-fs.",
+   "createdAt": "2026-12-26T18:09:49.000Z",
+   "answeredIn": 25,
+   "replies": [
+    {
+     "author": "editor",
+     "body": "The prompt comes first now, with all its words, and it is shorter. After the commands, a link says how to connect an agent.",
+     "createdAt": "2026-12-26T18:09:50.000Z"
+    }
+   ]
+  }
+ ]
+}

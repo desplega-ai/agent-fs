@@ -1,72 +1,92 @@
 # FUSE Sandbox Compatibility (agent-fs v1)
 
-`agent-fs mount` exposes drives as a Linux FUSE filesystem. FUSE requires `/dev/fuse` and the `SYS_ADMIN` capability inside the container. Not every agent sandbox grants those, so this page documents what works, what doesn't, and the exact incantation per runtime.
+Find out if `agent-fs mount` works in your container or sandbox, and which settings it needs. Where a mount is not possible, use the CLI, [MCP](./mcp-setup.md) or the [HTTP API](./api-reference.md): they need no special rights.
 
-> **Universal fallback**: the CLI / MCP / HTTP API paths are always available. If FUSE is blocked in your sandbox, fall back to `agent-fs write`, `agent-fs cat`, `agent-fs grep`, etc.
+This page is about Linux. On a Mac, the mount [works in another way](./mounting/macos.md).
 
-> **macOS**: on a Mac host, `agent-fs mount` uses a local NFS server instead of FUSE. See [`MOUNTING.md`](https://github.com/desplega-ai/agent-fs/blob/main/MOUNTING.md).
+## Check your sandbox
+
+A mount needs the device `/dev/fuse`, the program `fusermount3` and the Linux capability `SYS_ADMIN`. Look for them in bash, inside the container:
+
+```bash
+ls -l /dev/fuse
+command -v fusermount3
+(( 0x$(awk '/CapBnd/ { print $2 }' /proc/self/status) >> 21 & 1 )) \
+  && echo "SYS_ADMIN: yes" || echo "SYS_ADMIN: no"
+```
+
+- `fusermount3` comes with the package `fuse3`, which you can install yourself.
+- The device and the capability must come from the platform. The sections below say how.
+
+If you have all three, try it: `agent-fs mount <folder> --foreground` prints the reason when a mount fails. For a [remote server](./fuse-mount.md#mount-from-a-remote-server), add `--remote`.
 
 ## TL;DR matrix
 
-| Runtime | FUSE works? | Minimal incantation | Fallback |
+| Where | Mount | What it needs | How we know |
 |---|---|---|---|
-| **Docker rootful** | Yes | `docker run --cap-add SYS_ADMIN --device /dev/fuse --security-opt apparmor=unconfined ...` | n/a |
-| **Podman rootful** | Yes | Same as Docker rootful (`--cap-add SYS_ADMIN --device /dev/fuse`) | n/a |
-| **Podman rootless** | Conditional | Run as UID-0 inside the userns; `--privileged` alone is insufficient ([podman#13449](https://github.com/containers/podman/issues/13449)) | CLI / MCP |
-| **Kubernetes — privileged PSS** | Yes | `securityContext: { privileged: true }` or `capabilities.add: [SYS_ADMIN]` + `/dev/fuse` device | n/a |
-| **Kubernetes — baseline PSS** | Conditional | Explicitly `capabilities.add: [SYS_ADMIN]` + device-plugin / hostPath for `/dev/fuse` | CLI / MCP |
-| **Kubernetes — restricted PSS** | No (use CSI sidecar) | See [GCS FUSE CSI driver](https://github.com/GoogleCloudPlatform/gcs-fuse-csi-driver) pattern — privileged init opens `/dev/fuse`, hands FD to unprivileged sidecar | CLI / MCP via init container |
-| **GKE Autopilot** | No (managed only) | Cluster-managed FUSE only via Google's CSI driver — users can't mount arbitrary FUSE FSes | CLI / MCP |
-| **Cloudflare Containers** | Yes (since 2025-11) | Install FUSE binary in image, mount at startup; platform exposes `/dev/fuse` | n/a |
-| **Apple Container (macOS)** | Yes | Each container is a full Linux VM — FUSE behaves like any in-guest Linux mount | n/a |
-| **E2B sandboxes** | Yes | Firecracker with `CONFIG_FUSE_FS=y`. `e2b connect-bucket` auto-installs FUSE helpers | n/a |
-| **Kata Containers** | Yes | virtio-fs default + in-guest FUSE works when `SYS_ADMIN` granted | n/a |
-| **gVisor (runsc)** | **No** | Sentry has stub FUSE only ([#2752](https://github.com/google/gvisor/issues/2752), [#2753](https://github.com/google/gvisor/issues/2753)) — affects GKE Sandbox, Cloud Run gen1 | CLI / MCP |
-| **GitHub Codespaces (hosted)** | **No** | Hosted env ignores `--device` in devcontainer config ([community#163129](https://github.com/orgs/community/discussions/163129)) | CLI / MCP |
-| **Modal sandboxes** | **No** | Modal uses FUSE internally; user code has no `/dev/fuse` access | CLI / MCP |
-| **Fly.io Machines (Firecracker)** | **No** | Default Fly kernel does not have `CONFIG_FUSE_FS=y` ([community#649](https://community.fly.io/t/include-fuse-module-in-the-kernel-of-the-vm/649)) | CLI / MCP |
+| Linux machine or VM | Yes | [Setup](./fuse-mount.md#quickstart) | Tested on Ubuntu 24.04 |
+| [Docker](#docker-rootful-the-canonical-case) | Yes | Three options | Tested on each change to agent-fs |
+| [Sprite](./mounting/sprite.md) | Yes | Four setup steps | Tested |
+| [Cloudflare Containers](#cloudflare-containers) | Probably | `fuse3` in the image | Vendor |
+| [E2B](#e2b) | Probably | A template with `fuse3` | Vendor |
+| [Fly.io Machines](#flyio-machines) | Probably | `fuse3` in the image | Vendor |
+| [Modal sandboxes](#modal-sandboxes) | Probably | The VM runtime | Vendor |
+| [Kubernetes](#kubernetes--privileged), privileged pod | Probably | `privileged: true` | Not tested |
+| [Podman](#podman-rootful) | Probably | The Docker options | Not tested |
+| [Kata Containers](#kata-containers), [Apple Container](#apple-container-macos) | Probably | `SYS_ADMIN` | Not tested |
+| [gVisor](#gvisor-runsc) | Depends | A platform that allows it | Vendor |
+| [GitHub Codespaces](#github-codespaces-hosted) | Not known | | |
+| Kubernetes, [baseline](#kubernetes--baseline-pss) or [restricted](#kubernetes--restricted-pss) | No | | Vendor |
+| [GKE Autopilot](#kubernetes--restricted-pss) | Not by default | An allowlist for the pod | Vendor |
 
-> **Last checked**: 2026-05. Sandboxes change quickly — file an issue if you hit a fresh blocker.
-
----
+- **Tested:** we mounted a drive there, and read, wrote, moved and deleted a file. The tests on Ubuntu and Sprite are from May 2026, with agent-fs 0.7.0.
+- **Vendor:** the vendor says so, and the section has the link. We read the pages in December 2026, but did not try agent-fs there.
 
 ## Per-runtime incantations
 
 ### Docker rootful (the canonical case)
 
-```bash
-docker run -d \
-  --name agent-fs-runner \
-  --cap-add SYS_ADMIN \
-  --device /dev/fuse \
-  --security-opt apparmor=unconfined \
-  -v "$PWD":/work \
-  -w /work \
-  ubuntu:24.04 \
-  tail -f /dev/null
+This mounts the drives of a [remote server](./fuse-mount.md#mount-from-a-remote-server), so the container needs no server of its own:
 
-# Inside the container:
-docker exec -it agent-fs-runner bash
-apt-get update && apt-get install -y fuse3
-# install agent-fs (Linux x64): bun install -g @desplega.ai/agent-fs
-agent-fs daemon start
-agent-fs mount /mnt/agent-fs
+```bash title="On your machine"
+export AGENT_FS_API_URL=https://agent-fs.example.com
+export AGENT_FS_API_KEY=YOUR_API_KEY
+
+docker run -it --rm \
+  --cap-add SYS_ADMIN --device /dev/fuse \
+  --security-opt apparmor=unconfined \
+  -e AGENT_FS_API_URL -e AGENT_FS_API_KEY \
+  ubuntu:24.04
 ```
 
-**Gotchas**
+```bash title="In the container"
+apt-get update && apt-get install -y ca-certificates curl unzip fuse3
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"
+bun add -g @desplega.ai/agent-fs
 
-- `--security-opt apparmor=unconfined` is required on Ubuntu hosts because the default AppArmor profile blocks `/dev/fuse` access for containerised processes. On Docker Desktop (Darwin) it's harmless.
-- `--cap-add MKNOD` is sometimes also recommended; in practice `SYS_ADMIN` covers it.
+mkdir -p /mnt/agent-fs
+agent-fs mount /mnt/agent-fs --remote
+sleep 1
+ls /mnt/agent-fs/current/
+```
+
+The third option is for hosts with AppArmor, such as Ubuntu, where Docker's default profile blocks every mount.
+
+> [!WARNING]
+> These options take away protections of the container. Do not use them for code that you do not trust.
 
 ### Podman rootful
 
-Identical to Docker. Use `--security-opt label=disable` instead of AppArmor when SELinux is the host MAC system.
+Not tested. Use the options for Docker. On a host with SELinux, such as Fedora, replace the AppArmor option with `--security-opt label=disable`.
 
 ### Podman rootless
 
-You must be root *inside the userns* for `SYS_ADMIN` to actually grant FUSE. `--privileged` is not enough ([podman#13449](https://github.com/containers/podman/issues/13449)). If you're using Podman rootless, prefer the CLI / MCP fallback.
+Not tested. Use `--cap-add SYS_ADMIN --device /dev/fuse`. The option `--privileged` gives `SYS_ADMIN` only to root in the container ([Podman issue](https://github.com/podman-container-tools/podman/issues/13449)).
 
 ### Kubernetes — privileged
+
+Not tested. The namespace must allow privileged pods:
 
 ```yaml
 apiVersion: v1
@@ -78,7 +98,7 @@ spec:
     - name: agent
       image: my-agent-image:latest
       securityContext:
-        privileged: true   # OR capabilities: { add: [SYS_ADMIN] }
+        privileged: true
       volumeMounts:
         - name: fuse-device
           mountPath: /dev/fuse
@@ -91,70 +111,59 @@ spec:
 
 ### Kubernetes — baseline PSS
 
-```yaml
-securityContext:
-  capabilities:
-    add: [SYS_ADMIN]
-```
-
-Plus a device plugin or hostPath for `/dev/fuse`. The pod will be admitted under the **baseline** Pod Security Standard but rejected under **restricted**.
+A mount does not work. The [baseline policy](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline) forbids both the capability `SYS_ADMIN` and `hostPath` volumes.
 
 ### Kubernetes — restricted PSS
 
-Direct FUSE mounts are not possible. The supported pattern is the [GCS FUSE CSI driver](https://github.com/GoogleCloudPlatform/gcs-fuse-csi-driver) / [meta-fuse-csi-plugin](https://github.com/pfnet-research/meta-fuse-csi-plugin) shape:
+A mount does not work, for the same reasons. GKE Autopilot also refuses privileged pods, unless the cluster has [an allowlist](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-autopilot-privileged-workloads) for them.
 
-1. A privileged CSI node-driver opens `/dev/fuse` and hands the FD to an unprivileged sidecar.
-2. The sidecar runs the FUSE daemon (our Rust helper, in a future v1.x adapter).
-3. The workload pod mounts the FUSE FS as a volume — no caps needed.
-
-**Status for agent-fs**: v1 does not ship a CSI adapter. Tracked as a v1.x deliverable in the plan appendix.
+Some other filesystems get around this with a CSI driver, such as [Cloud Storage FUSE](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cloud-storage-fuse-csi-driver). agent-fs has no CSI driver.
 
 ### Cloudflare Containers
 
-Native FUSE support since [2025-11-21](https://developers.cloudflare.com/changelog/post/2025-11-21-fuse-support-in-containers/). Install the FUSE helper in your Dockerfile and mount at startup; the platform handles the device. See the [r2-fuse-mount example](https://developers.cloudflare.com/containers/examples/r2-fuse-mount/).
+[Since November 2025](https://developers.cloudflare.com/changelog/post/2025-11-21-fuse-support-in-containers/), a container can mount FUSE filesystems. Put `fuse3`, Bun and agent-fs in your image, and mount when the container starts. Cloudflare has [an example](https://developers.cloudflare.com/containers/examples/r2-fuse-mount/) with a storage bucket.
 
 ### Apple Container (macOS)
 
-Each container is a full Linux VM (WWDC 2025 announcement). FUSE works in-guest like any Linux VM. macFUSE 5.1.0 / fuse-t are host-side concerns and do not affect in-guest behavior.
+Not tested. [Each container is its own Linux VM](https://github.com/apple/container/blob/main/docs/technical-overview.md), so follow the steps for Linux. Start it with `--cap-add SYS_ADMIN`.
 
 ### E2B
 
-First-class FUSE — Firecracker kernel ships `CONFIG_FUSE_FS=y`. Use `e2b.dev` directly, or install `agent-fs` and run `agent-fs mount` like any Linux host. The E2B `connect-bucket` API auto-installs `s3fs`/`gcsfuse`/R2 helpers; ours is direct.
+E2B [documents FUSE mounts](https://docs.e2b.dev/storage/cloud-buckets) for storage buckets, with a template of your own. [Mounting on E2B](./mounting/e2b.md) has a template for agent-fs.
 
 ### Kata Containers
 
-virtio-fs is the default sharing mechanism since Kata 2.0; in-guest FUSE also works when `SYS_ADMIN` is granted. See [kata-containers virtio-fs guide](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-virtio-fs-with-kata.md).
-
----
-
-## Where FUSE is blocked
-
-### gVisor (runsc)
-
-Practical status: **broken for our use case.** The gVisor sentry has a stub FUSE client only — [#2752](https://github.com/google/gvisor/issues/2752) and [#2753](https://github.com/google/gvisor/issues/2753) have been open since 2020. The "Setting up FUSE" boot message is internal scaffolding, not user-mountable. Affects:
-
-- GKE Sandbox (workloads with `runtimeClassName: gvisor`)
-- Cloud Run gen1
-- Several agent platforms that use gVisor for tenant isolation
-
-Use the CLI / MCP path instead.
-
-### GitHub Codespaces (hosted)
-
-Codespaces ignores devcontainer `mounts` / `runArgs` for `--device` in the hosted environment. See [community#163129](https://github.com/orgs/community/discussions/163129). **Local** VS Code Dev Containers can pass `--device /dev/fuse` fine.
-
-### Modal sandboxes
-
-Modal uses FUSE internally for its lazy-loading image filesystem, but [user code has no privileges](https://modal.com/docs/guide/sandboxes) to interact with `/dev/fuse`. No public path to mount user FUSE FSes.
+Not tested. The [kernel of the VM](https://github.com/kata-containers/kata-containers/blob/main/tools/packaging/kernel/configs/fragments/common/fs.conf) has FUSE. Give the container `SYS_ADMIN` and `/dev/fuse`, as in Docker.
 
 ### Fly.io Machines
 
-Default Fly kernel does not have `CONFIG_FUSE_FS=y`. LiteFS works because Fly ships LiteFS-specific kernel support. See [community#649](https://community.fly.io/t/include-fuse-module-in-the-kernel-of-the-vm/649). Practical conclusion: agent-fs FUSE won't run on Fly Machines without Fly-side changes.
+Each Machine is a VM where you are root, so you need no options. Install `fuse3` in your image. Fly.io says that you [can rely on FUSE](https://community.fly.io/t/is-fuse-gocryptfs-a-supported-configuration-on-machines/28513) in its kernel.
 
----
+### Modal sandboxes
+
+Create the sandbox with `runtime="vm"`. Modal [recommends this runtime](https://modal.com/docs/guide/runtime-and-platform) for FUSE mounts. If you leave it out, Modal can choose gVisor.
+
+## Where FUSE is blocked
+
+Without a mount, the CLI does the same work on the same files:
+
+| With a mount | Without |
+|---|---|
+| `cat plan.md` | `agent-fs cat /launch/plan.md` |
+| `echo "New text" > plan.md` | `echo "New text" \| agent-fs write /launch/plan.md` |
+| `grep -r "Team plan" .` | `agent-fs grep "Team plan" /launch/` |
+
+### gVisor (runsc)
+
+gVisor [supports FUSE](https://gvisor.dev/docs/user_guide/fuse/) inside the sandbox. But the platform must also give you `/dev/fuse` and `SYS_ADMIN`, so [check your sandbox](#check-your-sandbox). GKE Sandbox and the first generation of Cloud Run use gVisor.
+
+### GitHub Codespaces (hosted)
+
+We found no statement from GitHub about FUSE, and did not test it. [Check your codespace](#check-your-sandbox).
+
+A dev container on your own machine is a Docker container. Put the three options for Docker in [`runArgs`](https://containers.dev/implementors/json_reference/).
 
 ## See also
 
-- [`fuse-mount.md`](./fuse-mount.md) — how to use the mount once it's up
-- [`fuse-troubleshooting.md`](./fuse-troubleshooting.md) — common errors + fixes
-- Original research with sources: [`thoughts/taras/research/2026-05-15-fuse-sandbox-compat.md`](../thoughts/taras/research/2026-05-15-fuse-sandbox-compat.md)
+- [Mount on Linux](./fuse-mount.md)
+- [Mount problems](./fuse-troubleshooting.md)

@@ -196,13 +196,12 @@ Pass a custom path (`agent-fs mount /path/to/dir`) or pick a drive (`agent-fs --
 
 The same pages are on [agent-fs.dev/docs](https://agent-fs.dev/docs).
 
-- [Getting Started](./docs/getting-started.md) — Install, set up, first commands
-- [CLI Reference](./skills/agent-fs/SKILL.md) — Every command and flag
-- [SQL Queries](./docs/sql.md), [Webhooks](./docs/webhooks.md), [Observability](./docs/observability.md), [Telemetry](./docs/telemetry.md)
-- [Mounting Guides](./docs/mounting/README.md) — General overview + per-env guides (Sprite, E2B, Hetzner)
-- [MCP Setup Guide](./docs/mcp-setup.md) — Connect agent-fs to Claude Code, Cursor, or any MCP client
-- [Deployment Guide](./docs/deployment.md) — Local, remote S3, team, and multi-agent deployments
-- [API Reference](./docs/api-reference.md) — HTTP API and OpenAPI spec
+- Start: [What agent-fs is](./docs/introduction.md), [Getting started](./docs/getting-started.md), [Connect an agent over MCP](./docs/mcp-setup.md), [Two agents, one drive](./docs/share-a-drive.md)
+- Use it: [Orgs, drives and roles](./docs/concepts.md), [Versions and conflicts](./docs/versions.md), [Find files](./docs/search.md), [Comments](./docs/comments.md), [Share links and sites](./docs/sharing.md), [Members and keys](./docs/members.md), [SQL](./docs/sql.md), [Webhooks](./docs/webhooks.md), [The web app](./docs/web-app.md)
+- [With Agent Swarm](./docs/agent-swarm.md)
+- [Mount as a folder](./docs/mounting/README.md)
+- Run a server: [Choose a setup](./docs/deployment.md), [Traces and metrics](./docs/observability.md), [Telemetry](./docs/telemetry.md)
+- Reference: [CLI](./skills/agent-fs/SKILL.md), [HTTP API](./docs/api-reference.md), [Errors and limits](./docs/errors-and-limits.md)
 
 ## Development
 

@@ -1,154 +1,171 @@
 # agent-fs FUSE Mount
 
-`agent-fs mount` exposes your drives as a Linux FUSE filesystem so agents and humans can use plain shell verbs (`cat`, `grep`, `mv`, `rm`) against agent-fs content. It's a *shell adapter for agents*, not a replacement for the CLI / MCP / HTTP surfaces — they remain the universal path for sandboxes that block FUSE.
+Use all your drives as folders on Linux, with your shell, your editor or a coding agent. When a program closes a file, the mount saves it as a new version.
 
-> **Platform**: this page covers the Linux FUSE mount. On macOS, `agent-fs mount` uses a local NFS server instead: see [`MOUNTING.md`](https://github.com/desplega-ai/agent-fs/blob/main/MOUNTING.md). For container runtime support, see [`fuse-compat.md`](./fuse-compat.md).
+On a Mac, see [macOS](./mounting/macos.md). In a container or a sandbox, first check [if a mount works there](./fuse-compat.md).
 
 ## Quickstart
 
+You need Linux on x64 or arm64, [Bun](https://bun.sh), and [your own server](./getting-started.md#option-a-run-your-own-server) running on this machine. For any other server, see [the next section](#mount-from-a-remote-server).
+
 ```bash
-# 1. Install the CLI (Linux x64 or arm64 — the FUSE helper ships in an
-#    optionalDependencies sub-package). Prefer Bun's installer; stock
-#    Ubuntu/Debian Node 18.x aborts on a transitive dep's postinstall.
-bun install -g @desplega.ai/agent-fs
+# As root. Another user: read the note below first
+apt-get install -y fuse3
+bun add -g @desplega.ai/agent-fs
 
-# 2. Start a daemon (uses your local agent-fs config).
-agent-fs daemon start
-
-# 3. Make a mount point and mount.
 mkdir -p /mnt/agent-fs
 agent-fs mount /mnt/agent-fs
+```
 
-# 4. List drives — each drive shows up as a top-level directory; `current`
-#    is a symlink to your default drive.
-ls /mnt/agent-fs/
-# personal/  team-docs/  current -> ./personal
+```text
+Mount started (PID: 4312, subpackage, socket: ...)
+Mountpoint: /mnt/agent-fs
+Logs: /root/.agent-fs/mount.log
+```
 
-# 5. Use plain shell verbs against the mount.
-echo "hello from FUSE" > /mnt/agent-fs/current/scratch.md
-cat /mnt/agent-fs/current/scratch.md
-grep -r scratch /mnt/agent-fs/current/
-mv /mnt/agent-fs/current/scratch.md /mnt/agent-fs/current/notes/scratch.md
+> [!NOTE]
+> If you are not root, install `fuse3` with `sudo`, and run `echo user_allow_other | sudo tee -a /etc/fuse.conf` once. Then mount at an empty folder that you own, such as `~/agent-fs`.
 
-# 6. Unmount when you're done.
+`Mount started` appears even if the mount then fails. Wait a second, and look into the folder:
+
+```bash
+ls /mnt/agent-fs
+# current  default
+```
+
+If it is empty, [find out why](./fuse-troubleshooting.md#see-why-the-mount-did-not-start). If not, work in `current`, your default drive:
+
+```bash
+echo "Ship the Team plan in January." > /mnt/agent-fs/current/plan.md
+grep -r "Team plan" /mnt/agent-fs/current/
+# /mnt/agent-fs/current/plan.md:Ship the Team plan in January.
+mv /mnt/agent-fs/current/plan.md /mnt/agent-fs/current/team-plan.md
+```
+
+Unmount when you are done:
+
+```bash
 agent-fs umount /mnt/agent-fs
 ```
 
-If `agent-fs mount` complains it can't find the helper (`agent-fs-fuse: command not found`), see [`fuse-troubleshooting.md`](./fuse-troubleshooting.md).
+A restart of the machine also ends the mount. You can [mount at boot](./mounting/hetzner.md#auto-mount-on-boot-systemd).
 
-## Architecture
+## Mount from a remote server
 
-```
-+--------------------+           +----------------+
-|     agent / shell  |           | other agents / |
-| (cat, grep, mv, …) |           |  CLI / MCP     |
-+----------+---------+           +-------+--------+
-           |                             |
-           v                             v
-+--------------------+           +----------------+
-|  FUSE kernel layer |           |   Bun daemon   |
-|  /mnt/agent-fs     |           |  (HTTP server) |
-+----------+---------+           +-------+--------+
-           |                             ^
-           | FUSE protocol               |
-           v                             | HTTP /raw + /ops
-+--------------------+    Unix socket    |
-|  agent-fs-fuse     +-------------------+
-|  (Rust helper)     |
-+----------+---------+
-           |
-           v
-+--------------------+
-|       S3           |
-|    (or MinIO)      |
-+--------------------+
+You need the address of the server and [your API key](./getting-started.md#option-b-connect-to-a-server-that-exists):
+
+```bash
+export AGENT_FS_API_URL=https://agent-fs.example.com
+export AGENT_FS_API_KEY=YOUR_API_KEY
+agent-fs mount /mnt/agent-fs --remote
 ```
 
-- **The mount is a FUSE filesystem implemented by `agent-fs-fuse`**, a small statically-linked Rust binary that the daemon spawns on `agent-fs mount`.
-- **The helper talks to the daemon over a Unix socket** (`~/.agent-fs/agent-fs.sock`) using msgpack frames. All read/write requests on the mount turn into IPC calls to the daemon.
-- **The daemon owns the HTTP API and the S3 client.** It runs PUT/GET against S3 (or MinIO) directly, with optimistic concurrency via the `expectedVersion` parameter on writes.
-- **There is no separate cache.** Each FUSE `open()` fetches the head version from the daemon and buffers it; each `close()` after a content change pushes a new version to S3. We call this *open-to-close consistency*.
-
-## Open-to-close consistency
-
-The mount does **not** stream byte-by-byte to S3. Instead:
-
-1. `open(path, O_WRONLY)` — the helper allocates a scratch buffer.
-2. `write(...)` — bytes accumulate in the scratch buffer; nothing hits S3 yet.
-3. `close(...)` — the helper:
-   - Computes the SHA-256 of the buffer.
-   - If the hash matches the current head version, **no new version is written** (idempotent dedup — `touch` and `echo > same-content` are free).
-   - Otherwise, PUT `/raw` to the daemon with `If-Match: <expected-version>` for optimistic concurrency.
-   - On 409, another writer saved first. That version stays, and `close()` returns `EIO`.
-   - When the save fails for any reason, `close()` returns the error to the process that opened the file, and the bytes stay on this machine in `~/.agent-fs/unsaved/`. `mount.log` names the file. A mount deletes copies older than 30 days when it starts.
-   - A child process that inherited the open file does not save when it exits. The save happens when the opener closes the file, or with the last close.
-
-This means:
-
-- `echo "x" > foo` produces **exactly one** version. So does a script that logs to `foo` for as long as it runs.
-- Two concurrent writers produce **exactly one** new version + **exactly one** `EIO` to the loser, whose bytes are kept in `~/.agent-fs/unsaved/`. No silent overwrites.
-- Programs that `fsync()` between writes still only get one version per `close()`. There's no per-byte commit.
-
-## Feedback surfaces
-
-agent-fs exposes operational signal at well-known paths so agents can self-diagnose. All paths are *virtual* — they live inside the mount but are served by the helper, not S3.
-
-| Path | Contents |
-|---|---|
-| `~/.agent-fs/unsaved/` | The bytes of each save that failed, as `<unix time>-<number>-<file name>` |
-| `<mount>/.agent-fs/errors.ndjson` | One JSON line per error surfaced as `EIO`/`EACCES` to the caller: `{ ts, path, op, http_status, error }` |
-| `<mount>/.agent-fs/status` | Current daemon-link status: `{ daemon: "ok" \| "down" \| "auth_error", last_seen, drive_count }` |
-| `~/.agent-fs/mount.log` | One line per FUSE callback (debug-only; rotated at 10 MB). Set via `--log-level=debug`. |
-
-**Recommended agent recipe**: after a write that returned non-zero, `cat <mount>/.agent-fs/status` first, then `tail -1 <mount>/.agent-fs/errors.ndjson` — the combination almost always explains the failure.
+- If you saved both with `agent-fs config set`, leave out the `export` lines.
+- Use `--remote` also for a server in a container on this machine.
+- Before you mount a local server again, unset both variables. Otherwise the mount uses the remote server, also without `--remote`.
 
 ## Mount layout
 
-```
+```text
 /mnt/agent-fs/
-  current -> ./personal         # symlink to your default drive
-  personal/                     # drive root (read-write for files; read-only for the directory itself)
-    docs/
-      readme.md
-    scratch.md
-  team-docs/                    # other drives you have access to
-    onboarding.md
-  .agent-fs/                    # operational surfaces (read-only)
-    errors.ndjson
-    status
+  current -> ./default      your default drive
+  default/                  one folder for each drive
+    launch/
+      announcement.md
+  interviews/
+    acme.md
 ```
 
-- The **drive root** is read-only: `mkdir /mnt/agent-fs/new-drive` returns `EROFS`. Create drives via `agent-fs drive create` (CLI) and they'll show up automatically on next `readdir`.
-- Each drive directory is named after the drive. On a local mount, when several drives you can see share a name (every org starts with a `default` drive), each of them is listed as `<name>-<first 8 characters of the drive id>` instead, so one path never maps to two drives. The bare shared name does not resolve.
-- With `--remote`, drives from different orgs can share a name (every org's first drive is `default`). Your default drive keeps the plain name; each other drive with that name shows up as `<name>@<driveId>`.
-- The `current` symlink updates **dynamically** when you switch default drive (`agent-fs drive switch <name>`) — no remount needed.
-- POSIX locks (`flock`) return `ENOSYS` in v1; agents that rely on them must use the `expectedVersion` parameter on the CLI / MCP / HTTP surfaces for optimistic concurrency.
+- You see each drive that you can open, from all your orgs.
+- `current` is the drive `default` of your personal org. `agent-fs drive switch` does not change it.
+- If two drives have the same name, both get a longer one, such as `default-9a19a1c7`. With `--remote`, your default drive keeps its name, and each other one becomes `default@<drive id>`.
+- So a name can change when you join an org. In scripts, use `current`.
+- You cannot make files or folders at the top. `agent-fs drive create` makes a [drive](./concepts.md#drives). With `--remote`, mount again to see it.
+
+## Open-to-close consistency
+
+Programs work on a copy of the file. The server gets it at the close:
+
+| When a program | The mount |
+|---|---|
+| opens a file | downloads the newest version |
+| writes | changes only the copy. `fsync` reports success, but saves nothing |
+| closes the file | uploads the copy as one new version, or nothing if the content is the same |
+| closes it, but the save fails | returns an error, and keeps the copy in `~/.agent-fs/unsaved/` |
+
+A script that logs to one open file makes one version, when it ends. With `>>` inside a loop, each line is a version.
+
+> [!WARNING]
+> The shell does not tell you when a save of `echo` or `printf` fails. `echo done > status.md` still returns 0, and the text is only in `~/.agent-fs/unsaved/`. When a script must know, use `agent-fs write`.
+
+### If someone else saves the same file
+
+If another writer saves between your open and your close, their version stays. Your program gets `Input/output error`, and you can [get your text back](./fuse-troubleshooting.md#get-back-a-file-that-was-not-saved).
+
+> [!WARNING]
+> In three cases there is no check, and the last save replaces the other one:
+>
+> - Two programs make the same new file.
+> - An editor reads a file, closes it, and opens it again to save. The mount checks only from the second open on.
+> - A program writes a second file and renames it over the first, such as `sed -i`.
+>
+> [Go back to the earlier version](./versions.md#go-back-to-an-earlier-version), if your [storage keeps old content](./versions.md#which-storage-keeps-old-content).
+
+For files that others change too, use `agent-fs edit`, or [name the version that you read](./versions.md#stop-two-writers-from-overwriting-each-other).
 
 ## What you can and can't do
 
-| Op | Works? | Notes |
+| What | Works? | Good to know |
 |---|---|---|
-| `cat`, `head`, `tail`, `less` | Yes | Buffered read; daemon serves the head version |
-| `echo >`, `cat <<<`, `printf >>` | Yes | Open-to-close consistency; one version per `close()` |
-| `grep -r`, `rg`, `find` | Yes | Reads only |
-| `mv`, `rename` | Yes | One op per directory entry |
-| `rm`, `unlink` | Yes | Soft-deletes; previous versions stay accessible via `agent-fs log` |
-| `cp` (within mount) | Yes | Two ops: read + write |
-| `mkdir`, `rmdir` (inside a drive) | Yes | Versions still tracked per file |
-| `mkdir` at mount root | No (`EROFS`) | Use `agent-fs drive create` |
-| Writes on a drive where you're a `viewer` | No (`EACCES`) | All FUSE writes require the `editor` role or better — see below |
-| `chmod`, `chown` | No (`ENOSYS` / no-op) | agent-fs has no POSIX permissions model |
-| `flock`, `fcntl` locks | No (`ENOSYS`) | Use `--expected-version` for optimistic concurrency |
-| Streaming large files (>50 MB) | Partial | HTTP/raw writes default to 100 MiB, configurable via `AGENT_FS_MAX_UPLOAD_BYTES`. FUSE still caps encoded IPC frames at 64 MiB (file bytes plus protocol overhead); use HTTP for larger files. Streaming-into-S3 is v1.x |
-| Extended attributes (`xattr`) | No | Read-only xattr window is v1.1 (`user.agent-fs.{version, content-hash, ...}`) |
+| Read, list, search: `cat plan.md`, `ls -l`, `grep -r` | Yes | Each open downloads the whole file. `agent-fs grep` searches on the server instead |
+| Write, append, copy: `>`, `>>`, `tee` | Yes | One version for each close |
+| Rename or move a file | Yes | The [history stays at the old path](./versions.md#what-a-move-does-to-the-history) |
+| Rename or move a folder with files | No | `No such file or directory`. Move the files instead |
+| Delete a file | Yes | You can [restore it](./versions.md#restore-a-deleted-file), if your storage keeps old content |
+| Make a folder with `mkdir` | In part | An empty folder is not stored. It is gone after about a second |
+| Run a script from the mount | No | Files are never executable. Use `bash script.sh` |
+| Permissions, links, extended attributes | No | `chmod` and `chown` change nothing. `ln` fails |
+| File locks: `flock`, `fcntl` | In part | Only programs on this machine see them |
+| `tail -f` on a file that others write | No | A program sees the content from when it opened the file |
+
+Large files have limits:
+
+- **Without `--remote`:** a save over 32 MiB can fail, and over 64 MiB it always fails. Do not open a file over 64 MiB: [the mount can hang](./fuse-troubleshooting.md#the-mount-hangs).
+- **With `--remote`:** each download or upload must finish in 30 seconds. A save can have 100 MiB, unless the server has another limit.
+
+For larger files, use `agent-fs download` and `agent-fs write <path> --file <local-file>`.
 
 ### Write permissions
 
-FUSE writes enforce the same RBAC as the JSON `write` op and `PUT /raw`: opening a file for write, creating a file, or truncating requires the **editor** role (or better) on the drive. On a drive where you're a `viewer`, the mount is effectively **read-only for file writes** — write attempts fail with `EACCES`, and the denial is recorded in `<mount>/.agent-fs/errors.ndjson` with `http_status: 403` and `error: "PERMISSION_DENIED"`. Reads (`cat`, `grep`, `find`, ...) work with any role.
+To save, rename or delete, you need the [editor role](./concepts.md#roles-viewer-editor-and-admin) on the drive. A viewer can still open a file and write to it, but closing it fails with `Permission denied`.
+
+On this machine, only you and root can open the folder. With `--allow-other`, other users can read it, but not change it.
+
+## Feedback surfaces
+
+After an error, look here, and in [Mount problems](./fuse-troubleshooting.md):
+
+| Where | What you find |
+|---|---|
+| `agent-fs mount status` | The process ID and the folder, or `Mount is not running` |
+| `~/.agent-fs/unsaved/` | The content of each failed save. A new mount deletes copies older than 30 days |
+| `~/.agent-fs/mount.log` | A line `save failed` for each of them, with the drive, the path and the name of the copy |
+| `~/.agent-fs/agent-fs.log` | The log of your own server, with a line `conflict` for each save that came too late |
+
+## Architecture
+
+```text
+program -> Linux (FUSE) -> agent-fs-fuse -> server -> storage
+```
+
+- `agent-fs mount` checks and starts `agent-fs-fuse`, a small program that comes with the CLI on Linux.
+- It talks to your server over the socket `~/.agent-fs/agent-fs.sock`, or over HTTP with `--remote`.
+- It does one thing at a time. During a large download, other programs wait.
+- It keeps the list of a folder for 15 seconds, so a new file from someone else can show up late.
+- If the server stops, the mount stays. Files fail with `Input/output error` until the server is back.
 
 ## See also
 
-- [`fuse-compat.md`](./fuse-compat.md) — sandbox compatibility matrix and runtime-specific incantations
-- [`fuse-troubleshooting.md`](./fuse-troubleshooting.md) — `EIO`, `Transport endpoint is not connected`, helper-not-found, etc.
-- [`api-reference.md`](./api-reference.md) — CLI / MCP / HTTP surfaces, including the `expectedVersion` parameter
-- Implementation plan: [`thoughts/taras/plans/2026-05-15-agent-fs-fuse-mount-v1.md`](../thoughts/taras/plans/2026-05-15-agent-fs-fuse-mount-v1.md)
+- [Containers and sandboxes](./fuse-compat.md)
+- [Mount problems](./fuse-troubleshooting.md)
+- [Versions and conflicts](./versions.md)

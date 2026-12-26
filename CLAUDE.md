@@ -74,12 +74,18 @@ Releases are automatic: a version change that lands on `main` triggers the tag a
 
 `live/` and `landing/` use pnpm, not bun: Vercel deploys them with `pnpm install`. Add a dependency there with `pnpm add <pkg>`, so that `pnpm-lock.yaml` stays the source of truth. `bun add` creates a stale `bun.lock`, and the Vercel preview deploy then fails because pnpm's lockfile no longer matches `package.json`. The Bun-only runtime decision applies to the CLI and the server, not to these two web apps.
 
-`landing/` notes:
+`landing/` notes ([landing/README.md](./landing/README.md) has the details):
 
-- Vite SPA (`landing/src/`). Doc pages render at `/docs/<slug>` through client-side routing in `App.tsx`.
-- Docs content is imported from the top-level `docs/` with `?raw` (`landing/src/content/docs.ts`), and `landing/scripts/generate-markdown.ts` also syncs it to `landing/public/docs/` (it runs in `pnpm build`).
-- `landing/content/markdown.ts` is the source of truth for `/llms.txt` and `/md/index.md`. Update it when you add a doc page, so that agents discover it.
-- Theme handling is in `landing/src/lib/theme.tsx` (light and dark, persisted to `localStorage`). CSS variables are in `landing/src/index.css`, with `:root.light { ... }` overrides. An inline pre-paint script in `landing/index.html` sets the class before React mounts, which avoids a flash of the wrong theme.
+- Static pages: Vite with `vite-react-ssg`. Routes are in `landing/src/main.tsx`. Nothing in a component may differ between the build and the first render in the browser.
+- **The landing page** is a file in agent-fs, `/landing.md`, and the site shows its real versions and comments. Change the file there, then run `pnpm history`. Never edit `landing/src/landing/history.json` by hand.
+- **One look.** Colors, type, page width (`--site-w`) and the header are in `landing/src/site/`, for the landing and the docs. Check changes at 390, 1440 and 2560 px, in light and dark.
+- **Plain.** As few words and parts as the reader needs, each fact once: the rules are in `landing/README.md` under "Keep it plain".
+- **Docs.** The pages are Markdown in the top-level `docs/` (and `skills/agent-fs/SKILL.md` for the CLI page). `landing/docs-engine/` compiles them at build time (remark, Shiki) and fails the build on a link to a page or heading that does not exist. The operations page is generated from `docs/openapi.json`: a new op also needs an entry in `landing/docs-engine/operations.ts` (group, summary, CLI form, example).
+- **To add a docs page**: write the file in `docs/`, then add it to `landing/src/content/doc-metadata.ts`. The menu, the search, `/docs/<slug>.md`, `llms.txt` and the sitemap come from that list. Set `updated` when the content changes.
+- A heading is a public link: its id comes from its text. Do not rename headings without a reason.
+- Beyond GitHub Markdown, code fences take `title="..."`, and neighbor fences with `tab="CLI"`, `tab="MCP"` and `tab="HTTP"` become tabs.
+- **Diagrams** are Mermaid. After a change to one, run `pnpm dev` and open `http://localhost:5173/scripts/diagrams.html`: it draws them into `landing/docs-engine/diagrams.json`. The build fails when a drawing is missing.
+- **Search** runs in the browser on `/docs-search.json` (`landing/src/docs/search-core.ts`). After a change to it or to the docs, run `pnpm search:eval`: it checks real questions from `landing/scripts/search-cases.ts`.
 
 </important>
 

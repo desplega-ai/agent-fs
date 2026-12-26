@@ -1,4 +1,4 @@
-# AGENTS.md — agent-fs
+# AGENTS.md for agent-fs
 
 > Machine-readable instructions for AI agents using agent-fs.
 > Served from https://agent-fs.dev/AGENTS.md.
@@ -10,6 +10,7 @@ the `agent-fs` CLI, MCP or HTTP.
 ## Set up
 
 ```sh
+# Needs Bun 1.4.0 or newer. On a Mac, first: brew install sqlite
 bun add -g @desplega.ai/agent-fs
 
 # Your own server, files on local disk
@@ -46,6 +47,9 @@ https://agent-fs.dev/docs/cli.md
 
 Run `agent-fs mcp` as a stdio MCP server, or connect to `<server>/mcp` with your
 API key. Setup: https://agent-fs.dev/docs/mcp-setup.md
+
+MCP works on the default drive of its account. For a drive that you were invited
+to, use the CLI or HTTP.
 
 To give an agent the CLI reference as a skill: `npx skills add desplega-ai/agent-fs`.
 
