@@ -13,7 +13,7 @@ import { requireDriveRole } from "../identity/rbac.js";
 import { recordOp } from "../telemetry.js";
 import { setActiveSpanAttributes, withSpan } from "../otel.js";
 import { createIndexedVersion } from "./search-index.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { findMissingLinkTargets } from "./md-links.js";
 import { withPathLock } from "./path-lock.js";
 import { answerWithin } from "./answer-within.js";
@@ -69,6 +69,7 @@ async function writeInternal(
   opts: { maxSize: number }
 ): Promise<WriteResult> {
   const path = normalizePath(params.path);
+  assertFilePath(path);
   const s3Key = getS3Key(ctx.orgId, ctx.driveId, path);
   const bytes = params.bytes;
   const size = bytes.byteLength;
