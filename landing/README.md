@@ -32,7 +32,7 @@ The page is a file in agent-fs: `/landing.md`, with its pictures in `/art`. The 
 AGENT_FS="agent-fs --drive <drive>" pnpm history
 ```
 
-That writes `src/landing/history.json` and the pictures that the file shows, to `public/art/`. Never edit those by hand. Only the portraits of the authors are not from the drive: `public/art/swarm-*.webp` and `hand.webp`. A new author needs a portrait in `src/landing/model.ts` and a color in `src/landing/page.css`.
+That writes `src/landing/history.json`, `content/landing.ts` and the pictures that the file shows, to `public/art/`. Never edit those by hand. Only the portraits of the authors are not from the drive: `public/art/swarm-*.webp` and `hand.webp`. A new author needs a portrait in `src/landing/model.ts` and a color in `src/landing/page.css`.
 
 - What a section contains decides its place on the wide page. A picture makes it one of three in a row, only text makes it one of two, and a diagram or code gets the full width.
 - The title fits the width of the page exactly. After a change to it, measure it again: `h1` in `src/landing/page.css`.

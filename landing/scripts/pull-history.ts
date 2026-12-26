@@ -1,5 +1,5 @@
 // The landing page is a file in agent-fs, /landing.md. This script reads it, with its versions, its comments and its
-// pictures, and writes what the site needs: src/landing/history.json and public/art/. So to change the page, change the
+// pictures, and writes what the site needs: src/landing/history.json, content/landing.ts and public/art/. So to change the page, change the
 // file in agent-fs, then run:
 //
 //   pnpm history
@@ -94,5 +94,10 @@ const people = [...versions, ...comments, ...comments.flatMap((comment) => comme
 const authors = Object.fromEntries([...names].flatMap(([user, name]) => (people.includes(idOf(user)) ? [[idOf(user), name]] : [])))
 
 writeFileSync(path.join(landing, "src/landing/history.json"), `${JSON.stringify({ authors, pictures, versions, comments }, null, 1)}\n`)
+// The newest text again as a module, because middleware.ts can not read JSON on Vercel.
+writeFileSync(
+  path.join(landing, "content/landing.ts"),
+  `// Written by \`pnpm history\`: the newest version of /landing.md.\nexport const LANDING = ${JSON.stringify({ updated: versions[versions.length - 1].createdAt.slice(0, 10), text: versions[versions.length - 1].text }, null, 2)}\n`,
+)
 const open = comments.filter((comment) => comment.answeredIn === null).length
 console.log(`${versions.length} versions, ${comments.length} comments (${open} open), ${shown.size} pictures`)

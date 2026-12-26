@@ -1,4 +1,5 @@
-import { DOC_METADATA } from "./content/doc-metadata"
+// The extension is for middleware.ts, which Vercel compiles as a Node module.
+import { DOC_METADATA } from "./content/doc-metadata.js"
 
 const SITE_URL = "https://agent-fs.dev"
 const SITE_NAME = "agent-fs"

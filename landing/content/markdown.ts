@@ -4,14 +4,13 @@
 // docs pages comes from src/content/doc-metadata.ts.
 
 import { DOC_METADATA, DOC_SECTIONS } from "../src/content/doc-metadata.js"
-import history from "../src/landing/history.json"
 import { HOME_DESCRIPTION, HOME_TITLE } from "../src/seo.js"
+import { LANDING } from "./landing.js"
 
 const SITE = "https://agent-fs.dev"
-const newest = history.versions[history.versions.length - 1]
 
 /** Links and pictures that work from anywhere. A docs page points at its Markdown. */
-const home = newest.text
+const home = LANDING.text
   .trimEnd()
   .replace(/\]\((\/docs\/[\w-]+)\)/g, `](${SITE}$1.md)`)
   .replace(/\]\((\/|#)/g, (_, start: string) => `](${SITE}/${start === "#" ? "#" : ""}`)
@@ -19,7 +18,7 @@ const home = newest.text
 export const INDEX_MD = `---
 title: "${HOME_TITLE}"
 description: "${HOME_DESCRIPTION}"
-last_updated: "${newest.createdAt.slice(0, 10)}"
+last_updated: "${LANDING.updated}"
 canonical: "${SITE}"
 ---
 
