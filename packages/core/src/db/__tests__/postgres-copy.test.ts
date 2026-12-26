@@ -11,7 +11,7 @@ import { createUser } from "../../identity/users.js";
 import { dispatchOp } from "../../ops/index.js";
 import type { OpContext } from "../../ops/types.js";
 import type { DB } from "../index.js";
-import { createTestDb, MockS3Client, onPostgres, storedVectors } from "../../test-utils.js";
+import { createTestDb, MockS3Client, onPostgres, recordQueries, storedVectors } from "../../test-utils.js";
 
 const LONG = Array.from({ length: 9_000 }, (_, i) => `word${i}`).join(" ");
 const GAP = `${LONG} ${"\0".repeat(600_000)} ${LONG}`.replaceAll("word", "term");
@@ -51,8 +51,8 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const copy = async (target = createTestDb()) => {
-    const source = openCopySource(file);
+  const copy = async (target = createTestDb(), from = file) => {
+    const source = openCopySource(from);
     const copied: { table: string; rows: number; replacedText: number }[] = [];
     try {
       await copyToPostgres(source, target, (table) => copied.push(table));
@@ -103,6 +103,22 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
       VALUES ('/new', ${ctx.driveId}, 0, 'new', 0, 1) RETURNING id`);
     expect(id).toBe(91);
     expect(await dispatchOp(there, "write", { path: "/notes/a.md", content: "third" })).toMatchObject({ version: 3 });
+  }, 30_000);
+
+  test("a write and a copy send the texts of a large file in several statements", async () => {
+    const large = { driveId: "d1", path: "/large.txt", content: Array.from({ length: 9_000 }, (_, i) => `${i}`.padEnd(1_000, "x")).join(" ") };
+    const from = openSqliteDatabase(join(dir, "large.db"));
+    await from.search.putDocument(large);
+    const [written, copied] = [createTestDb(), createTestDb()];
+    const statements = [written, copied].map(recordQueries);
+    await written.search.putDocument(large);
+    await copy(copied, join(dir, "large.db"));
+    await from.close();
+    for (const queries of statements) {
+      const sizes = queries.filter((query) => /INSERT INTO files_fts_texts/.test(query.sql)).map(({ params }) => params.join("").length);
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(9_000_000);
+      expect(Math.max(...sizes)).toBeLessThan(4_500_000);
+    }
   }, 30_000);
 
   test("a target with rows is refused", async () => {

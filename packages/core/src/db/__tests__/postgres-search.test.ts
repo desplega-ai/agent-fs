@@ -100,6 +100,18 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
     expect(first / patterns.length).toBeGreaterThan(0.95);
   }, 60_000);
 
+  test("takes the length of a split file from the parts that match", async () => {
+    const db = createTestDb() as StorageDatabase;
+    const words = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(" ");
+    // Only the first part differs, and the word stands in the second one.
+    for (const prefix of ["a", "a".repeat(50)]) {
+      await db.search.putDocument({ driveId: "d1", path: `/${prefix}`, content: `${words(3_900, prefix)} ${words(500, "same")} needle` });
+    }
+    const hits = await search(db, "needle");
+    expect(hits).toHaveLength(2);
+    expect(hits[0].rank).toBe(hits[1].rank);
+  }, 30_000);
+
   test("finds the best files of an OR without reading every file that holds a common word", async () => {
     const { next } = randomizer(4);
     const word = () => `w${Math.floor(Math.exp(next() * Math.log(3_000)))}`;
@@ -185,6 +197,11 @@ describe.skipIf(!onPostgres)("a document with a long gap between two words", () 
     // "skipped" is about the embeddings, which need a provider. The text is indexed again.
     expect(await dispatchOp(ctx, "reindex", {})).toEqual({ reindexed: 0, failed: 0, skipped: 1 });
     await check("/moved.txt");
+
+    // The snippet comes from the stored text of the part, without a read of the document.
+    await db.run("UPDATE files_fts_docs SET content = ''");
+    const { matches } = await dispatchOp(ctx, "fts", { pattern: "gamma39" }) as { matches: { snippet: string }[] };
+    expect(matches[0].snippet).toContain("gamma38 <b>gamma39</b>");
   }, 30_000);
 });
 
