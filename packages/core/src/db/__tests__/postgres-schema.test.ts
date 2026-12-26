@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { SQL } from "bun";
 import { sql } from "drizzle-orm";
 import { holdServerLock, openPostgresDatabase } from "@/storage-postgres";
 import { openSqliteDatabase } from "@/storage-sqlite";
+import { withEmptyDatabase } from "../../test-postgres.js";
 import { createTestDb, onPostgres } from "../../test-utils.js";
 import type { DB } from "../index.js";
 
@@ -125,19 +125,6 @@ const backToVersion2 = async (db: DB) => {
 };
 
 const vectorIndex = async (db: DB) => (await db.values<[string]>("SELECT pg_get_indexdef('chunk_vectors_embedding_idx'::regclass)"))[0][0];
-
-async function withEmptyDatabase(run: (url: string) => Promise<void>): Promise<void> {
-  const server = process.env.AGENT_FS_TEST_POSTGRES_URL!;
-  const name = `afs_test_empty_${crypto.randomUUID().slice(0, 8)}`;
-  const admin = new SQL(server, { max: 1 });
-  await admin`CREATE DATABASE ${admin(name)}`;
-  try {
-    await run(Object.assign(new URL(server), { pathname: `/${name}` }).href);
-  } finally {
-    await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`;
-    await admin.close();
-  }
-}
 
 const describeColumn = (type: string, required: boolean, fallback: string | null) =>
   `${/int/i.test(type) ? "integer" : type.toLowerCase()}${required ? " not null" : ""}${fallback === null ? "" : ` default ${fallback.replace(/::\w+$/, "")}`}`;

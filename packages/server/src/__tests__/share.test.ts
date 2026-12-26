@@ -1209,7 +1209,7 @@ describe("audit trail and privacy of the token", () => {
     const s = await share(h, "/notes/readme.md", { maxViews: 2 });
     const count = async () =>
       (await rawDb(h.db)
-        .prepare("SELECT * FROM events WHERE resource_id = ? AND type = 'share_viewed'")
+        .prepare("SELECT * FROM events WHERE resource_id = ? AND type = 'share_viewed' ORDER BY rowid")
         .all(s.id)) as Array<Record<string, any>>;
 
     await h.app.request(s.sharePath, { method: "HEAD" });

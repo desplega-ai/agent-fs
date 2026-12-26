@@ -3,15 +3,16 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
-import { copyToPostgres } from "@/storage-postgres";
+import { copyToPostgres, openPostgresDatabase } from "@/storage-postgres";
 import { openCopySource, openSqliteDatabase, type SqliteDatabase } from "@/storage-sqlite";
 import { listDrives } from "../../identity/drives.js";
 import { listUserOrgs } from "../../identity/orgs.js";
 import { createUser } from "../../identity/users.js";
 import { dispatchOp } from "../../ops/index.js";
 import type { OpContext } from "../../ops/types.js";
-import type { DB } from "../index.js";
+import { withEmptyDatabase } from "../../test-postgres.js";
 import { createTestDb, MockS3Client, onPostgres, recordQueries, storedVectors } from "../../test-utils.js";
+import type { DB } from "../index.js";
 
 const LONG = Array.from({ length: 9_000 }, (_, i) => `word${i}`).join(" ");
 const GAP = `${LONG} ${"\0".repeat(600_000)} ${LONG}`.replaceAll("word", "term");
@@ -51,7 +52,7 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const copy = async (target = createTestDb(), from = file) => {
+  const copy = async (target: DB = createTestDb(), from = file) => {
     const source = openCopySource(from);
     const copied: { table: string; rows: number; replacedText: number }[] = [];
     try {
@@ -103,6 +104,22 @@ describe.skipIf(!onPostgres)("copying a SQLite database to Postgres", () => {
       VALUES ('/new', ${ctx.driveId}, 0, 'new', 0, 1) RETURNING id`);
     expect(id).toBe(91);
     expect(await dispatchOp(there, "write", { path: "/notes/a.md", content: "third" })).toMatchObject({ version: 3 });
+  }, 30_000);
+
+  test.each([["64MB", "256MB"], ["300MB", "300MB"]])("with maintenance_work_mem %s it uses %s, and no SERIALIZABLE transaction", async (configured, used) => {
+    await withEmptyDatabase(async (url, admin) => {
+      await admin.unsafe(`ALTER DATABASE ${new URL(url).pathname.slice(1)} SET maintenance_work_mem = '${configured}'`);
+      const target = await openPostgresDatabase(url);
+      await target.run("CREATE SCHEMA seen");
+      await target.run("CREATE TABLE seen.settings (memory TEXT, isolation TEXT)");
+      await target.run(sql.raw(`CREATE FUNCTION seen.note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO seen.settings VALUES (current_setting('maintenance_work_mem'), current_setting('transaction_isolation'));
+        RETURN NULL; END $$`));
+      await target.run("CREATE TRIGGER note AFTER INSERT ON users EXECUTE FUNCTION seen.note()");
+      await copy(target);
+      expect(await target.values("SELECT DISTINCT memory, isolation FROM seen.settings")).toEqual([[used, "repeatable read"]]);
+      await target.close();
+    });
   }, 30_000);
 
   test("a write and a copy send the texts of a large file in several statements", async () => {

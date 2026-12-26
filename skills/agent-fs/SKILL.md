@@ -30,7 +30,8 @@ description: >-
   agent-fs web", "mount at login"). Also use
   when the user wants to use agent-fs as a just-bash filesystem. Also use when the
   user wants to set up agent-fs without Docker or S3 ("local filesystem backend",
-  "filesystem storage", "no docker", "onboard --filesystem", "store files on disk").
+  "filesystem storage", "no docker", "onboard --filesystem", "store files on disk"),
+  or to move its database to Postgres ("migrate agent-fs to postgres", "db check", "db copy").
   If the user
   mentions agent-fs in any context, always consult this skill.
 ---
@@ -41,7 +42,7 @@ agent-fs is an agent-first filesystem with full versioning, full-text search (FT
 
 ## Storage Backends
 
-agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db copy` moves a SQLite database into an empty Postgres one ([setup, backup and differences](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
+agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db check` tests a Postgres database for the move, and `agent-fs db copy` copies the SQLite database into it ([guide](https://agent-fs.dev/docs/postgres), [differences and backup](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
 
 | Backend | Setup | Versioning tier | `signed-url` |
 |---------|-------|-----------------|--------------|
@@ -414,6 +415,7 @@ The live UI uses this summary for its star prompt without traversing folders.
 | `server` | `agent-fs server` | Run the server in the foreground (containers, process managers). Host and port come from `SERVER_HOST` and `SERVER_PORT` |
 | `mcp` | `agent-fs mcp` | MCP server on stdio, a proxy to the running server ([MCP setup](https://agent-fs.dev/docs/mcp-setup)) |
 | `docs` | `agent-fs docs` | Print this reference |
+| `db check` | `agent-fs db check [--from <file>]` | Check that `db copy` and the server can use the Postgres database that `AGENT_FS_DATABASE_URL` names: one pass, warn or fail line per requirement, each with its fix. Exits 1 on a fail. Changes nothing, and the server can keep running |
 | `db copy` | `agent-fs db copy [--from <file>]` | Copy the SQLite database into the empty Postgres database that `AGENT_FS_DATABASE_URL` names |
 | `update` | `agent-fs update [--check]` | Upgrade the CLI to the latest npm release with the package manager that installed it (bun, npm or pnpm); prints `old -> new`. `--check` only reports. |
 

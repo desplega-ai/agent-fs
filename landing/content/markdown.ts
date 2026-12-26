@@ -106,6 +106,7 @@ or on local disk, so it's fully self-hostable. The CLI and MCP talk to that serv
 - Getting started: https://agent-fs.dev/docs/getting-started — install, run or join a server, first commands
 - MCP setup: https://agent-fs.dev/docs/mcp-setup — connect agent-fs to Claude Code, Cursor, Codex, and other MCP clients
 - Deployment: https://agent-fs.dev/docs/deployment — run locally, use remote S3, share one server, and configure it
+- Move to Postgres: https://agent-fs.dev/docs/postgres — check a Postgres database, rehearse, and move a server from SQLite to it
 
 ### Reference
 
