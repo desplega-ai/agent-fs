@@ -107,6 +107,13 @@ export async function createEmbeddingProvider(
       const { TrustedRouterEmbeddingProvider } = await import("./trustedrouter.js");
       return new TrustedRouterEmbeddingProvider(config.apiKey, config.model || undefined);
     }
+    case "martllm": {
+      if (!config.apiKey) {
+        throw new Error("MartLLM API key required. Set embedding.apiKey in config or MARTLLM_API_KEY with EMBEDDING_PROVIDER=martllm.");
+      }
+      const { MartLLMEmbeddingProvider } = await import("./martllm.js");
+      return new MartLLMEmbeddingProvider(config.apiKey, config.model || undefined);
+    }
     case "gemini": {
       if (!config.apiKey) {
         throw new Error("Gemini API key required. Set embedding.apiKey in config.");
@@ -137,6 +144,7 @@ export async function createEmbeddingProviderFromEnv(
       openrouter: process.env.OPENROUTER_API_KEY,
       cheaperinference: process.env.CHEAPER_INFERENCE_API_KEY,
       trustedrouter: process.env.TRUSTEDROUTER_API_KEY,
+      martllm: process.env.MARTLLM_API_KEY,
     };
     try {
       return await createEmbeddingProvider({
@@ -173,6 +181,7 @@ export async function createEmbeddingProviderFromEnv(
   const providerEnvKey = config?.provider === "openrouter" ? process.env.OPENROUTER_API_KEY
     : config?.provider === "cheaperinference" ? process.env.CHEAPER_INFERENCE_API_KEY
     : config?.provider === "trustedrouter" ? process.env.TRUSTEDROUTER_API_KEY
+    : config?.provider === "martllm" ? process.env.MARTLLM_API_KEY
     : undefined;
   const configKey = config?.apiKey || providerEnvKey;
   if (config?.provider && config.provider !== "local" && configKey) {

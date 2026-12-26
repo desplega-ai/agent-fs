@@ -13,7 +13,7 @@ let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
   ({ dir: testHome, cleanup } = createTestConfigDir());
   savedEnv = {};
-  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY", "TRUSTEDROUTER_API_KEY"]) {
+  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY", "TRUSTEDROUTER_API_KEY", "MARTLLM_API_KEY"]) {
     savedEnv[key] = process.env[key];
     process.env[key] = "";
   }
@@ -52,6 +52,7 @@ test.each([
   ["openrouter", "openai/text-embedding-3-small"],
   ["cheaperinference", "text-embedding-3-small"],
   ["trustedrouter", "openai/text-embedding-3-small"],
+  ["martllm", "openai/text-embedding-3-small"],
 ])("onboard %s leaves a consistent model and key", async (provider, model) => {
   await onboardCommand().parseAsync([
     "--filesystem", "--yes", "--no-daemon", "--embeddings", provider,
@@ -138,6 +139,16 @@ test("onboard TrustedRouter stores its key without printing it", async () => {
   expect(JSON.stringify(log.mock.calls)).not.toContain("tr-test-secret");
 });
 
+test("onboard MartLLM stores its key without printing it", async () => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "martllm", "--martllm-key", "ml-test-secret",
+  ], { from: "user" });
+  expect(JSON.parse(readFileSync(join(testHome, "config.json"), "utf-8")).embedding).toEqual({
+    provider: "martllm", model: "openai/text-embedding-3-small", apiKey: "ml-test-secret",
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain("ml-test-secret");
+});
+
 test.each([false, true])("config validate recognizes TrustedRouter with explicit env selection %s", async (explicit) => {
   await onboardCommand().parseAsync([
     "--filesystem", "--yes", "--no-daemon", "--embeddings", "trustedrouter",
@@ -149,4 +160,17 @@ test.each([false, true])("config validate recognizes TrustedRouter with explicit
   expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: trustedrouter ready");
   expect(log.mock.calls).toContainEqual(["All checks passed."]);
   expect(JSON.stringify(log.mock.calls)).not.toContain("tr-test-secret");
+});
+
+test.each([false, true])("config validate recognizes MartLLM with explicit env selection %s", async (explicit) => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "martllm",
+  ], { from: "user" });
+  if (explicit) process.env.EMBEDDING_PROVIDER = "martllm";
+  process.env.MARTLLM_API_KEY = "ml-test-secret";
+  log.mockClear();
+  await configCommands().parseAsync(["validate"], { from: "user" });
+  expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: martllm ready");
+  expect(log.mock.calls).toContainEqual(["All checks passed."]);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("ml-test-secret");
 });
