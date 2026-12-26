@@ -40,6 +40,7 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
     await withEmptyDatabase(async (url) => {
       const old = await openPostgresDatabase(url);
       const current = await vectorIndex(old);
+      await backToVersion2(old);
       await old.run("DROP INDEX chunk_vectors_embedding_idx");
       await old.run("CREATE INDEX chunk_vectors_embedding_idx ON chunk_vectors USING hnsw (embedding vector_l2_ops)");
       await old.run("UPDATE agent_fs_schema SET version = 1");
@@ -52,6 +53,44 @@ describe.skipIf(!onPostgres)("the Postgres schema", () => {
       expect(await vectorIndex(upgraded)).toBe(current);
       expect(await upgraded.values("SELECT chunk_id FROM chunk_vectors ORDER BY embedding <-> array_fill(7, ARRAY[768])::vector LIMIT 3")).toContainEqual([7]);
       expect(await upgraded.$count(sql.raw("chunk_vectors"))).toBe(300);
+      await upgraded.close();
+    });
+  }, 30_000);
+
+  test("cuts the text of every part out of the documents that an older release split", async () => {
+    await withEmptyDatabase(async (url) => {
+      const old = await openPostgresDatabase(url);
+      // Characters of one to four bytes, and enough of them for several cuts.
+      const long = Array.from({ length: 60_000 }, (_, i) => `${["a", "é", "日", "\u{1D4B3}"][i % 4]}${i}`).join(" ");
+      const numbers = (count: number) => Array.from({ length: count }, (_, i) => 10_000 + i).join(" ");
+      const documents = {
+        // Two parts each. The second one repeats 50,000 characters of the first, then one more.
+        "/repeats": `${numbers(3_990)}${".".repeat(49_810)}${numbers(100)}`,
+        "/repeats-more": `${numbers(3_990)}${".".repeat(49_811)}${numbers(100)}`,
+        // The second part has 500,000 characters, then one more.
+        "/size": `${numbers(100)}${".".repeat(499_808)}1`,
+        "/size-more": `${numbers(100)}${".".repeat(499_809)}1`,
+        "/gaps": `${long} ${"-".repeat(300_000)} ${long} ${"\u{1F600}".repeat(600_000)} ${long}`,
+        "/long": long, "/longer": `${long} -- ${long.toUpperCase()}`, "/short": "one part",
+      };
+      for (const [path, content] of Object.entries(documents)) await old.search.putDocument({ driveId: "d1", path, content });
+      const texts = (db: DB) => db.values<[string, number, string]>("SELECT path, part, t.content FROM files_fts_texts t JOIN files_fts_docs ON id = doc_id ORDER BY path, part");
+      const written = await texts(old);
+      expect(new Set(written.map(([path]) => path))).toEqual(new Set(["/gaps", "/long", "/longer", "/repeats", "/repeats-more", "/size", "/size-more"]));
+      const stored = (path: string) => written.filter((row) => row[0] === path).map(([, part]) => part);
+      expect(["/repeats", "/repeats-more", "/size", "/size-more"].map(stored)).toEqual([[0, 1], [0], [0, 1], [0]]);
+      expect(written.every(([path, , text]) => documents[path as "/long"].includes(text))).toBe(true);
+      expect(written.filter(([, , text]) => text.includes("-".repeat(1_000)))).toHaveLength(1);
+      expect(written.some(([, , text]) => text.includes("\u{1F600}"))).toBe(false);
+      await backToVersion2(old);
+      await old.close();
+
+      const upgraded = await openPostgresDatabase(url);
+      expect(Bun.deepEquals(await texts(upgraded), written)).toBe(true);
+      const [hit] = await upgraded.search.keywordSearch({ driveId: "d1", pattern: "日59998", pathPrefix: "/long" });
+      expect(hit).toMatchObject({ path: "/long", snippet: expect.stringContaining("é59997 <b>日59998</b> \u{1D4B3}59999") });
+      await upgraded.search.deleteDocument({ driveId: "d1", path: "/long" });
+      expect((await texts(upgraded)).some(([path]) => path === "/long")).toBe(false);
       await upgraded.close();
     });
   }, 30_000);
@@ -79,6 +118,11 @@ describe.skipIf(!onPostgres)("the server lock", () => {
     });
   }, 30_000);
 });
+
+const backToVersion2 = async (db: DB) => {
+  await db.run("DROP TABLE files_fts_texts");
+  await db.run("UPDATE agent_fs_schema SET version = 2");
+};
 
 const vectorIndex = async (db: DB) => (await db.values<[string]>("SELECT pg_get_indexdef('chunk_vectors_embedding_idx'::regclass)"))[0][0];
 

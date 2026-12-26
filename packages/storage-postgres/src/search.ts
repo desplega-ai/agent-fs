@@ -38,6 +38,8 @@ const COMMON_WORDS_TTL_MS = 60_000;
 const SAMPLED_PAGES = 400;
 /** Rows per INSERT: a vector is 8 KB of text. */
 const INSERT_BATCH = 100;
+export const BATCH_ROWS = 500;
+const BATCH_CHARS = 4_000_000;
 /** One vector found through the graph costs about as much time as reading this many in a row. */
 const GRAPH_STEP_COST = 32;
 
@@ -63,9 +65,9 @@ export class PostgresSearch implements SearchStore {
   constructor(private readonly db: StorageDatabase) {}
 
   async putDocument({ driveId, path, content }: SearchDocument): Promise<void> {
-    const parts = documentParts(driveId, replaceNul(content)).map(
-      ({ charStart, charLength, tsv }, i) => sql`(${i}::int, ${charStart}::bigint, ${charLength}::bigint, ${tsv}::tsvector)`
-    );
+    const parts = documentParts(driveId, replaceNul(content));
+    const rows = parts.map(({ charStart, charLength, tsv }, i) => sql`(${i}::int, ${charStart}::bigint, ${charLength}::bigint, ${tsv}::tsvector)`);
+    const texts = parts.flatMap(({ text }, i) => (text === null ? [] : [[i, text] as const]));
     await this.db.transaction(async (tx) => {
       await this.deleteDocument({ driveId, path });
       const { id } = await tx.get<{ id: number }>(sql`
@@ -73,19 +75,24 @@ export class PostgresSearch implements SearchStore {
           INSERT INTO files_fts_docs (drive_id, path, content) VALUES (${driveId}, ${path}, ${content}) RETURNING id
         ), first_part AS (
           INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-          SELECT doc.id, p.* FROM doc, (VALUES ${parts[0]}) AS p
+          SELECT doc.id, p.* FROM doc, (VALUES ${rows[0]}) AS p
         )
         SELECT id FROM doc`);
       for (let i = 1; i < parts.length; i += INSERT_BATCH) {
         await tx.run(sql`
           INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-          SELECT ${id}::bigint, p.* FROM (VALUES ${sql.join(parts.slice(i, i + INSERT_BATCH), sql`, `)}) AS p`);
+          SELECT ${id}::bigint, p.* FROM (VALUES ${sql.join(rows.slice(i, i + INSERT_BATCH), sql`, `)}) AS p`);
+      }
+      for (const batch of batches(texts)) {
+        await tx.run(sql`
+          INSERT INTO files_fts_texts (doc_id, part, content)
+          SELECT ${id}::bigint, * FROM unnest(${arrayLiteral(batch.map(([part]) => part))}::int[], ${arrayLiteral(batch.map(([, text]) => text))}::text[])`);
       }
     });
   }
 
   async deleteDocument({ driveId, path }: SearchKey): Promise<void> {
-    // The parts go with it: ON DELETE CASCADE.
+    // The parts and their texts go with it: ON DELETE CASCADE.
     await this.db.run(sql`DELETE FROM files_fts_docs WHERE drive_id = ${driveId} AND path = ${path}`);
   }
 
@@ -229,8 +236,9 @@ export class PostgresSearch implements SearchStore {
         SELECT doc_id, part, char_length, ${tsv}
         FROM files_fts_parts WHERE tsv @@ ${search.whole}::tsquery ${under}
         UNION ALL
-        SELECT doc_id, part, char_length, ${tsv}
-        FROM files_fts_parts WHERE tsv @@ ${search.anyLeaf}::tsquery AND doc_id IN (SELECT doc_id FROM split) ${under}
+        SELECT * FROM (
+          SELECT doc_id, part, char_length, ${tsv} FROM files_fts_parts WHERE doc_id IN (SELECT doc_id FROM split) ${under} OFFSET 0
+        ) read WHERE tsv @@ ${search.anyLeaf}::tsquery
         OFFSET 0
       ), ranks AS (
         -- OFFSET 0 keeps Postgres from writing ts_rank into every place below that uses its result.
@@ -253,10 +261,11 @@ export class PostgresSearch implements SearchStore {
         ORDER BY score DESC, doc_id
         LIMIT ${KEYWORD_MAX_RESULTS}
       )
-      SELECT d.path, best.score, substr(d.content, p.char_start::int + 1, p.char_length::int) AS text
+      SELECT d.path, best.score, coalesce(t.content, substr(d.content, p.char_start::int + 1, p.char_length::int)) AS text
       FROM best
       JOIN files_fts_docs d ON d.id = best.doc_id
       JOIN files_fts_parts p ON p.doc_id = best.doc_id AND p.part = best.part
+      LEFT JOIN files_fts_texts t ON t.doc_id = best.doc_id AND t.part = best.part
       ORDER BY best.score DESC, best.doc_id`);
   }
 
@@ -326,6 +335,21 @@ export class PostgresSearch implements SearchStore {
 /** The files of the drive, or of the folder in it. */
 const inScope = ({ driveId, pathPrefix }: KeywordQuery): SQL =>
   sql`drive_id = ${driveId}${pathPrefix ? sql` AND starts_with(path, ${pathPrefix})` : sql``}`;
+
+/** Splits rows so that no statement grows with the size of a document. */
+export function* batches<Row extends readonly unknown[]>(rows: Iterable<Row>): Generator<Row[]> {
+  let batch: Row[] = [];
+  let chars = 0;
+  for (const row of rows) {
+    batch.push(row);
+    for (const value of row) chars += typeof value === "string" ? value.length : 0;
+    if (batch.length < BATCH_ROWS && chars < BATCH_CHARS) continue;
+    yield batch;
+    batch = [];
+    chars = 0;
+  }
+  if (batch.length > 0) yield batch;
+}
 
 /** Nine digits bring every float32 back exactly. */
 export function vectorText(vector: Float32Array): string {

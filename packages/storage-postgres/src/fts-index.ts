@@ -27,6 +27,9 @@ const PART_MAX_CHARS = 250_000;
 const PART_WORD_POSITIONS = 256;
 /** Repeated at the start of the next part: phrases up to this long cannot fall between two parts. */
 const OVERLAP_TOKENS = 32;
+/** Only a long gap between two words, or a very long word, makes a part longer than this, or lets it repeat more. */
+const STORED_TEXT_MAX_CHARS = 500_000;
+const STORED_TEXT_MAX_REPEATED = 50_000;
 
 /** No token contains it, so no query reaches a lexeme that starts with it, not even `w*`. */
 const RESERVED = "^";
@@ -69,6 +72,8 @@ export interface DocumentPart {
   /** The part's text, in code points as Postgres counts characters. */
   charStart: number;
   charLength: number;
+  /** The same text for `files_fts_texts`, or null when a search has to cut it out of the document. */
+  text: string | null;
 }
 
 export function documentParts(driveId: string, content: string): DocumentPart[] {
@@ -90,6 +95,7 @@ export function documentParts(driveId: string, content: string): DocumentPart[] 
       tsv: Array.from(positions, ([word, at]) => `${lexeme(word)}:${at.join(",")}`).join(" "),
       charStart: start,
       charLength: (tokens.at(-1)?.end ?? start) - start,
+      text: null,
     });
   };
 
@@ -115,24 +121,31 @@ export function documentParts(driveId: string, content: string): DocumentPart[] 
 
   const marker = driveLexeme(driveId, parts.length === 1 ? "whole" : "split");
   for (const part of parts) part.tsv = `${marker} ${part.tsv}`;
-  toCodePoints(content, parts);
+  finish(content, parts);
   return parts;
 }
 
-/** Rewrites UTF-16 offsets. `parts` start in order, and may overlap. */
-function toCodePoints(content: string, parts: DocumentPart[]): void {
+/** Rewrites UTF-16 offsets, and sets the texts. `parts` start in order, and may overlap. */
+function finish(content: string, parts: DocumentPart[]): void {
   if (parts.length === 1) {
     parts[0].charLength = codePoints(content, 0, content.length);
     return;
   }
   let at = 0;
   let points = 0;
+  let lastEnd = 0;
   for (const part of parts) {
     const end = part.charStart + part.charLength;
     points += codePoints(content, at, part.charStart);
     at = part.charStart;
     part.charStart = points;
     part.charLength = codePoints(content, at, end);
+    // Without these limits, a long gap would be stored again in each of the next OVERLAP_TOKENS parts.
+    // With them, the texts together take at most about twice the document.
+    if (part.charLength <= STORED_TEXT_MAX_CHARS && lastEnd - part.charStart <= STORED_TEXT_MAX_REPEATED) {
+      part.text = content.slice(at, end);
+    }
+    lastEnd = part.charStart + part.charLength;
   }
 }
 

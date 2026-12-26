@@ -1,11 +1,8 @@
 import { arrayLiteral, type CopySource, type SqlParam, type StorageDatabase } from "@/storage";
 import { replaceNul } from "./client.js";
 import { documentParts } from "./fts-index.js";
-import { SEARCH_INDEXES } from "./schema.js";
-import { vectorText } from "./search.js";
-
-const BATCH_ROWS = 500;
-const BATCH_CHARS = 4_000_000;
+import { POSTGRES_ONLY_TABLES, SEARCH_INDEXES } from "./schema.js";
+import { BATCH_ROWS, batches, vectorText } from "./search.js";
 
 export interface TableCopy {
   table: string;
@@ -86,8 +83,8 @@ type RunQuery = <T extends unknown[]>(sql: string, params?: SqlParam[]) => Promi
 async function targetTables(query: RunQuery): Promise<Map<string, Column[]>> {
   const rows = await query<[string, string, string, string]>(`
     SELECT table_name, column_name, udt_name, is_identity FROM information_schema.columns
-    WHERE table_schema = current_schema() AND table_name NOT IN ('agent_fs_schema', 'files_fts_parts')
-    ORDER BY table_name, ordinal_position`);
+    WHERE table_schema = current_schema() AND table_name <> ALL($1::text[])
+    ORDER BY table_name, ordinal_position`, [arrayLiteral(POSTGRES_ONLY_TABLES)]);
   const references = await query<[string, string]>(`
     SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint
     WHERE contype = 'f' AND connamespace = current_schema()::regnamespace AND conrelid <> confrelid`);
@@ -98,7 +95,7 @@ async function targetTables(query: RunQuery): Promise<Map<string, Column[]>> {
     const columns = rows.filter((row) => row[0] === table);
     ordered.set(table, columns.map(([, name, type, identity]) => ({ name, type, identity: identity === "YES" })));
   };
-  for (const [table] of rows) if (table !== "files_fts_parts") visit(table);
+  for (const [table] of rows) visit(table);
   return ordered;
 }
 
@@ -116,20 +113,6 @@ function checkSource(source: CopySource, tables: Map<string, Column[]>): void {
   }
 }
 
-function* batches(rows: Iterable<unknown[]>): Generator<unknown[][]> {
-  let batch: unknown[][] = [];
-  let chars = 0;
-  for (const row of rows) {
-    batch.push(row);
-    for (const value of row) chars += typeof value === "string" ? value.length : 0;
-    if (batch.length < BATCH_ROWS && chars < BATCH_CHARS) continue;
-    yield batch;
-    batch = [];
-    chars = 0;
-  }
-  if (batch.length > 0) yield batch;
-}
-
 async function insert(query: RunQuery, table: string, columns: Column[], rows: unknown[][]): Promise<void> {
   // One array per column: the statement stays the same for every batch size.
   const arrays = columns.map((_, i) =>
@@ -142,21 +125,20 @@ async function insert(query: RunQuery, table: string, columns: Column[], rows: u
   );
 }
 
+const PART_COLUMNS = [["doc_id", "int8"], ["part", "int4"], ["char_start", "int8"], ["char_length", "int8"], ["tsv", "tsvector"]];
+const TEXT_COLUMNS = [["doc_id", "int8"], ["part", "int4"], ["content", "text"]];
+
 async function insertParts(query: RunQuery, columns: string[], docs: unknown[][]): Promise<void> {
   const field = (row: unknown[], name: string) => row[columns.indexOf(name)];
+  const insertAll = async (table: string, types: string[][], rows: unknown[][]) => {
+    const to = types.map(([name, type]) => ({ name, type, identity: false }));
+    for (const batch of batches(rows)) await insert(query, table, to, batch);
+  };
   for (const doc of docs) {
+    const id = field(doc, "id");
     const parts = documentParts(field(doc, "drive_id") as string, field(doc, "content") as string);
-    await query(
-      `INSERT INTO files_fts_parts (doc_id, part, char_start, char_length, tsv)
-       SELECT $1::bigint, p.n - 1, p.char_start, p.char_length, p.tsv::tsvector
-       FROM unnest($2::bigint[], $3::bigint[], $4::text[]) WITH ORDINALITY AS p(char_start, char_length, tsv, n)`,
-      [
-        field(doc, "id") as number,
-        arrayLiteral(parts.map((part) => part.charStart)),
-        arrayLiteral(parts.map((part) => part.charLength)),
-        arrayLiteral(parts.map((part) => part.tsv)),
-      ]
-    );
+    await insertAll("files_fts_parts", PART_COLUMNS, parts.map(({ charStart, charLength, tsv }, i) => [id, i, charStart, charLength, tsv]));
+    await insertAll("files_fts_texts", TEXT_COLUMNS, parts.flatMap(({ text }, i) => (text === null ? [] : [[id, i, text]])));
   }
 }
 
