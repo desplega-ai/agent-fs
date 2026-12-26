@@ -660,17 +660,19 @@ describe("pruneWebhookDeliveries", () => {
       ).run();
 
     await fill(3 * PRUNE_BATCH);
-    const left: number[] = [];
-    let done = false;
-    const pruned = pruneWebhookDeliveries(db, { now }).finally(() => (done = true));
-    while (!done) {
-      left.push(await count());
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect(await pruned).toBe(3 * PRUNE_BATCH);
-    // The prune yields between batches, so the counts in between are seen.
-    expect(left).toContain(2 * PRUNE_BATCH);
-    expect(left).toContain(PRUNE_BATCH);
+    // Queues other work when a batch ends. Polling the row count instead misses batches on Postgres,
+    // where the count and the prune run on two connections.
+    const order: string[] = [];
+    const run = db.run.bind(db);
+    db.run = (async (query: Parameters<typeof run>[0]) => {
+      order.push("batch");
+      const result = await run(query);
+      setImmediate(() => order.push("other work"));
+      return result;
+    }) as unknown as typeof run;
+    expect(await pruneWebhookDeliveries(db, { now })).toBe(3 * PRUNE_BATCH);
+    // The last batch finds no rows.
+    expect(order).toEqual(["batch", "other work", "batch", "other work", "batch", "other work", "batch"]);
 
     await fill(3 * PRUNE_BATCH);
     const stop = new AbortController();

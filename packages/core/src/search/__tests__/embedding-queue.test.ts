@@ -9,7 +9,7 @@ import { runPendingEmbeddings } from "../embedding-migration.js";
 import { EmbeddingGemmaProvider } from "../embeddings/embeddinggemma.js";
 import type { EmbeddingGemmaWorker } from "../embeddings/embeddinggemma-worker.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
-import { MAX_QUEUED_EMBED_CHARS } from "../pipeline.js";
+import { MAX_QUEUED_EMBED_CHARS, withEmbeddingSlot } from "../pipeline.js";
 
 const pendingCount = async (db: DB) =>
   (await rawDb(db).prepare("SELECT COUNT(*) AS n FROM files WHERE embedding_status = 'pending'").get() as { n: number }).n;
@@ -142,6 +142,11 @@ describe("embedding slot order", () => {
     return { provider, calls, open };
   }
 
+  /** Takes one of the two slots until the returned function is called. */
+  const holdSlot = () => new Promise<() => void>((held) => {
+    void withEmbeddingSlot({ driveId: "held", chars: 0 }, () => new Promise<void>((free) => held(free)));
+  });
+
   async function settle(db: DB) {
     for (let i = 0; i < 3000 && await pendingCount(db) > 0; i++) await Bun.sleep(5);
     expect(await pendingCount(db)).toBe(0);
@@ -152,15 +157,23 @@ describe("embedding slot order", () => {
     const other = { ...ctx, driveId: (await createDrive(db, { orgId, name: "other", creatorUserId: userId })).id };
     const { provider, calls, open } = gatedProvider(1);
     ctx.embeddingProvider = other.embeddingProvider = provider;
-    for (let i = 0; i < 3; i++) await write(ctx, { path: `/big-${i}.md`, content: paragraphs(40) });
-    for (let i = 0; i < 4; i++) await write(ctx, { path: `/small-${i}.md`, content: "short note" });
-    await write(other, { path: "/other.md", content: "short note" });
-    open();
-    await settle(db);
+    // A job reads the database between its slot and its provider call, so with two slots at work
+    // the calls can come in another order than the slots were given.
+    const freeSlot = await holdSlot();
+    try {
+      for (let i = 0; i < 3; i++) await write(ctx, { path: `/big-${i}.md`, content: paragraphs(40) });
+      for (let i = 0; i < 4; i++) await write(ctx, { path: `/small-${i}.md`, content: "short note" });
+      await write(other, { path: "/other.md", content: "short note" });
+      open();
+      await settle(db);
+    } finally {
+      freeSlot();
+    }
 
     const order = calls.map((call) => call.title);
-    // Two long files hold the slots. The other drive is served next, then the short files.
-    expect(order.indexOf("other.md")).toBeLessThanOrEqual(3);
+    // A long file holds the slot, and can get it once more: every 8th slot goes to the oldest file.
+    // The other drive is served next, then the short files.
+    expect(order.indexOf("other.md")).toBeLessThanOrEqual(2);
     for (let i = 0; i < 4; i++) expect(order.indexOf(`small-${i}.md`)).toBeLessThan(12);
     // The long files finish one after the other instead of all at the end.
     expect(order.lastIndexOf("big-0.md")).toBeLessThan(order.lastIndexOf("big-2.md") - 30);
