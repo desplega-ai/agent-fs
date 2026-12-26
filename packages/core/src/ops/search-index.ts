@@ -27,7 +27,7 @@ export async function clearSearchData(ctx: OpContext, path: string, kind: ChunkD
         )
       )
       .run();
-  }, { snapshot: true });
+  }, { snapshot: true, join: true });
 }
 
 export async function indexTextForSearch(
@@ -69,7 +69,7 @@ async function indexText(ctx: OpContext, path: string, content: string, pdfPageI
 }
 
 /** Starts the embedding job. Never inside a transaction: a rollback would leave the job, with text nobody stored. */
-function embedText(ctx: OpContext, path: string, content: string, version: string | null, pageStarts?: number[]): void {
+export function embedText(ctx: OpContext, path: string, content: string, version: string | null, pageStarts?: number[]): void {
   runDetached(() => {
     const queued = scheduleEmbedding(ctx.db, ctx.embeddingProvider ?? null, {
       path,

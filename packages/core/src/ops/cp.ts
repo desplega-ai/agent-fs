@@ -7,7 +7,7 @@ import {
 import { copiedMimeType, htmlPageText } from "./mime.js";
 import { createIndexedVersion } from "./search-index.js";
 import { invalidateDriveGlobListings } from "./glob-cache.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
@@ -19,6 +19,7 @@ export async function cp(
 ): Promise<CpResult> {
   const from = normalizePath(params.from);
   const to = normalizePath(params.to);
+  assertFilePath(to, "to");
   if (from === to) {
     throw new ValidationError("Source and destination are the same path");
   }

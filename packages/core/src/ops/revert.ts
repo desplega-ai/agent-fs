@@ -11,7 +11,7 @@ import { NotFoundError, AgentFSError } from "../errors.js";
 import { assertCapability } from "../storage/capabilities.js";
 import { detectMimeType, htmlPageText } from "./mime.js";
 import { createIndexedVersion } from "./search-index.js";
-import { normalizePath } from "./paths.js";
+import { assertFilePath, normalizePath } from "./paths.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
 
@@ -20,6 +20,7 @@ export async function revert(
   params: RevertParams
 ): Promise<RevertResult> {
   const path = normalizePath(params.path);
+  assertFilePath(path);
   // Capability gate: a backend without object versioning can never retrieve
   // old content by version handle, so fail fast with a typed, friendly error
   // rather than a raw S3/FS error later. (The narrower VERSIONING_REQUIRED

@@ -53,7 +53,7 @@ if (!process.env.AGENT_FS_TEST_POSTGRES_URL) {
 const files: string[] = [];
 for (const file of new Glob("packages/{core,server,storage-postgres}/src/**/*.test.ts").scanSync(ROOT)) {
   if ([...SQLITE_ONLY, ...TIMERS].some((skipped) => file.startsWith(skipped))) continue;
-  if (/\b(createTest(Context|Db)|postgresTestDatabases)\(/.test(await Bun.file(join(ROOT, file)).text())) files.push(`./${file}`);
+  if (/\b(createTest(Context|Db)|postgresTestDatabases|withEmptyDatabase)\(/.test(await Bun.file(join(ROOT, file)).text())) files.push(`./${file}`);
 }
 console.log(`${files.length} test files on Postgres`);
 

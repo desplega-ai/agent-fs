@@ -97,6 +97,18 @@ describe("mv and text embeddings", () => {
     expect(await text("/d.pdf")).toBe("still not a pdf");
   }, 20_000);
 
+  test("an HTML page renamed to another type is embedded again, as its source", async () => {
+    const { ctx, release, status, settled, chunks } = await setup();
+    release();
+    await write(ctx, { path: "/a.html", content: "<p>hello world</p>" });
+    expect(await settled("/a.html")).toBe("indexed");
+    await mv(ctx, { from: "/a.html", to: "/b.md" });
+    expect(await settled("/b.md")).toBe("indexed");
+    expect(await status("/b.md")).toBe("indexed");
+    expect((await chunks("/b.md")).map((c) => c.content)).toEqual(["<p>hello world</p>"]);
+    expect(await chunks("/a.html")).toEqual([]);
+  });
+
   test("an embedding that finishes during the move is kept, not repeated", async () => {
     const { ctx, s3, release, requests, settled, status, chunks } = await setup();
     await write(ctx, { path: "/a.md", content: "hello world" });

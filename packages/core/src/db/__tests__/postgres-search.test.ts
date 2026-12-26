@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { StorageDatabase } from "@/storage";
 import { openSqliteDatabase } from "@/storage-sqlite";
 import { createDrive } from "../../identity/drives.js";
+import { dispatchOp } from "../../ops/index.js";
 import { createTestContext, createTestDb, onPostgres, recordQueries } from "../../test-utils.js";
 import { schema } from "../index.js";
 
@@ -99,6 +100,18 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
     expect(first / patterns.length).toBeGreaterThan(0.95);
   }, 60_000);
 
+  test("takes the length of a split file from the parts that match", async () => {
+    const db = createTestDb() as StorageDatabase;
+    const words = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(" ");
+    // Only the first part differs, and the word stands in the second one.
+    for (const prefix of ["a", "a".repeat(50)]) {
+      await db.search.putDocument({ driveId: "d1", path: `/${prefix}`, content: `${words(3_900, prefix)} ${words(500, "same")} needle` });
+    }
+    const hits = await search(db, "needle");
+    expect(hits).toHaveLength(2);
+    expect(hits[0].rank).toBe(hits[1].rank);
+  }, 30_000);
+
   test("finds the best files of an OR without reading every file that holds a common word", async () => {
     const { next } = randomizer(4);
     const word = () => `w${Math.floor(Math.exp(next() * Math.log(3_000)))}`;
@@ -152,6 +165,44 @@ describe.skipIf(!onPostgres)("keyword search on Postgres against FTS5", () => {
       expect({ words, scope, reads: few.count }).toEqual({ words, scope, reads: 1 });
     }
   }, 60_000);
+});
+
+describe.skipIf(!onPostgres)("a document with a long gap between two words", () => {
+  test("has a small index after a write, an overwrite, a move and a reindex", async () => {
+    const { ctx, db } = await createTestContext();
+    const words = (word: string) => Array.from({ length: 40 }, (_, i) => `${word}${i}`).join(" ");
+    // The first gap is short enough to store, once. The second one is not.
+    const gaps = (char: string) => `${words("alpha")} ${char.repeat(300_000)} ${words("beta")} ${char.repeat(600_000)} ${words("gamma")}`;
+    const check = async (path: string) => {
+      const [[parts, texts, stored]] = await db.values<[number, number, number]>(`SELECT (SELECT count(*) FROM files_fts_parts), count(*), sum(length(content)) FROM files_fts_texts`);
+      expect(parts).toBeGreaterThan(60);
+      expect(texts).toBeLessThan(parts);
+      expect(stored).toBeLessThan(310_000);
+      const search = async (pattern: string) => ((await dispatchOp(ctx, "fts", { pattern })) as { matches: { path: string; snippet: string }[] }).matches;
+      expect(await search("gamma39")).toEqual([expect.objectContaining({ path, snippet: expect.stringContaining("gamma38 <b>gamma39</b>") })]);
+      // The words stand on both sides of a gap, in a part whose text is not stored.
+      expect(await search('"beta39 gamma0"')).toEqual([
+        expect.objectContaining({ path, snippet: expect.stringMatching(/^\.\.\.beta.* beta38 <b>beta39<\/b>\.\.\.$/) }),
+      ]);
+    };
+
+    await dispatchOp(ctx, "write", { path: "/gap.txt", content: gaps("\0") });
+    await check("/gap.txt");
+    await dispatchOp(ctx, "write", { path: "/gap.txt", content: gaps(".") });
+    await check("/gap.txt");
+    await dispatchOp(ctx, "mv", { from: "/gap.txt", to: "/moved.txt" });
+    await check("/moved.txt");
+    await db.run("DELETE FROM files_fts_docs");
+    await db.run("UPDATE files SET embedding_status = 'failed'");
+    // "skipped" is about the embeddings, which need a provider. The text is indexed again.
+    expect(await dispatchOp(ctx, "reindex", {})).toEqual({ reindexed: 0, failed: 0, skipped: 1 });
+    await check("/moved.txt");
+
+    // The snippet comes from the stored text of the part, without a read of the document.
+    await db.run("UPDATE files_fts_docs SET content = ''");
+    const { matches } = await dispatchOp(ctx, "fts", { pattern: "gamma39" }) as { matches: { snippet: string }[] };
+    expect(matches[0].snippet).toContain("gamma38 <b>gamma39</b>");
+  }, 30_000);
 });
 
 describe.skipIf(!onPostgres)("vector search on Postgres against a full comparison", () => {

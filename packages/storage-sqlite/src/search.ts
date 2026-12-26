@@ -34,7 +34,7 @@ export class SqliteSearch implements SearchStore {
     await this.db.transaction(async (tx) => {
       await this.deleteDocument({ driveId, path });
       await tx.run(sql`INSERT INTO files_fts_docs(drive_id, path, content) VALUES (${driveId}, ${path}, ${content})`);
-    });
+    }, { join: true });
   }
 
   async deleteDocument({ driveId, path }: SearchKey): Promise<void> {

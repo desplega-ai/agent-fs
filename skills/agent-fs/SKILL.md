@@ -30,7 +30,8 @@ description: >-
   agent-fs web", "mount at login"). Also use
   when the user wants to use agent-fs as a just-bash filesystem. Also use when the
   user wants to set up agent-fs without Docker or S3 ("local filesystem backend",
-  "filesystem storage", "no docker", "onboard --filesystem", "store files on disk").
+  "filesystem storage", "no docker", "onboard --filesystem", "store files on disk"),
+  or to move its database to Postgres ("migrate agent-fs to postgres", "db check", "db copy").
   If the user
   mentions agent-fs in any context, always consult this skill.
 ---
@@ -41,7 +42,7 @@ agent-fs is an agent-first filesystem with full versioning, full-text search (FT
 
 ## Storage Backends
 
-agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db copy` moves a SQLite database into an empty Postgres one ([setup, backup and differences](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
+agent-fs stores file bytes in a pluggable storage backend. The durable value — version history, comments, and search — lives in the server's database and works identically on every backend. That database is a SQLite file, or Postgres when the server has `AGENT_FS_DATABASE_URL` set. Commands and results are the same on both. `agent-fs db check` tests a Postgres database for the move, and `agent-fs db copy` copies the SQLite database into it ([guide](https://agent-fs.dev/docs/postgres), [differences and backup](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite)).
 
 | Backend | Setup | Versioning tier | `signed-url` |
 |---------|-------|-----------------|--------------|
@@ -152,8 +153,8 @@ symlinks are unsupported and throw `EPERM`.
 | `glob` | `agent-fs glob <pattern> [--path <prefix>]` | Find files by pattern (`*.md`, `**/*.md`) across all storage pages. Case-sensitive |
 | `find` | `agent-fs find <query> [--path <prefix>] [--limit <n>]` | Find files by approximate name. Ignores case and accents and takes words in any order (query up to 256 characters). When no file has every word as typed, letters can be skipped (`zphr` finds `Zephyr.pdf`). Best match first: file-name hits rank above folder hits. Default limit 50. Returns `{ matches, total }` |
 | `rm` | `agent-fs rm <path>` | Delete a file (`NOT_FOUND` if no live file is at the path) |
-| `mv` | `agent-fs mv <from> <to> [-m, --message <msg>]` | Move or rename a file (`NOT_FOUND` if the source is missing) |
-| `cp` | `agent-fs cp <from> <to>` | Copy a file (`NOT_FOUND` if the source is missing) |
+| `mv` | `agent-fs mv <from> <to> [-m, --message <msg>]` | Move or rename a file (`NOT_FOUND` if the source is missing). `<to>` is a file path: `/` is refused with `VALIDATION_ERROR` |
+| `cp` | `agent-fs cp <from> <to>` | Copy a file (`NOT_FOUND` if the source is missing). `<to>` is a file path: `/` is refused with `VALIDATION_ERROR` |
 | `signed-url` | `agent-fs signed-url <path> [--expires-in <seconds>] [--inline]` | Generate a download URL. On S3/MinIO: a presigned URL (default 24h, max 7 days, `kind: "presigned"`). On local-FS: an authenticated in-app link (`kind: "app"`, requires sign-in, non-expiring) when the server has `AGENT_FS_APP_URL`, else `UNSUPPORTED_OPERATION`. By default the URL forces a download; `--inline` makes the browser render the file instead (PDF, image). |
 | `share-create` | `agent-fs share-create <path> [--expires-in <seconds\|never>] [--max-views <n>] [--one-off] [--generate-password \| --password-stdin \| --password <pw>]` | Create a public link for a file or folder. A file gets a `/share/<token>` page on the API host: a read-only preview (markdown, text/code, image, PDF, audio, video, and HTML rendered in a sandbox) and a Download button. A folder becomes an HTML site at `/site/<token>/` (`kind: "site"`, no view limits). Default 24h, max 7 days; `--expires-in never` (API: `expiresIn: null`) makes a link with no time limit (a revoke or a view limit still ends it); `--one-off` (= `--max-views 1`) makes a file link single-use. `--generate-password` (API: `generatePassword: true`) or `--password-stdin`/`--password` (API: `password`, 8-256 chars) makes a file link ask for a password; a generated one is returned once as `password`. Folders reject a password. Returns `{ id, kind, url, urlSource, sharePath, expiresIn, expiresAt, maxViews, protected, password? }` (both expiry fields `null` for a link that never expires); `urlSource` is `configured` when `url` is built on `AGENT_FS_PUBLIC_URL`. |
 | `share-revoke` | `agent-fs share-revoke [<id>] [--token <token-or-url>] [--path <path>]` | Kill share links immediately. Exactly one selector: the `id` from `share-create`, the token/URL, or a file or folder path (every link to it). Creator or drive admin only. |
@@ -414,6 +415,7 @@ The live UI uses this summary for its star prompt without traversing folders.
 | `server` | `agent-fs server` | Run the server in the foreground (containers, process managers). Host and port come from `SERVER_HOST` and `SERVER_PORT` |
 | `mcp` | `agent-fs mcp` | MCP server on stdio, a proxy to the running server ([MCP setup](https://agent-fs.dev/docs/mcp-setup)) |
 | `docs` | `agent-fs docs` | Print this reference |
+| `db check` | `agent-fs db check [--from <file>]` | Check that `db copy` and the server can use the Postgres database that `AGENT_FS_DATABASE_URL` names: one pass, warn or fail line per requirement, each with its fix. Exits 1 on a fail. Changes nothing, and the server can keep running |
 | `db copy` | `agent-fs db copy [--from <file>]` | Copy the SQLite database into the empty Postgres database that `AGENT_FS_DATABASE_URL` names |
 | `update` | `agent-fs update [--check]` | Upgrade the CLI to the latest npm release with the package manager that installed it (bun, npm or pnpm); prints `old -> new`. `--check` only reports. |
 

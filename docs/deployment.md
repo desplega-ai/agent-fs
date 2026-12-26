@@ -202,7 +202,7 @@ curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/js
 curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/json" -d '{"email": "agent-b@agents.local"}'
 ```
 
-The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. See [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) for the requirements, the copy command, backup and the differences.
+The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. [Move from SQLite to Postgres](./postgres.md) is the guide for a server that already has data, and [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) has the differences, upgrades and backup.
 
 Each agent gets its own identity, so file operations are attributed to the agent that performed them. Use `log` to see who wrote what.
 

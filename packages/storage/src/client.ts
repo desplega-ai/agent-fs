@@ -28,6 +28,11 @@ export interface TransactionOptions {
    * one. No effect on SQLite, which runs one transaction at a time.
    */
   snapshot?: boolean;
+  /**
+   * A nested call runs as part of the open transaction, without a savepoint and
+   * its two statements. For work whose failure no caller catches to carry on.
+   */
+  join?: boolean;
 }
 
 /** What an engine package supplies. Everything about transactions lives in {@link StorageClient}. */
@@ -158,6 +163,7 @@ export class StorageClient {
   async transaction<T>(fn: () => Promise<T>, options: TransactionOptions = {}): Promise<T> {
     const parent = await this.current();
     if (parent) {
+      if (options.join) return fn();
       return parent.lock.run(async () => {
         if (parent.state !== "open") throw new TransactionClosedError(parent.failure?.error);
         const scope = new Scope(parent.conn, parent);

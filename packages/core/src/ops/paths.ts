@@ -17,6 +17,15 @@ export function normalizePath(path: string): string {
   return p;
 }
 
+export function assertFilePath(path: string, field = "path"): void {
+  if (path.split("/").every((segment) => segment === "" || segment === ".")) {
+    throw new ValidationError("Path must name a file, not the drive root", {
+      field,
+      suggestion: "Give a file name, e.g. /notes.md",
+    });
+  }
+}
+
 /** Ensure a directory prefix starts with `/` and ends with `/`. */
 export function normalizePrefix(path: string): string {
   let p = path;
