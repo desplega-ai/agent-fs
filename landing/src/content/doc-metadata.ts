@@ -147,7 +147,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Use a drive as a folder: what works where, and what you need.",
     section: "Mount as a folder",
     sourcePath: "docs/mounting/README.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "mount folder fuse nfs mounting filesystem",
   },
   {
@@ -183,7 +183,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Mount on a clean Linux server, also after a reboot.",
     section: "Mount as a folder",
     sourcePath: "docs/mounting/hetzner.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "vm vps systemd boot server",
   },
   {
@@ -226,7 +226,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Check a Postgres database, rehearse, and move a server from SQLite to it.",
     section: "Run a server",
     sourcePath: "docs/postgres.md",
-    updated: "2026-12-25",
+    updated: "2026-12-27",
     keywords: "migrate migration sqlite pgvector database db check db copy pooler backup",
   },
   {

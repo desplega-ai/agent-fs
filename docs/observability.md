@@ -11,7 +11,9 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # If your backend needs a key:
 export OTEL_EXPORTER_OTLP_HEADERS="signoz-ingestion-key=<key>"
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 The server log says `[OTel] enabled for agent-fs-api`. Without the endpoint, the server never loads the OpenTelemetry SDK.

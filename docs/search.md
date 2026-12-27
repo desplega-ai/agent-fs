@@ -120,7 +120,7 @@ agent-fs fts '"money-back"' --path /support/
 ```
 
 ```bash tab="HTTP"
-# `agent-fs drive current` prints your org id.
+# The command agent-fs drive current prints your org id.
 # This searches the default drive of the org. For another drive, add "driveId".
 curl "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \

@@ -177,7 +177,7 @@ The table `big` exists only in this query. The next one starts empty.
 ## API usage
 
 ```bash
-# `agent-fs drive current` prints your org id.
+# The command agent-fs drive current prints your org id.
 # This uses the default drive of the org. For another drive, add "driveId".
 curl "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \

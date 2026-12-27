@@ -144,7 +144,7 @@ DROP DATABASE agent_fs_rehearsal;
 2. Stop the server. `db copy` notices a daemon on the same machine, but not a server in another container.
 3. Back up the SQLite file, and the webhook key if you have one.
 4. Copy.
-5. Start the server with `AGENT_FS_DATABASE_URL`, and only if the copy ended with no error.
+5. Start the server with `AGENT_FS_DATABASE_URL`, and only if the copy ended with no error. Keep the other variables that it had, such as `EMBEDDING_PROVIDER`.
 
 ```bash
 agent-fs daemon stop
@@ -191,7 +191,7 @@ pg_dump -Fc -f agent-fs.dump "$PG"
 
 ## Go back
 
-Stop the server and start it without `AGENT_FS_DATABASE_URL`. The copy did not change the SQLite file.
+Stop the server and start it without `AGENT_FS_DATABASE_URL`, but with its other variables. The copy did not change the SQLite file.
 
 ```bash
 agent-fs daemon stop

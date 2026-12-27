@@ -23,7 +23,7 @@ EMBEDDING_PROVIDER=local agent-fs daemon start
 
 # Or a server that exists
 export AGENT_FS_API_URL=https://agent-fs.example.com
-export AGENT_FS_API_KEY=<your-api-key>
+export AGENT_FS_API_KEY=YOUR_API_KEY
 
 # Check either way. A new server can need a second to start
 agent-fs ls /

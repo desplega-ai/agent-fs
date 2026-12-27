@@ -27,6 +27,9 @@ Everything runs on your machine: the server, a SQLite database and your files.
 
 ### Setup
 
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash
 bun add -g @desplega.ai/agent-fs
 
@@ -34,8 +37,10 @@ bun add -g @desplega.ai/agent-fs
 agent-fs onboard --filesystem -y
 
 # onboard does not start the server
-agent-fs daemon start
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
+
+`EMBEDDING_PROVIDER=local` keeps the text of your files on this machine, [also when a key for OpenAI or Google is set](#embedding-providers). Use it each time you start the server.
 
 Check that it works:
 
@@ -66,7 +71,7 @@ Your data is in the folder `~/.agent-fs`:
 agent-fs onboard -y
 
 # Keeps old versions in the bucket, so that you can go back to them
-S3_ENABLE_VERSIONING=true agent-fs daemon start
+EMBEDDING_PROVIDER=local S3_ENABLE_VERSIONING=true agent-fs daemon start
 ```
 
 - After a reboot, run `docker start agent-fs-minio` before you start the server.
@@ -76,7 +81,7 @@ S3_ENABLE_VERSIONING=true agent-fs daemon start
 
 ```bash
 # Start the server in the background
-agent-fs daemon start
+EMBEDDING_PROVIDER=local agent-fs daemon start
 
 # See if it runs
 agent-fs daemon status
@@ -95,15 +100,22 @@ The server runs on your machine and keeps your files in your own bucket. This wo
 
 agent-fs does not create the bucket, so create it first. Then set up a new install:
 
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash
 agent-fs onboard \
   --s3-endpoint "https://ACCOUNT_ID.r2.cloudflarestorage.com" \
   --s3-bucket "agentfs" --s3-region "auto" \
   --s3-access-key "YOUR_ACCESS_KEY" --s3-secret-key "YOUR_SECRET_KEY"
-agent-fs daemon start
 ```
 
-`onboard` asks for the email address of your account. [S3 Provider Notes](#s3-provider-notes) has the endpoint and the region of each provider.
+`onboard` asks for the email address of your account. [S3 Provider Notes](#s3-provider-notes) has the endpoint and the region of each provider. Then start the server:
+
+```bash
+# To use OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+```
 
 To change an existing install instead:
 
@@ -114,9 +126,10 @@ agent-fs config set s3.bucket "agentfs"
 agent-fs config set s3.region "auto"
 agent-fs config set s3.accessKeyId "YOUR_ACCESS_KEY"
 agent-fs config set s3.secretAccessKey "YOUR_SECRET_KEY"
-
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 > [!WARNING]
@@ -160,7 +173,9 @@ To change from a key pair to a role, unset the variables, clear the saved keys a
 agent-fs config set s3.accessKeyId ""
 agent-fs config set s3.secretAccessKey ""
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 agent-fs config validate
 ```
 
@@ -199,7 +214,9 @@ If the SDK finds no valid credentials, `config validate` shows the reason. File 
 
 ```bash
 agent-fs daemon stop
-S3_ENABLE_VERSIONING=true agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local S3_ENABLE_VERSIONING=true agent-fs daemon start
 ```
 
 The server log then says `storage bucket versioning enabled`. You need the variable only once, because the bucket keeps the setting. Your access key must have the right to change it.
@@ -228,6 +245,9 @@ One server for several people and agents. Each of them has an account, and you i
 
 Install [Bun](#prerequisites) and agent-fs on a machine that everyone can reach:
 
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash title="On the server"
 bun add -g @desplega.ai/agent-fs
 agent-fs onboard --filesystem -y
@@ -243,6 +263,8 @@ By default, the server listens on `127.0.0.1`, which only the same machine can r
   ```bash title="On the server, in a private network"
   SERVER_HOST=0.0.0.0 SERVER_PORT=7433 agent-fs server
   ```
+
+If `OPENAI_API_KEY` or `GEMINI_API_KEY` is set on that machine, the server sends the text of all files to OpenAI or Google. [Choose the provider yourself](#embedding-providers).
 
 `agent-fs server` takes no flags and stays in the foreground, so a service manager such as systemd can run it. GitHub has the list of [all variables of the server](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
 
@@ -611,7 +633,9 @@ Make a [backup](#database). Then install the newest version and restart the serv
 ```bash
 agent-fs update
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 - `agent-fs update --check` only shows if there is a newer version.
@@ -676,6 +700,6 @@ tail -n 20 ~/.agent-fs/agent-fs.log
 | `Failed to start server. Is port 7433 in use?` | Stop the other program, or choose another port with `agent-fs config set server.port 7434` |
 | `This build of sqlite3 does not support dynamic extension loading` | [Install SQLite from Homebrew](#sqlite_error-no-such-module-fts5) |
 | `config.json must be valid JSON` | Correct the file in an editor |
-| `Daemon already running`, but the CLI cannot connect | Delete `~/.agent-fs/agent-fs.pid`, then run `agent-fs daemon start`. Do not run `daemon stop`: it can stop another program that has the same process ID |
+| `Daemon already running`, but the CLI cannot connect | Delete `~/.agent-fs/agent-fs.pid`, then start the server again. Do not run `daemon stop`: it can stop another program that has the same process ID |
 
 After a crash, you do not have to delete this file. `daemon start` does it.

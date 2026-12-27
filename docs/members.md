@@ -47,7 +47,7 @@ agent-fs --org lumen member invite ana@lumen.example \
 > `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine. If you still need that key, first copy it with `agent-fs config get auth.apiKey`, or give the new account [its own config folder](#make-the-account-for-an-agent-yourself).
 
 ```bash tab="CLI"
-# If you have an account on this server, leave out `auth register`
+# If you have an account on this server, leave out auth register
 agent-fs config set apiUrl https://agent-fs.example.com
 agent-fs auth register reviewer@agents.example
 
@@ -63,12 +63,12 @@ agent-fs drive switch f019d63d
 
 ```bash tab="HTTP"
 # AGENT_FS_API_URL is the address of the server.
-# The answer has your key in `apiKey`. Put it in AGENT_FS_API_KEY
+# The answer has your key in apiKey. Put it in AGENT_FS_API_KEY
 curl -X POST "$AGENT_FS_API_URL/auth/register" \
   -H "Content-Type: application/json" \
   -d '{"email": "reviewer@agents.example"}'
 
-# TOKEN is the invite token. The answer has `orgId`, and `driveId` for each drive
+# TOKEN is the invite token. The answer has orgId, and driveId for each drive
 curl -X POST "$AGENT_FS_API_URL/invites/$TOKEN/accept" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY"
 ```
@@ -135,7 +135,7 @@ If a token is lost, invite the same address again.
 ## Change a role
 
 ```bash
-# For admins. Everyone on the drive can run `agent-fs members`, which shows no roles
+# For admins. Everyone on the drive can run agent-fs members, which shows no roles
 agent-fs --drive launch member list
 # you@lumen.example  [admin]
 # ana@lumen.example  [editor]
@@ -190,7 +190,7 @@ curl -X POST "$AGENT_FS_API_URL/auth/keys" \
   -d '{"label": "backup"}'
 # {"id":"d400fe85","label":"backup","createdAt":"2026-12-25T22:57:37.000Z","apiKey":"af_063c81..."}
 
-# List your keys. `lastUsedAt` is the last use, but it is always null for the key `primary`
+# List your keys. lastUsedAt is the last use, but it is always null for the key primary
 curl "$AGENT_FS_API_URL/auth/keys" -H "Authorization: Bearer $AGENT_FS_API_KEY"
 
 # Revoke one. Never revoke your last key, or you lose the account
@@ -218,7 +218,7 @@ A reset also ends the keys that an org admin made for you, but not the keys that
 An org admin can make a key that works only in that org:
 
 ```bash
-# Prints the user ids. `agent-fs org list` prints the org ids
+# Prints the user ids. The command agent-fs org list prints the org ids
 agent-fs --org lumen --json member list
 
 curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/members/$USER_ID/keys" \

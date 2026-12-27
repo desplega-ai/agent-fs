@@ -69,7 +69,7 @@ agent-fs share-create /sales/offer.pdf \
 ```
 
 ```bash tab="HTTP"
-# `agent-fs drive current` prints your org id.
+# The command agent-fs drive current prints your org id.
 # This uses the default drive of the org. For another drive, add "driveId".
 curl "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \
@@ -185,7 +185,9 @@ The server builds a link from the address that your CLI or agent uses. Nobody el
 # In a container, set AGENT_FS_PUBLIC_URL instead
 agent-fs config set server.publicUrl https://agent-fs.example.com
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 - The address must start with `https://` or `http://`, or the server does not start.

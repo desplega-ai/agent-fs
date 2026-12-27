@@ -12,7 +12,9 @@ On the server, turn on delivery and restart:
 # In a container, set this variable there and restart the container
 export AGENT_FS_WEBHOOK_WORKER=true
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 On your own machine, create a webhook for your current drive. You must be an admin of the drive or its org.

@@ -137,7 +137,7 @@ Mounted drive 300d1856 at /Users/maya/agent-fs
 This mounts the drive now and at each login. If a drive is already mounted, the command unmounts it first. If the mount process crashes, macOS starts it again within about 30 seconds.
 
 - The login mount keeps this drive and this folder. Run the command again after you change the drive or the server.
-- It does not start your server. If the server runs on this Mac, run `agent-fs daemon start` after each restart of the Mac.
+- It does not start your server. If the server runs on this Mac, run `EMBEDDING_PROVIDER=local agent-fs daemon start` after each restart of the Mac, as in [Getting started](../getting-started.md#option-a-run-your-own-server).
 - `agent-fs unmount` stops the mount until your next login.
 - `agent-fs mount --uninstall` unmounts, and removes the login mount and the Finder action.
 
@@ -189,7 +189,7 @@ When `agent-fs mount` prints `Mount failed`, the reason is in the log lines belo
 
 | Message | What to do |
 |---|---|
-| `agent-fs is already mounted` | Run `agent-fs unmount` first |
+| `agent-fs is already mounted` | Run `agent-fs unmount` first. But if `mount -t nfs` does not show the folder in the message, nothing is mounted, for example after a crash of the Mac. Then run `rm ~/.agent-fs/nfs-mount.json`, and mount again. Do not run `unmount`: it can stop another program that has the same process ID |
 | `Mountpoint is not empty` | Name a new or empty folder |
 | `mount_nfs failed` | macOS refused the mount. The message has two commands: one starts the NFS server, and one mounts it with `sudo` |
 | `Dead mount` in `mount status` | The mount process was killed or crashed, and Finder can show an empty folder. Run `agent-fs unmount`, then `agent-fs mount` |

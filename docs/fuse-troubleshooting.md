@@ -11,7 +11,7 @@ Find your error message from the Linux mount, what it means, and what to type. F
 | `Mountpoint does not exist` | Make the folder: `mkdir -p /mnt/agent-fs` |
 | `Mountpoint is not empty` | Mount at an empty folder |
 | `A mount is already running` | One mount shows all your drives. To use another folder, run `agent-fs umount <path>` first. If the folder in the message is empty, nothing is mounted, for example after a restart. Then run `rm ~/.agent-fs/mount.pid`, and mount again. Do not run `umount`: it can stop another program that has the same process ID |
-| `Daemon socket not found` | Run `agent-fs daemon start`. If the server is in a container or on another machine, [use `--remote`](./fuse-mount.md#mount-from-a-remote-server) |
+| `Daemon socket not found` | Run `EMBEDDING_PROVIDER=local agent-fs daemon start`. If the server is in a container or on another machine, [use `--remote`](./fuse-mount.md#mount-from-a-remote-server) |
 | `--remote requires both an API URL and an API key` | Set `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` |
 | `FUSE helper not found` | [Install the helper](#agent-fs-fuse-command-not-found) |
 
@@ -38,7 +38,7 @@ agent-fs mount /mnt/agent-fs --foreground
 
 This message has several causes. Check them in this order:
 
-1. **The server does not answer.** Then every file fails, and `agent-fs org list` prints `Cannot connect`. Start your own server with `agent-fs daemon start`. You do not need to mount again.
+1. **The server does not answer.** Then every file fails, and `agent-fs org list` prints `Cannot connect`. Start your own server with `EMBEDDING_PROVIDER=local agent-fs daemon start`. You do not need to mount again.
 2. **With `--remote`, the key was already wrong when you mounted.** Then `agent-fs org list` prints `Invalid API key`. Set the right key, unmount, and mount again.
 3. **Someone else saved the file first.** Then only this save fails. Their version stays, and [your text is kept](#get-back-a-file-that-was-not-saved).
 4. **The file is too large, or the network too slow.** See the [limits for large files](./fuse-mount.md#what-you-can-and-cant-do).

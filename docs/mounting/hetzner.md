@@ -86,10 +86,9 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-The unit needs an empty folder, so unmount first. Then start it:
+The unit needs an empty folder. If `ls /mnt/agent-fs` shows your drives, first run `agent-fs umount /mnt/agent-fs`. After a restart of the machine the folder is empty. Do not run `umount` then, because it can stop another program. Start the unit:
 
 ```bash
-agent-fs umount /mnt/agent-fs
 systemctl daemon-reload
 systemctl enable --now agent-fs-mount
 ```

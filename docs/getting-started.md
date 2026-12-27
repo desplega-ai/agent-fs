@@ -66,6 +66,9 @@ A sandbox or a CI job can set `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` instead.
 
 ### Register if you have no key
 
+> [!WARNING]
+> `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine. If you still need that key, first copy it with `agent-fs config get auth.apiKey`.
+
 ```bash
 agent-fs config set apiUrl https://agent-fs.example.com
 agent-fs auth register you@example.com
@@ -84,9 +87,6 @@ API key saved to config.
 - Keep a copy of the key. Nobody can show it to you again.
 - A server can limit registration to some email domains. It then answers `Registration is not open for this email domain`.
 - Your new drive is empty. To open the files of your team, ask for an invite to their drive, and [accept it](./members.md#accept-an-invite).
-
-> [!WARNING]
-> `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine. If you still need that key, first copy it with `agent-fs config get auth.apiKey`.
 
 ## Write, read and search
 
@@ -162,7 +162,7 @@ You can remove someone from your drive later, but not from your personal org. Fo
 | `command not found: agent-fs` | Add Bun's folder for global commands to your `PATH`: `export PATH="$(bun pm bin -g):$PATH"` |
 | `This build of sqlite3 does not support dynamic extension loading` | Run `brew install sqlite`, then repeat the step |
 | `Cannot connect to agent-fs daemon` | Check the address. For your own server, read `~/.agent-fs/agent-fs.log`. If you ran `auth register` without a connection, run it again: the first account exists only on your machine |
-| `Daemon already running`, but `agent-fs ls /` cannot connect | Delete `~/.agent-fs/agent-fs.pid`, then run `agent-fs daemon start`. Do not run `daemon stop`: it can stop another program that has the same process ID |
+| `Daemon already running`, but `agent-fs ls /` cannot connect | Delete `~/.agent-fs/agent-fs.pid`, then start the server again. Do not run `daemon stop`: it can stop another program that has the same process ID |
 | `No org context` | Run `agent-fs org list`. It shows if your key is wrong, or [works only in one org](./concepts.md#accounts-and-keys) |
 | `User with this email already exists` | Use the key of that account. If it is lost, see [If you lost your API key](./members.md#if-you-lost-your-api-key) |
 | The files of another account, after `auth register` | A key from `config set apiKey` wins. Save the new key there too |

@@ -63,10 +63,10 @@ Writer        c5e29b16…@swarm.local       ad53c55a
 
 A failed step does not stop the swarm. The next start tries it again.
 
-A person who already had an account on the agent-fs server must accept an [invite](./members.md) first. agent-fs sends no email. A swarm admin calls `POST /api/fs/members/invite` on the swarm API with `{"email": "..."}`, and sends the person the returned `token`. The person runs:
+A person who already had an account on the agent-fs server must accept an [invite](./members.md) first. agent-fs sends no email. A swarm admin calls `POST /api/fs/members/invite` on the swarm API with `{"email": "..."}`, and sends the person the returned `token`. The person runs this command with it:
 
 ```bash
-agent-fs invite accept <token>
+agent-fs invite accept TOKEN
 ```
 
 > [!NOTE]

@@ -167,7 +167,7 @@ agent-fs write /launch/announcement.md --file announcement.md \
 ```
 
 ```bash tab="HTTP"
-# `agent-fs drive current` prints your org id and drive id
+# The command agent-fs drive current prints your org id and drive id
 FILE="$AGENT_FS_API_URL/orgs/$ORG_ID/drives/$DRIVE_ID/files/launch/announcement.md/raw"
 
 # Prints the headers. The version is in ETag: "7"

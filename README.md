@@ -49,11 +49,13 @@ bun run install-local
 ### Usage
 
 ```bash
-# Set up storage on the local disk and a first user (no Docker, no S3)
+# Set up storage on the local disk and a first user, with no Docker and no S3
+# Not on a machine that already uses agent-fs: this replaces its storage settings and can delete saved keys
 agent-fs onboard --filesystem -y
 
-# Start the server. The CLI talks to it
-agent-fs daemon start
+# Start the server. The CLI talks to it. Without EMBEDDING_PROVIDER, a set OPENAI_API_KEY
+# or GEMINI_API_KEY makes it send the text of your files to OpenAI or Google
+EMBEDDING_PROVIDER=local agent-fs daemon start
 
 echo "# Hello" | agent-fs write notes/hello.md
 agent-fs cat notes/hello.md
@@ -118,7 +120,7 @@ agent-fs can expose your drives as a Linux FUSE filesystem so agents can use pla
 # As root, after the Quick Start above. For another user, see docs/fuse-mount.md
 apt-get install -y fuse3
 bun install -g @desplega.ai/agent-fs
-agent-fs daemon start
+EMBEDDING_PROVIDER=local agent-fs daemon start
 mkdir -p /mnt/agent-fs
 agent-fs mount /mnt/agent-fs
 ```
@@ -157,7 +159,7 @@ The helper talks to the remote API directly — no local daemon, no S3 credentia
 
 ```bash
 # Spins up MinIO, a host-side daemon, and a Docker container with fuse3.
-# Mounts via --remote against the daemon's HTTP API and exercises ~8 ops.
+# Mounts via --remote over the HTTP API of the daemon and runs about 8 operations.
 # Requires Docker Desktop / OrbStack on Mac.
 bun run scripts/e2e-remote-mount.ts
 ```

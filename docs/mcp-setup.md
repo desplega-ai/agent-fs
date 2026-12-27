@@ -289,7 +289,7 @@ agent-fs org list
 
 | `org list` says | What to do |
 |---|---|
-| `Cannot connect to agent-fs daemon` | Start your own server with `agent-fs daemon start`, or save the right address with `agent-fs config set apiUrl`. The default is `http://127.0.0.1:7433` |
+| `Cannot connect to agent-fs daemon` | Start your own server with `EMBEDDING_PROVIDER=local agent-fs daemon start`, or save the right address with `agent-fs config set apiUrl`. The default is `http://127.0.0.1:7433` |
 | `Invalid API key` | Save the right key with `agent-fs config set apiKey` |
 | `This API key is limited to one org` | An org admin made this key. It does not work over MCP: use a key that you made yourself |
 | Your orgs | Your saved settings work. Restart the client, and check its `env` block |

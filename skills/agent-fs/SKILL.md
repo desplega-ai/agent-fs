@@ -53,6 +53,8 @@ Local disk is always **full-tier**: `revert` and historical `diff` always work. 
 
 ## Quick Start
 
+Run `onboard` only on a machine that does not use agent-fs yet. It replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash
 # 1. Set up (local MinIO, requires Docker)
 agent-fs onboard -y
@@ -65,7 +67,8 @@ agent-fs onboard --filesystem --storage-root /data/agent-fs
 
 # 2. Start the server. Every command below talks to it
 #    With MinIO, start it once with S3_ENABLE_VERSIONING=true, so that revert and diff work
-agent-fs daemon start
+#    EMBEDDING_PROVIDER=local keeps file texts here, also when OPENAI_API_KEY or GEMINI_API_KEY is set
+EMBEDDING_PROVIDER=local agent-fs daemon start
 
 # 3. Start using it
 echo "hello world" | agent-fs write docs/readme.txt -m "initial version"
@@ -105,7 +108,7 @@ symlinks are unsupported and throw `EPERM`.
 
 1. **Use JSON for machine output.** Pass `--json` when parsing CLI output. `download` without a local path still writes raw bytes to stdout. Some commands print plain text even with `--json`, such as `daemon status`, `auth register`, `config set`, `org switch`, `drive switch` and `member update-role`. Errors are plain text on stderr.
 
-2. **A server must be running.** The CLI is an HTTP client. Start a local server with `agent-fs daemon start` (`onboard` does not start it). For a remote server, run `agent-fs config set apiUrl <url>` and `agent-fs config set apiKey <key>`, or set `AGENT_FS_API_URL` and `AGENT_FS_API_KEY`. Without one, commands fail with `Cannot connect to agent-fs daemon`. `auth register` and `auth whoami` also work against the local database when the server is down.
+2. **A server must be running.** The CLI is an HTTP client. Start a local server with `EMBEDDING_PROVIDER=local agent-fs daemon start` (`onboard` does not start it). For a remote server, run `agent-fs config set apiUrl <url>` and `agent-fs config set apiKey <key>`, or set `AGENT_FS_API_URL` and `AGENT_FS_API_KEY`. Without one, commands fail with `Cannot connect to agent-fs daemon`. `auth register` and `auth whoami` also work against the local database when the server is down.
 
 3. **Default org/drive resolution.** The CLI takes the first that is set: `--org`/`--drive`, then local config (`org switch <id>` / `drive switch <id>`, sticky per machine), then `AGENT_FS_DEFAULT_ORG_ID`. That variable is a deployment-level hint, e.g. the shared org an agent-swarm worker container is provisioned to write to. If only the org is set, the drive is that org's default drive. Last is the account's own default from `GET /auth/me`: the auto-created personal org and its default drive. Do not choose a drive with `AGENT_FS_DEFAULT_DRIVE_ID`. Only some commands read it, such as `download`, `comment`, and `write` with `--file` or a pipe. `ls`, `cat`, `edit`, `search`, `sql` and `write --content` ignore it. Check `agent-fs org current` / `agent-fs drive current` (`source` field) if a write lands somewhere unexpected. `drive current` reads `AGENT_FS_DEFAULT_DRIVE_ID`, so it can name a drive that `ls` and `cat` do not use. `--org` and `--drive` each take an id or an exact name (`agent-fs --org acme --drive notes ls`). A name that two orgs or two drives share is an error that lists the ids. `--drive` without `--org` finds the drive's org: the default org first, then your other orgs.
 
@@ -362,7 +365,7 @@ Stars follow files: `mv` moves every user's star on the file to the new path, an
 |---------|-------|-------------|
 | `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--s3-endpoint <url>] [--s3-bucket <name>] [--s3-region <region>] [--s3-access-key <key>] [--s3-secret-key <key>] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>] [--trustedrouter-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses local disk, with no Docker/S3. `--storage-root <dir>` sets its directory. `--s3-endpoint` connects your own bucket, and the other `--s3-*` flags work only with it. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
 | `init` | `agent-fs init` | Old name of `onboard`. It ignores all flags and always starts the setup of a local MinIO, which needs Docker. Use `onboard` |
-| `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
+| `auth register` | `agent-fs auth register <email>` | Register a new user. It replaces the saved key without a question. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
 | `auth whoami` | `agent-fs auth whoami` | Show current user info |
 | `auth reset-key` | `agent-fs auth reset-key` | Reset your own API key. The old key stops working immediately. |
 
@@ -646,7 +649,7 @@ agent-fs member invite new@company.com --role viewer --to context:editor
 agent-fs member invites
 agent-fs member invite-revoke <invite-id>
 
-# As the invitee (after `agent-fs auth register new@company.com`)
+# As the invitee, who needs an account first
 agent-fs invite accept <accept-link-or-token>
 
 # Give an existing org member access to another drive

@@ -32,7 +32,7 @@ sudo apt-get install -y fuse3
 bun install -g @desplega.ai/agent-fs    # picks up the right Linux binary via optionalDependencies
 
 # Daemon + mount
-agent-fs daemon start
+EMBEDDING_PROVIDER=local agent-fs daemon start
 agent-fs mount /mnt/agent-fs
 
 # Use it

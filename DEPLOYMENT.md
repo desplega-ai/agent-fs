@@ -125,7 +125,7 @@ fly volumes create agent_fs_data --size 1 --region ord -y
 
 # 2b. Dedicated IPv4: TLS ends in the machine (Caddy, docker/fly/Caddyfile), so Fly
 #     routes raw TCP, which its shared IPv4 cannot. Custom domain: point its A/AAAA
-#     at the app's IPs and run `fly secrets set AGENT_FS_TLS_EXTRA_HOSTS=<domain>`.
+#     at the IPs of the app, and set the secret AGENT_FS_TLS_EXTRA_HOSTS to the domain.
 fly ips allocate-v4 --yes
 
 # 3. Provision storage (pick one)

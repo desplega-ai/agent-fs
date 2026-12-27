@@ -10,9 +10,11 @@ You need the server's address and your API key. If you run the server, set `appU
 # In a container, set AGENT_FS_APP_URL instead
 agent-fs config set appUrl https://live.agent-fs.dev
 agent-fs daemon stop
-agent-fs daemon start
 
-# Print the key that `onboard` or `auth register` saved
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+
+# Print your saved key
 agent-fs config get auth.apiKey
 # af_3dd8...
 ```
@@ -58,7 +60,9 @@ If `Access-Control-Allow-Origin` is missing, set the list again, with every web 
 ```bash
 agent-fs config set server.cors.origins '["https://live.agent-fs.dev"]'
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 ## Files are listed but do not open
