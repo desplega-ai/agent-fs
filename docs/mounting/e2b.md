@@ -82,7 +82,7 @@ You should see your drives, and `current`, a link to your default drive.
 |---|---|
 | `chmod` does not find `/dev/fuse` | This sandbox has no FUSE. Use the CLI |
 | `/home/user/drives` is empty | Mount with `--foreground`. It prints [the reason](../fuse-troubleshooting.md#see-why-the-mount-did-not-start) |
-| The mount is gone after a pause | E2B can [resume a sandbox with a restart](https://docs.e2b.dev/sandbox/persistence). Repeat the steps above |
+| The mount is gone after a pause | E2B can [resume a sandbox with a restart](https://docs.e2b.dev/sandbox/persistence). Run `rm -f ~/.agent-fs/mount.pid`, and repeat the steps above |
 
 ## Help us validate this
 

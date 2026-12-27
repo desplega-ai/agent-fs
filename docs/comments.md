@@ -131,7 +131,12 @@ To mark a notification as read, use its own `id`, not the `commentId`:
 
 ```bash title="Writer"
 agent-fs comment read 2804d3d5
-# { "markedRead": 1 }
+```
+
+```text
+{
+  "markedRead": 1
+}
 ```
 
 `agent-fs comment read --all` marks only the kind `comment`. For your mentions, add `--kind mention`.

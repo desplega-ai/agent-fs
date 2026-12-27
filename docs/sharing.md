@@ -81,10 +81,9 @@ curl "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
     "maxViews": 1,
     "generatePassword": true
   }'
-# {"id":"f9d99106","kind":"file",
-#  "url":"https://agent-fs.example.com/share/edAopNJR...", ...
-#  "maxViews":1,"protected":true,"password":"M3S7-SPPC-2XRC-F4K5"}
 ```
+
+The answer over MCP and HTTP has the link in `url` and the password in `password`.
 
 | Limit | CLI | MCP and HTTP |
 |---|---|---|
@@ -123,7 +122,7 @@ Expires: 2027-01-01 23:24:45Z (604800s)
 ID:      046a5b0f  (revoke: agent-fs share-revoke 046a5b0f)
 ```
 
-- The link opens `index.html`, or else the only HTML page, or a list of the HTML pages. Without an HTML page, visitors get `Not found`.
+- The link opens `index.html`, or else the only HTML page, or a list of the HTML pages. Without an HTML page, visitors get `Not found`. Name the pages `.html`: browsers download a `.htm` page.
 - Relative links work. Scripts and fonts from a CDN load too.
 - The pages run in a sandbox, without cookies or `localStorage`.
 - A site cannot have a password, a view limit or a view count.

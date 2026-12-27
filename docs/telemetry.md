@@ -20,7 +20,7 @@ Every event also carries `version` (the agent-fs version) and `is_cloud` (`true`
 The hosted [web app](./web-app.md) at `live.agent-fs.dev` sends two kinds of data:
 
 - **One `live.session_started` event per browser session.** It holds a random browser ID, `is_cloud`, `version` and `entry_route`. `version` is the agent-fs release that the web app was built from. `entry_route` is the route template of the first page, such as `/file/~/:orgId/:driveId/*`.
-- **Page views, through [Plausible](https://plausible.io/data-policy).** The app replaces each address with its route template before it sends it. A link to another site is cut to the name of that site.
+- **Page views and clicks, through [Plausible](https://plausible.io/data-policy).** Plausible gets each page view, with the time on the page and the scroll depth. It also gets an event for each click on a link to another site, or to a file such as a PDF or CSV. Each submitted form, such as the sign-in form, sends an event too, but never what you typed. The app replaces each address with its route template before it sends it. A link to another site is cut to the name of that site.
 
 Paths, file names, org and drive IDs, API keys and emails are never sent.
 

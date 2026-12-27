@@ -70,7 +70,7 @@ agent-fs umount ~/mnt
 
 ## Known issues
 
-- **The mount is gone after a sleep.** A Sprite in the state `warm` or `cold` [has stopped its programs](https://docs.fly.io/sprites/concepts/lifecycle), and the mount is one of them. Run `bash prereqs.sh`, then mount again.
+- **The mount is gone after a sleep.** A Sprite in the state `warm` or `cold` [has stopped its programs](https://docs.fly.io/sprites/concepts/lifecycle), and the mount is one of them. Run `bash prereqs.sh` and `rm -f ~/.agent-fs/mount.pid`, then mount again.
 - **`Mountpoint does not exist` or `Mountpoint is not empty`:** the mount needs an empty folder. Make it with `mkdir -p ~/mnt`, or name another one.
 - **`Permission denied` when you save:** you are a viewer on this drive. Ask an admin for the [editor role](../concepts.md#roles-viewer-editor-and-admin).
 - **`Resource temporarily unavailable`:** the storage of the agent-fs server does not answer. Try again in a few seconds.

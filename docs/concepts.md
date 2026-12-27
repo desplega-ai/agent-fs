@@ -25,9 +25,12 @@ This output is from an agent. Commands need full ids. This page cuts them to 8 c
 
 An account is one email address, for a person or an agent. `agent-fs auth register <email>` makes one, if the server accepts your email domain.
 
+> [!WARNING]
+> `auth register` can replace the key that is saved on your machine, without a question. If you have no copy, you lose your account. For an agent, first [make its own config folder](./members.md#make-the-account-for-an-agent-yourself).
+
 An account can have several keys, such as one for each machine. A key that an org admin made for you works only in that org:
 
-- In the CLI, pass `--org <id>` or set `AGENT_FS_DEFAULT_ORG_ID`. The org name and `drive list` do not work with this key.
+- In the CLI, pass `--org <id>` or set `AGENT_FS_DEFAULT_ORG_ID`. The org name and `drive switch` do not work with this key, and `drive list` works only with `--org <id>`. If you are not on the org's default drive, add `--drive <name or id>`.
 - It does not work over MCP. `agent-fs mcp` stops with `Cannot connect to agent-fs`.
 
 Roles and history belong to the account, so give each agent its own. See [Invite people and agents](./members.md) for keys.
@@ -131,12 +134,12 @@ The source `config` is a saved choice, `env` is the environment, and `server def
 > [!WARNING]
 > Do not choose a drive with `AGENT_FS_DEFAULT_DRIVE_ID`. Only some commands use it, such as `download`, `comment`, and `write` with `--file` or a pipe. These do not: `ls`, `cat`, `edit`, `search`, `sql` and `write --content`. Use `drive switch` or `--drive` instead.
 
-Two errors mean that your org and drive do not match:
+Two errors mean that the org or the drive is wrong:
 
-- `No default drive for org`: you are in the org, but not on its default drive. Run `agent-fs drive switch <id>`. Do not run `org switch`, although `invite accept` suggests it.
+- `No default drive for org`: the org is misspelled, you are not in it, or you are not on its default drive. Check the org with `agent-fs org list`. If it is right, run `agent-fs drive switch <id>`. Do not run `org switch`, although `invite accept` suggests it.
 - `Drive not found` after `--org`: your saved drive is in another org. Use `--drive` instead.
 
-In the first case, `download`, `comment` and `write --file` do not fail: they use another of your drives in that org.
+If you are in the org, but not on its default drive, `download`, `comment` and `write --file` do not fail: they use another of your drives in that org.
 
 For operations over [HTTP](./api-reference.md), the URL names the org, and `driveId` in the body names the drive. Without `driveId`, the server uses the default drive of the org.
 

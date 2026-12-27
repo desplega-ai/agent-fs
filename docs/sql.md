@@ -26,7 +26,7 @@ A query never changes your files, so the [viewer role](./concepts.md#roles-viewe
 | TSV | `.tsv`, `.tab`, `.tsv.gz` | Tabs between the columns |
 | Parquet | `.parquet` | |
 | Excel | `.xlsx` | Only the first sheet |
-| JSON | `.json`, `.json.gz` | One object, or a list of objects |
+| JSON | `.json`, `.json.gz` | One object of up to 16 MB, or a list of objects |
 | NDJSON | `.ndjson`, `.jsonl`, also with `.gz` | One object on each line |
 | SQLite | `.db`, `.sqlite`, `.sqlite3` | Needs a [table name](#2-named-table-bindings) |
 | DuckDB | `.duckdb` | Needs a table name. Only tables in the schema `main` |
@@ -109,6 +109,7 @@ id  status  minutes  agent
 - Columns go together by name. If a file does not have a column, its rows have `NULL` there.
 - All matches must have the same format, so put the extension in the pattern.
 - A pattern can match up to 200 files. It cannot read SQLite and DuckDB files.
+- Many CSV, TSV, JSON or NDJSON files can give `Out of Memory Error` on a server with 8 or more CPU cores, even if each file is small. Then set `AGENT_FS_SQL_MEMORY_LIMIT` there to at least 100 MB for each core, such as `1GB` for 10 cores.
 
 Over MCP and HTTP, `includeFilename` adds a column `filename` with the path of the file that each row came from:
 

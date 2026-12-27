@@ -48,7 +48,7 @@ Unmount when you are done:
 agent-fs umount /mnt/agent-fs
 ```
 
-A restart of the machine also ends the mount. You can [mount at boot](./mounting/hetzner.md#auto-mount-on-boot-systemd).
+A restart of the machine also ends the mount. If `agent-fs mount` then says `A mount is already running`, delete `~/.agent-fs/mount.pid`, and mount again. Do not run `agent-fs umount`: it can stop another program that has the same process ID. You can also [mount at boot](./mounting/hetzner.md#auto-mount-on-boot-systemd).
 
 ## Mount from a remote server
 
@@ -133,7 +133,7 @@ Large files have limits:
 - **Without `--remote`:** a save over 32 MiB can fail, and over 64 MiB it always fails. Do not open a file over 64 MiB: [the mount can hang](./fuse-troubleshooting.md#the-mount-hangs).
 - **With `--remote`:** each download or upload must finish in 30 seconds. A save can have 100 MiB, unless the server has another limit.
 
-For larger files, use `agent-fs download` and `agent-fs write <path> --file <local-file>`.
+For larger files, use `agent-fs download` and `agent-fs write <path> --file <local-file>`. If the server keeps its files on local disk, `write --file` also fails over 100 MiB, with `Unexpected response from daemon (413): empty`. Then set a higher [`AGENT_FS_MAX_UPLOAD_BYTES`](./errors-and-limits.md#file-size-limits) on the server, and restart it.
 
 ### Write permissions
 

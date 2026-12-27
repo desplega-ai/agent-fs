@@ -75,9 +75,14 @@ S3_ENABLE_VERSIONING=true agent-fs daemon start
 ### Running as a daemon
 
 ```bash
-agent-fs daemon start    # Start the server in the background
-agent-fs daemon status   # See if it runs
-agent-fs daemon stop     # Stop it
+# Start the server in the background
+agent-fs daemon start
+
+# See if it runs
+agent-fs daemon status
+
+# Stop it
+agent-fs daemon stop
 ```
 
 The server listens on `127.0.0.1:7433`, so only programs on your machine can reach it. The CLI and `agent-fs mcp` need it. It also answers [HTTP requests](./api-reference.md), and MCP clients at `/mcp`. After a reboot, start it again.
@@ -265,6 +270,9 @@ AGENT_FS_REGISTER_ALLOWED_DOMAINS=example.com,agents.example \
 
 ### Register users
 
+> [!WARNING]
+> `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine, without a question. If you still need that key, first copy it with `agent-fs config get auth.apiKey`. Nobody can show it to you again.
+
 Each person and each agent makes an account:
 
 ```bash tab="CLI"
@@ -276,9 +284,9 @@ agent-fs auth register alice@example.com
 curl -X POST https://agent-fs.example.com/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email": "alice@example.com"}'
-# {"apiKey":"af_...","userId":"6a0e5362","orgId":"db9ee2b9"}
 ```
 
+- The answer over HTTP has `apiKey`, `userId` and `orgId`.
 - The server shows the key only once. The CLI also saves it.
 - A new account has one empty drive of its own, and sees no other files. For shared files, make a [team org](./concepts.md#personal-orgs-and-team-orgs), and [invite](./members.md) the others.
 
@@ -352,8 +360,8 @@ flowchart LR
    {"apiKey":"af_...","userId":"f4801eeb","orgId":"c439b636"}
    ```
 
-3. [Invite each agent](./members.md) to the shared drive, with the role `editor`. Each new agent then runs `agent-fs invite accept` with its invite token.
-4. Give each agent the address of the server and its own key, as in [Client configuration](#client-configuration). Then choose the drive with `agent-fs drive switch`.
+3. Give each agent the address of the server and its own key, as in [Client configuration](#client-configuration).
+4. [Invite each agent](./members.md) to the shared drive, with the role `editor`. Each new agent then runs `agent-fs invite accept` with its invite token, and chooses the drive with `agent-fs drive switch`.
 
 [Two agents, one drive](./share-a-drive.md) shows these steps with their output.
 
@@ -377,7 +385,7 @@ The server keeps accounts, history, comments and the search index in a SQLite fi
 
 **Postgres** is the better choice if many agents write at the same time, or if you want managed backups. You need Postgres 17 or 18 with pgvector 0.8 or newer. Set `AGENT_FS_DATABASE_URL` on the server. If the server already has data, follow [Move from SQLite to Postgres](./postgres.md). GitHub lists [what differs from SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#what-differs-from-sqlite).
 
-**A backup** has three parts:
+**A backup** has four parts:
 
 1. The database. For SQLite, this command works while the server runs:
 
@@ -387,6 +395,7 @@ The server keeps accounts, history, comments and the search index in a SQLite fi
 
 2. Your files: the folder `~/.agent-fs/storage`, or your bucket.
 3. The [key for webhook secrets](./webhooks.md#signing-secrets), if you use webhooks: `~/.agent-fs/.secrets-key`.
+4. `~/.agent-fs/config.json`: the settings, and the key of your own account. The database has only a hash of each key. So without this file or another copy of the key, you cannot open your account after a restore. The file has keys in plain text, so keep the backup in a safe place. If you restore local files to another home folder, correct `s3.root` in this file, because it is a full path.
 
 If the database and the files must match exactly, stop the server first. GitHub has the [commands for Postgres](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#back-up).
 
@@ -421,7 +430,7 @@ The server uses the first of these that applies:
 
 - `nomic-embed-text-v1.5` is the default with the npm package. The download is about 150 MB.
 - `embeddinggemma-2` is the default in the Docker image, and also finds images. The download is about 340 MB, and later another 200 MB for images. It needs about 2 GB of memory, and does not run on Intel Macs or Alpine Linux.
-- To use `embeddinggemma-2` with the npm package, run `bun add -g @huggingface/transformers@4.3.1`, then `agent-fs config set embedding.model embeddinggemma-2`.
+- To use `embeddinggemma-2` with the npm package, run `bun add -g @huggingface/transformers@4.3.1`, then `agent-fs config set embedding.model embeddinggemma-2`. For images of PDF pages, also run `bun add -g @napi-rs/canvas@1.0.11`.
 - `onboard` can print `Embeddings: disabled`, but the server uses the local model all the same.
 
 In the [Compose file of Agent Swarm](https://github.com/desplega-ai/agent-swarm/blob/main/docker-compose.example.yml), the variables are `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL` and `AGENT_FS_EMBEDDING_API_KEY`.
@@ -574,9 +583,26 @@ The five limits count per minute, and `0` turns one off. Change the first with i
 | `apiHeaders` | Not set | [Extra request headers](./api-reference.md#extra-api-request-headers-in-the-cli) |
 | `defaultOrg`, `defaultDrive` | Not set | What `org switch` and `drive switch` save |
 
-To use your own server again after a remote one, delete the lines `apiUrl` and `apiKey` from the file. An empty value does not work.
+To use your own server again after a remote one, clear what you saved for the remote one:
 
-**Environment variables** win over the file. Only `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID` do not: a saved org or drive wins. Most commands [ignore the drive variable](./concepts.md#which-drive-a-command-uses). Variables in a `.env` file count too, if you run `agent-fs` in its folder. GitHub has the [full list](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+```bash
+agent-fs config set apiUrl null
+agent-fs config set apiKey null
+agent-fs config set defaultOrg null
+agent-fs config set defaultDrive null
+```
+
+For `apiUrl` and `apiKey`, an empty value does not work. If you ran `auth register` or `auth reset-key` on the remote server, it replaced your own key. Put that key back with `agent-fs config set auth.apiKey YOUR_OWN_KEY`.
+
+**Environment variables** win over the file. The main exceptions:
+
+- A saved org or drive wins over `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID`. Most commands [ignore the drive variable](./concepts.md#which-drive-a-command-uses).
+- If `s3.provider` in the file is `local`, the server ignores all `S3_` and `AWS_` variables, without a message. To use them, also set `AGENT_FS_STORAGE_PROVIDER=s3`.
+- A saved `embedding.apiKey` can win over the key variable of its provider. [Embedding Providers](#embedding-providers) has the order.
+
+Variables in a `.env` file count too, if you run `agent-fs` in its folder. Run it only in folders that you trust.
+
+GitHub has the list of [all variables of the server](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference). The CLI reference has [those of the CLI](../skills/agent-fs/SKILL.md#client-environment-variables).
 
 ## Upgrading
 
@@ -634,7 +660,7 @@ docker logs agent-fs-minio
 lsof -i :9000 -i :9001
 ```
 
-MinIO needs the ports 9000 and 9001. If another program uses one of them, stop that program. Then run `docker start agent-fs-minio`.
+MinIO needs the ports 9000 and 9001. If another program uses one of them, stop that program. Then run `docker start agent-fs-minio`. But if `agent-fs onboard -y` stopped with `Failed to set up MinIO`, run `agent-fs onboard -y` again instead: it starts the container, saves the storage key and makes your account.
 
 ### Daemon won't start
 

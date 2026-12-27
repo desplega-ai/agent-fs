@@ -43,6 +43,9 @@ agent-fs --org lumen member invite ana@lumen.example \
 
 ## Accept an invite
 
+> [!WARNING]
+> `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine. If you still need that key, first copy it with `agent-fs config get auth.apiKey`, or give the new account [its own config folder](#make-the-account-for-an-agent-yourself).
+
 ```bash tab="CLI"
 # If you have an account on this server, leave out `auth register`
 agent-fs config set apiUrl https://agent-fs.example.com
@@ -99,7 +102,8 @@ Start the agent with the same `AGENT_FS_HOME`. On another machine, give it `AGEN
 |---|---|
 | `Missing or invalid Authorization header` | Run `auth register` first |
 | `User with this email already exists` | Save the key of that account with `agent-fs config set apiKey`, then accept |
-| `This invite is for ...` | Use the key of the invited address |
+| `Invalid API key` | Run `auth register` again, then accept. If it says `User with this email already exists`, the CLI still uses an older key. Unset `AGENT_FS_API_KEY`, and save the new key with `agent-fs config set apiKey`. This replaces the older key, so copy that one first if you still need it: `agent-fs config get apiKey` |
+| `This invite is for ...` | Use the key of the invited address. If you just registered it, the CLI still uses an older key: see `Invalid API key` |
 | `Invite not found or no longer valid` | The token is used, revoked, replaced or older than 7 days. Ask for a new one |
 | `Registration is not open for this email domain` | Ask the person who runs the server to [allow the domain](./api-reference.md#post-authregister) |
 
@@ -225,7 +229,7 @@ curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/members/$USER_ID/keys" \
 
 - The key acts as that member on all their drives in the org, but not over MCP.
 - In the CLI, it [needs the id of the org](./concepts.md#accounts-and-keys). Add `--drive` if the member is not on the drive `default`.
-- It ends when the member leaves the org or resets their key, or when its maker stops being an org admin.
+- It ends when the member leaves the org or resets their key. If another admin made it, it also ends when that admin leaves the org or stops being an org admin.
 - `member reset-key` for that member also ends it. The member can revoke it too, with a key that is not limited to an org.
 - No key is limited to one drive. For that, invite the agent's own account to this drive only.
 

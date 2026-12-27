@@ -21,11 +21,11 @@ Now run your own server (option A), or connect to one that exists (option B).
 
 ## Option A: run your own server
 
-This server keeps your files on local disk. It needs no Docker and no S3 storage:
+This server keeps your files on local disk. It needs no Docker and no S3 storage. Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
 
 ```bash
 agent-fs onboard --filesystem -y
-agent-fs daemon start
+EMBEDDING_PROVIDER=local agent-fs daemon start
 agent-fs ls /
 ```
 
@@ -43,12 +43,12 @@ The last line shows that the server answers, and that your drive has no files ye
 
 - `onboard` made your account and saved its key. The key, the database and the files are in `~/.agent-fs`.
 - Only programs on your machine can reach this server, at `http://127.0.0.1:7433`.
-- After a reboot, run `agent-fs daemon start` again.
+- After a reboot, start the server again with the second command.
 - At its first start, the server downloads an embedding model of about 150 MB, for search by meaning. It does this even if `onboard` printed `Embeddings: disabled`.
 - The server sends anonymous usage data, which you can [turn off](./telemetry.md#opt-out).
 
 > [!WARNING]
-> If `OPENAI_API_KEY` or `GEMINI_API_KEY` is set when the server starts, it sends the text of your files to OpenAI or Google. A `.env` file in the folder where you start it counts too. To keep the text on your machine, always start it with `EMBEDDING_PROVIDER=local agent-fs daemon start`.
+> Start the server with `EMBEDDING_PROVIDER=local` each time. Without it, the server sends the text of your files to OpenAI or Google if `OPENAI_API_KEY` or `GEMINI_API_KEY` is set. A `.env` file in the folder where you start it counts too.
 
 For S3 storage, leave out `--filesystem`: `agent-fs onboard -y` starts MinIO in Docker. For your own bucket, a container or a team, see [Deployment](./deployment.md).
 
@@ -95,26 +95,25 @@ Save a file, change it and find it again:
 ```bash
 echo "Ship the Team plan in January." |
   agent-fs write /launch/plan.md -m "First draft"
-# ✓ wrote /launch/plan.md (v1, 31 B)
-
 agent-fs edit /launch/plan.md --old "January" --new "February" \
   -m "Legal needs more time"
-# ✓ edited /launch/plan.md (v2, 1 change)
-
 agent-fs cat /launch/plan.md
-# Ship the Team plan in February.
-
 agent-fs search "team plan"
-# /launch/plan.md (score: 1.000)
-#   Ship the <b>Team</b> <b>plan</b> in February.
-
 agent-fs log /launch/plan.md
-# v2  2026-12-26 00:20:26Z  9c60cdad  [edit]
-#   Legal needs more time
-#   {"old":"January","new":"February"}
-#
-# v1  2026-12-26 00:20:26Z  9c60cdad  [write]
-#   First draft
+```
+
+```text
+✓ wrote /launch/plan.md (v1, 31 B)
+✓ edited /launch/plan.md (v2, 1 change)
+1  Ship the Team plan in February.
+/launch/plan.md (score: 1.000)
+  Ship the <b>Team</b> <b>plan</b> in February.
+v2  2026-12-26 00:20:26Z  9c60cdad  [edit]
+  Legal needs more time
+  {"old":"January","new":"February"}
+
+v1  2026-12-26 00:20:26Z  9c60cdad  [write]
+  First draft
 ```
 
 This page cuts long ids and keys. To save a file from your machine, use `agent-fs write /launch/logo.png --file logo.png`.

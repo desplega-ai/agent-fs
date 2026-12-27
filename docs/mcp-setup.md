@@ -21,7 +21,7 @@ claude mcp list
 # agent-fs: agent-fs mcp - ✔ Connected
 ```
 
-This adds the tools to all your projects. Claude Code saves the setting in `~/.claude.json`.
+This adds the tools to all your projects. Claude Code saves the setting in `~/.claude.json`. If `claude mcp list` says `Not checked`, Claude Code does not trust this folder yet. Run the command in your home folder instead.
 
 To add them for everyone who works on a repository, save this as `.mcp.json` in its root instead. Each person uses their own saved key:
 

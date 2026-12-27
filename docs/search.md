@@ -165,7 +165,7 @@ With a model, each `vec-search` result has a score, the author's id and the star
 | File | By words | By meaning |
 |---|---|---|
 | Markdown, text, code, CSV, JSON, YAML, XML | Yes | Files of up to 2,000,000 characters |
-| PDF | The first 2,000,000 characters. Scans have no text | The same. With EmbeddingGemma 2, also the first 3 pages as images |
+| PDF | The first 2,000,000 characters. Scans have no text | The same. With EmbeddingGemma 2, also the first 3 pages as images. With the npm package, this needs `bun add -g @napi-rs/canvas@1.0.11` and a restart of the server |
 | HTML | The text that a reader sees | The same |
 | PNG, JPEG, WebP, GIF | No | Only with EmbeddingGemma 2, which a new server from the Docker image uses |
 | Word, Excel, audio, video, archives | No | No |

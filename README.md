@@ -19,19 +19,19 @@ agent-fs was built to power the shared filesystem in [agent-swarm](https://githu
 ## Key Features
 
 - **Semantic search**: Index and search files using vector embeddings (OpenAI, Google GenAI, OpenRouter, Cheaper Inference, TrustedRouter, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js.
-- **SQL queries** — Run sandboxed DuckDB SQL over stored documents (CSV, TSV, Parquet, Excel, JSON, NDJSON, SQLite, DuckDB) — see [docs/sql.md](./docs/sql.md)
-- **Structured storage** — File operations with metadata and versioning, on SQLite or [Postgres](./DEPLOYMENT.md#postgres-instead-of-sqlite)
-- **S3-compatible sync** — Sync agent workspaces to any S3-compatible object store
-- **Identity management** — Persistent agent identity files that evolve over time
-- **MCP integration** — Expose filesystem operations as MCP tools for Claude Code, Codex, and other assistants
-- **HTTP API** — RESTful server powered by Hono for programmatic access
-- **CLI** — Single binary (`agent-fs`) for local use and scripting
+- **SQL queries**: Run sandboxed DuckDB SQL over stored documents (CSV, TSV, Parquet, Excel, JSON, NDJSON, SQLite, DuckDB). See [docs/sql.md](./docs/sql.md)
+- **Structured storage**: File operations with metadata and versioning, on SQLite or [Postgres](./DEPLOYMENT.md#postgres-instead-of-sqlite)
+- **Local disk or S3 storage**: The server keeps your files on its own disk, or in S3 storage such as AWS S3, Cloudflare R2 or MinIO
+- **Accounts and roles**: Each agent or person can have an account, API keys and a role on each drive. The history shows who changed a file
+- **MCP integration**: Expose filesystem operations as MCP tools for Claude Code, Codex, and other assistants
+- **HTTP API**: RESTful server powered by Hono for programmatic access
+- **CLI**: Single binary (`agent-fs`) for local use and scripting
 
 ## Quick Start
 
 ### Install
 
-Requires [Bun](https://bun.sh) >= 1.4.0.
+Requires [Bun](https://bun.sh) >= 1.4.0. To run a server on a Mac, also install SQLite from [Homebrew](https://brew.sh): `brew install sqlite`.
 
 ```bash
 bun add -g @desplega.ai/agent-fs
@@ -43,7 +43,7 @@ Or build from source:
 git clone https://github.com/desplega-ai/agent-fs.git
 cd agent-fs
 bun install
-bun run build
+bun run install-local
 ```
 
 ### Usage
@@ -96,10 +96,10 @@ Agent FS is a Bun monorepo:
 
 | Package | Description |
 |---------|-------------|
-| `@desplega.ai/agent-fs-core` | Core library — storage engine, semantic search, identity, S3 sync |
+| `@desplega.ai/agent-fs-core` | Core library: storage engine, semantic search, identity, storage adapters |
 | `@desplega.ai/agent-fs` | CLI binary (`agent-fs`) |
 | `@desplega.ai/agent-fs-mcp` | MCP stdio proxy + tool registration for the HTTP server |
-| `@desplega.ai/agent-fs-server` | HTTP server — RESTful API powered by Hono |
+| `@desplega.ai/agent-fs-server` | HTTP server: RESTful API powered by Hono |
 | `@desplega.ai/agent-fs-storage`, `-storage-sqlite`, `-storage-postgres` | Database layer: the shared schema and transactions, and one package per engine |
 | `@desplega.ai/agent-fs-just-bash` | [just-bash](./packages/just-bash/README.md) filesystem adapter |
 
@@ -115,8 +115,11 @@ agent-fs can expose your drives as a Linux FUSE filesystem so agents can use pla
 # Linux only — the FUSE helper sub-package auto-installs via optionalDependencies.
 # Use Bun's installer; stock Ubuntu/Debian Node (18.x) chokes on a dep's
 # postinstall and aborts the global install.
+# As root, after the Quick Start above. For another user, see docs/fuse-mount.md
+apt-get install -y fuse3
 bun install -g @desplega.ai/agent-fs
 agent-fs daemon start
+mkdir -p /mnt/agent-fs
 agent-fs mount /mnt/agent-fs
 ```
 
@@ -124,15 +127,17 @@ agent-fs mount /mnt/agent-fs
 
 - Linux x86_64 or aarch64. Windows is not supported. macOS uses the NFS mount below.
 - `/dev/fuse` must be accessible. In Docker, run with `--cap-add SYS_ADMIN --device /dev/fuse`.
-- Sandboxes that use gVisor (GKE Sandbox, Cloud Run gen1), GitHub Codespaces, Modal sandboxes, or Fly.io Machines cannot mount FUSE — fall back to the CLI/MCP path.
+- Some sandboxes do not allow a FUSE mount. [Containers and sandboxes](./docs/fuse-compat.md) says where it works. Where it does not, use the CLI, MCP or the HTTP API.
 
 **Local-dev escape hatch (`AGENT_FS_FUSE_BIN`)**
 
 If you're building the helper from source on Linux, point the CLI at your local binary:
 
 ```bash
-cd packages/fuse-helper && cargo build --release
+# In the root of the repository
+cargo build --release
 export AGENT_FS_FUSE_BIN="$PWD/target/release/agent-fs-fuse"
+mkdir -p /tmp/m
 agent-fs mount /tmp/m
 ```
 
@@ -237,13 +242,12 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for Docker, BYOK storage, and manual setup 
 
 ## Live Viewer
 
-**[live.agent-fs.dev](https://live.agent-fs.dev)** — A stateless browser UI (local storage only) for inspecting any agent-fs deployment. Point it at your server URL to browse files and search content — nothing is stored server-side.
+**[live.agent-fs.dev](https://live.agent-fs.dev)**: A stateless browser UI (local storage only) for inspecting any agent-fs deployment. Point it at your server URL to browse files and search content. It stores none of your files. It sends [anonymous usage data](./docs/telemetry.md#what-the-live-ui-sends).
 
 Search covers the selected drive. Files matches filename patterns across all directories.
 Full-text treats input as literal terms, so `ai-tinkerers` needs no query-language quoting in the UI.
 Hybrid combines keywords and meaning. Semantic requires an embedding provider.
 The UI distinguishes request errors, provider hints, and successful searches with no matches.
-An open file outside the results carries a separate label.
 
 The CLI and MCP `fts` operation retain raw FTS5 syntax. Use `agent-fs fts '"ai-tinkerers"'` for a punctuation-bearing term.
 

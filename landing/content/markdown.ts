@@ -27,7 +27,8 @@ ${home}
 ## For agents
 
 - Index of the docs: ${SITE}/llms.txt
-- Every command and its use: ${SITE}/AGENTS.md
+- Every command and flag: ${SITE}/docs/cli.md
+- Short instructions for agents: ${SITE}/AGENTS.md
 - The CLI as a skill: \`npx skills add desplega-ai/agent-fs\`
 - Source: https://github.com/desplega-ai/agent-fs
 `
@@ -46,8 +47,8 @@ ${SITE}/docs/getting-started.md
 ## Start in four commands
 
 - \`bun add -g @desplega.ai/agent-fs\` (needs Bun 1.4.0 or newer, and on a Mac \`brew install sqlite\`)
-- \`agent-fs onboard --filesystem -y\`
-- \`agent-fs daemon start\`
+- \`agent-fs onboard --filesystem -y\` (not on a machine that already uses agent-fs: it replaces the storage settings and can delete saved keys)
+- \`EMBEDDING_PROVIDER=local agent-fs daemon start\` (keeps the text of your files on this machine, also when OPENAI_API_KEY or GEMINI_API_KEY is set)
 - \`agent-fs write hello.md --content "# Hello from an agent"\`
 
 As a skill for your agent: \`npx skills add desplega-ai/agent-fs\`

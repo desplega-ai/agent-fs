@@ -492,11 +492,12 @@ These are still in the memory of one process and block a second replica: the loc
 
 ## Back up
 
-A full backup is three things:
+A full backup is four things:
 
 1. **The database.** SQLite: `sqlite3 ~/.agent-fs/agent-fs.db ".backup agent-fs-backup.db"`. Postgres: `pg_dump -Fc -f agent-fs.dump "$AGENT_FS_DATABASE_URL"`. Both work while the server runs.
 2. **The file contents.** Your bucket, or the local storage folder. `revert` and historical `diff` need the old object versions too.
 3. **The webhook secrets key.** `AGENT_FS_SECRETS_KEY` or `$AGENT_FS_HOME/.secrets-key`, if you use webhooks.
+4. **The config file.** `$AGENT_FS_HOME/config.json` has the settings and the key of the account that `onboard` made. The database has only a hash of each key, so without this file or another copy of the key, nobody can open that account after a restore. The file has keys in plain text. If you restore local files to another home folder, correct `s3.root` in it.
 
 Copy the database and the files with the server stopped when they must match exactly.
 

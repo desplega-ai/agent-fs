@@ -18,7 +18,7 @@ flowchart LR
 | From the Helm chart | Set `agentFs.enabled=true`, with an S3 bucket or with `agentFs.storageProvider=local` |
 | Any other | Set `AGENT_FS_API_URL` to your agent-fs server, on the swarm API and on each worker. Restart them |
 
-If your agent-fs server [limits registration by email domain](./api-reference.md#post-authregister), allow `swarm.local` and your people's domains. The swarm registers accounts for agents and people.
+If your agent-fs server [limits registration by email domain](./api-reference.md#post-authregister), allow `swarm.local` and your people's domains. With the example Compose file, allow `agent-fs.local` too, for the swarm's own account. The swarm registers accounts for itself, for agents and for people.
 
 To check the connection, ask an agent in the swarm to run:
 
@@ -42,7 +42,7 @@ Writer        c5e29b16…@swarm.local       ad53c55a
 
 `source: env` means the shared drive. `source: server default` means the agent's own drive, which no other agent sees. `swarm-admin@agent-fs.local` is the swarm itself with the example Compose file. Elsewhere its address starts with `agent-fs-admin-`.
 
-`Missing or invalid Authorization header` means that the worker has no key. Check that agent-fs runs and allows `swarm.local`, then restart the worker.
+`Missing or invalid Authorization header` means that the worker has no key. Check that agent-fs runs and allows the domains above, then restart the worker.
 
 ## What changes in a swarm
 

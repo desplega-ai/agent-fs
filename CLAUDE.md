@@ -110,8 +110,10 @@ Look for stale `.js` files in `src/` directories. `tsc --build` writes `.js` and
 **Local dev without the published sub-package.** The CLI's binary resolver looks for `@desplega.ai/agent-fs-fuse-linux-<arch>` through `optionalDependencies`. On Darwin that fails, because the sub-package's `os: ["linux"]` constraint prevents the install. Use your own build:
 
 ```bash
-cd packages/fuse-helper && cargo build --release
+# In the root of the repository
+cargo build --release
 export AGENT_FS_FUSE_BIN="$PWD/target/release/agent-fs-fuse"
+mkdir -p /tmp/m
 agent-fs mount /tmp/m
 ```
 

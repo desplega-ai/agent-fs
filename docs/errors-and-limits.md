@@ -145,7 +145,10 @@ Ask the server for its upload limit, in bytes:
 
 ```bash
 curl "$AGENT_FS_API_URL/health"
-# {"ok":true,"version":"0.18.61","maxUploadBytes":104857600, ...}
+```
+
+```text
+{"ok":true,"version":"0.18.64","maxUploadBytes":104857600, ...}
 ```
 
 | What | Limit | Setting on the server |

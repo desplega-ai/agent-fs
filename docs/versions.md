@@ -140,7 +140,9 @@ With bucket versioning off, `revert` fails with `UNSUPPORTED_OPERATION`, and a d
 Without a check, the last `write` wins. Name the version that you read, and the server refuses the write if the file has changed since:
 
 ```bash tab="CLI"
-agent-fs stat /launch/announcement.md   # Version: 7
+agent-fs stat /launch/announcement.md
+# Version: 7
+
 agent-fs download /launch/announcement.md announcement.md
 
 # Change announcement.md, then save it
@@ -229,7 +231,15 @@ agent-fs diff /launch/announcement.md --v1 7 --v2 8
   Available today. Upgrade from Settings.
 ```
 
-Then read the file again, make your change in the new text, and save it with `--expected-version 8`.
+Then read the file again, but into another local file. Your `announcement.md` has the only copy of your change, and `download` replaces a local file without a question:
+
+```bash
+agent-fs download /launch/announcement.md new.md
+
+# Make your change in new.md, then save it
+agent-fs write /launch/announcement.md --file new.md \
+  -m "Say who the plan is for" --expected-version 8
+```
 
 > [!WARNING]
 > Do not send your old content with the new number. The check passes, and the other change is gone.

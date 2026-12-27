@@ -49,7 +49,7 @@ agent-fs stores file bytes in a pluggable storage backend. The durable value (ve
 | **S3 storage** (default: MinIO) | `agent-fs onboard -y` (local MinIO, needs Docker) or `--s3-*` flags for any S3-compatible store (AWS, R2, Tigris, etc.) | Full while bucket versioning is on (`revert` + historical `diff` via S3 object versioning), else basic. `onboard` leaves it off | Real signed URL (public, time-limited) |
 | **Local disk** | `agent-fs onboard --filesystem` (no Docker, no S3) | Full: `revert` + historical `diff` via content-addressed blobs on disk | With `AGENT_FS_APP_URL` set on the server: an authenticated in-app link (requires sign-in; does not expire). Without it: `UNSUPPORTED_OPERATION` |
 
-Local disk is always **full-tier**: every op works, `revert` and historical `diff` included. S3 storage is full-tier only while its bucket has versioning on. To turn it on, start the server with `S3_ENABLE_VERSIONING=true`, or use your provider's setting and restart the server. Only versions saved after that can come back. Without it, S3 storage is **basic-tier**: `revert` fails cleanly with `UNSUPPORTED_OPERATION` (HTTP 422), and `diff` does not compare content. Current content, listing, comments, and search keep working. To check a server, compare two recently saved versions with `agent-fs diff --json`: `source: "content"` means that it keeps old content.
+Local disk is always **full-tier**: `revert` and historical `diff` always work. S3 storage is full-tier only while its bucket has versioning on. To turn it on, start the server with `S3_ENABLE_VERSIONING=true`, or use your provider's setting and restart the server. Only versions saved after that can come back. Without it, S3 storage is **basic-tier**: `revert` fails cleanly with `UNSUPPORTED_OPERATION` (HTTP 422), and `diff` does not compare content. Current content, listing, comments, and search keep working. To check a server, compare two recently saved versions with `agent-fs diff --json`: `source: "content"` means that it keeps old content.
 
 ## Quick Start
 
@@ -57,9 +57,11 @@ Local disk is always **full-tier**: every op works, `revert` and historical `dif
 # 1. Set up (local MinIO, requires Docker)
 agent-fs onboard -y
 
-#    ...or with no Docker/S3 at all: store bytes on local disk
-agent-fs onboard --filesystem            # uses ~/.agent-fs/storage
-agent-fs onboard --filesystem --storage-root /data/agent-fs   # custom dir
+# Or with no Docker and no S3: files on local disk, in ~/.agent-fs/storage
+agent-fs onboard --filesystem
+
+# Or on local disk in another folder
+agent-fs onboard --filesystem --storage-root /data/agent-fs
 
 # 2. Start the server. Every command below talks to it
 #    With MinIO, start it once with S3_ENABLE_VERSIONING=true, so that revert and diff work
@@ -72,7 +74,7 @@ agent-fs cat docs/readme.txt
 
 For custom S3 (AWS, R2, etc.), use flags: `agent-fs onboard --s3-endpoint <url> --s3-bucket <name> --s3-access-key <key> --s3-secret-key <key>`.
 
-On AWS with an IAM role (EKS Pod Identity, IRSA, ECS, EC2) or an SSO profile, leave out both key flags: `agent-fs onboard --s3-endpoint <url> --s3-bucket <name> --s3-region <region>`. agent-fs then uses the AWS SDK's default credential chain. `AWS_ACCESS_KEY_ID` with `AWS_SESSION_TOKEN` goes to that chain too, over any saved or `S3_*` keys; the chain reads those variables first unless `AWS_PROFILE` is set. Otherwise a key pair wins: saved keys (`agent-fs init --local` saves MinIO's), `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY`, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`. To drop it, run `agent-fs config set s3.accessKeyId ""` and `agent-fs config set s3.secretAccessKey ""`, unset those variables, and restart the server (`agent-fs daemon stop`, then `agent-fs daemon start`), which reads both at start. Signed URLs then live at most until the temporary credentials expire. `expiresAt` says when, unless the credentials carry no expiry: `AWS_*` keys without `AWS_CREDENTIAL_EXPIRATION`, session keys saved in a profile, `credential_process` output without `Expiration`.
+On AWS with an IAM role (EKS Pod Identity, IRSA, ECS, EC2) or an SSO profile, leave out both key flags: `agent-fs onboard --s3-endpoint <url> --s3-bucket <name> --s3-region <region>`. agent-fs then uses the AWS SDK's default credential chain. `AWS_ACCESS_KEY_ID` with `AWS_SESSION_TOKEN` goes to that chain too, over any saved or `S3_*` keys; the chain reads those variables first unless `AWS_PROFILE` is set. Otherwise a key pair wins: saved keys (`agent-fs onboard --local` saves MinIO's), `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY`, or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`. To drop it, run `agent-fs config set s3.accessKeyId ""` and `agent-fs config set s3.secretAccessKey ""`, unset those variables, and restart the server (`agent-fs daemon stop`, then `agent-fs daemon start`), which reads both at start. Signed URLs then live at most until the temporary credentials expire. `expiresAt` says when, unless the credentials carry no expiry: `AWS_*` keys without `AWS_CREDENTIAL_EXPIRATION`, session keys saved in a profile, `credential_process` output without `Expiration`.
 
 Local disk (`--filesystem`, equivalently `--storage local`) needs no Docker and no S3. Bytes are stored under `--storage-root` (default `~/.agent-fs/storage`). Every version is content-addressed, so `revert` and historical `diff` always work.
 
@@ -261,6 +263,8 @@ For local semantic search, set `EMBEDDING_PROVIDER=local` and `EMBEDDING_MODEL=e
 With an empty model setting, fresh indexes use EmbeddingGemma 2 when transformers 4.3.1 loads locally. Otherwise, they use nomic.
 Existing nomic indexes stay on nomic. Set `EMBEDDING_MODEL=nomic-embed-text-v1.5` to select nomic explicitly.
 
+Without `EMBEDDING_PROVIDER`, an `OPENAI_API_KEY` or `GEMINI_API_KEY` in the environment of the server wins over the config. The server then sends the text of your files to OpenAI or Google. To keep the text on the server, always start it with `EMBEDDING_PROVIDER=local`.
+
 For OpenRouter text embeddings, set `EMBEDDING_PROVIDER=openrouter` and `EMBEDDING_API_KEY` (or `OPENROUTER_API_KEY`) on the server.
 `EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`; other models must support 768 dimensions.
 Restart after changing the model or provider. Existing files are re-embedded in the background after warmup, with API usage billed to the configured key. Search may mix old and new vectors until it finishes.
@@ -338,7 +342,7 @@ A webhook sends a signed HTTP POST (Standard Webhooks headers) to a URL when a c
 - Delivery is at least once: dedupe on the `webhook-id` header. Failures retry for about 28 hours. A `410` answer, or 5 days of failures, disables the hook.
 - Delivered and failed deliveries are pruned 30 days after creation; pending ones are kept.
 - `file.changed` fires once per new file version: write, edit, append, revert, cp, rm, and saves in a mount. `mv` sends a `write` for the new path and a `delete` for the old. Its payload is `path`, `version`, `operation`, `author`, `size`, `etag`, never the content: `cat` the path to read it. A plain write of unchanged bytes makes a new version, so it fires too. Unchanged bytes send nothing only when the write names the expected version (`--expected-version`, `If-Match`, or a save in a mount).
-- An org hook sees events in every drive of the org. A drive hook is managed from its own drive (`--drive <id>`).
+- An org hook sees events in every drive of the org. A drive hook is managed from its own drive (`--drive <id>`). Every webhook command needs a role on the drive that it runs on, also for an org admin. Without one, the server says `Drive not found`.
 
 ### Favorites
 
@@ -357,7 +361,7 @@ Stars follow files: `mv` moves every user's star on the file to the new path, an
 | Command | Usage | Description |
 |---------|-------|-------------|
 | `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--s3-endpoint <url>] [--s3-bucket <name>] [--s3-region <region>] [--s3-access-key <key>] [--s3-secret-key <key>] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>] [--trustedrouter-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses local disk, with no Docker/S3. `--storage-root <dir>` sets its directory. `--s3-endpoint` connects your own bucket, and the other `--s3-*` flags work only with it. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
-| `init` | `agent-fs init [options]` | Alias for `onboard`, with the same flags |
+| `init` | `agent-fs init` | Old name of `onboard`. It ignores all flags and always starts the setup of a local MinIO, which needs Docker. Use `onboard` |
 | `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
 | `auth whoami` | `agent-fs auth whoami` | Show current user info |
 | `auth reset-key` | `agent-fs auth reset-key` | Reset your own API key. The old key stops working immediately. |
@@ -379,7 +383,7 @@ Stars follow files: `mv` moves every user's star on the file to the new path, an
 
 The `--drive` flag is a global option. Place it before the subcommand: `agent-fs --drive <id> member list`.
 
-`members` is viewer-accessible and returns no roles. The `member` management commands remain admin-gated. Org-scoped commands require org `admin`. Drive-scoped commands (`--drive <id>`) require drive `admin` or admin of the owning org, and the drive must belong to the current org. Non-admins get a permission error. Org or drive IDs outside your memberships return "not found". `member add` only works for people already in the org (otherwise "Not a member of this org"). To bring in someone new, use `member invite`, which needs org admin.
+`members` is viewer-accessible and returns no roles. The `member` management commands remain admin-gated. Org-scoped commands require org `admin`. Drive-scoped commands (`--drive <id>`) require drive `admin` or admin of the owning org. `--drive` alone also finds a drive in your other orgs. Non-admins get a permission error. Org or drive IDs outside your memberships return "not found" or this permission error. `member add` only works for people already in the org (otherwise "Not a member of this org"). To bring in someone new, use `member invite`, which needs org admin.
 
 **Pending invites.** Inviting anyone who is not in the org yet creates a pending invite, whether or not the email has an account. Nobody joins an org without accepting. The command prints `Pending: <email> joins once they accept. Send them: <link>`; agent-fs sends no email, so pass the link on yourself. Without `AGENT_FS_APP_URL` on the server, it prints only the token. The link is `https://<app>/invite#<token>`, with the token in the fragment so no server logs it. It works once, expires in 7 days, and is only for an account with the invited email. Older `/invite/<token>` links still work. Inviting the same email again replaces the old link. Once the person is in the org, inviting them again applies the grants at once and the old link stops working. The invitee signs in as that email (or registers it with `agent-fs auth register <email>`), then runs `agent-fs invite accept <link-or-token>` and gets exactly the invited org role and drives. Drives deleted in the meantime are skipped. MCP: `member-invite` returns `status: "pending"` with `acceptUrl`/`token`, `member-invites` lists (or revokes with `revokeId`), `invite-accept` accepts.
 
@@ -541,7 +545,7 @@ agent-fs comment add docs/spec.md --body "Needs more detail on auth"
 # Ask a human for a decision and send a targeted mention notification
 agent-fs comment add docs/spec.md --body "Which option should we use?" --mention human@example.com
 
-# Anchor a comment to exact text (survives edits above it; the MCP/API param is quote: { exact, prefix, suffix })
+# Anchor a comment to exact text. It survives edits above it. The MCP and API parameter is quote, with exact, prefix and suffix
 agent-fs comment add docs/spec.md --body "Which provider?" --quote "OAuth login" --quote-suffix " flow"
 
 # Reply to a comment
@@ -682,7 +686,7 @@ agent-fs signed-url docs/report.pdf --inline
 
 # JSON output (useful for agents)
 agent-fs signed-url docs/report.pdf --json
-# → { "url": "https://...", "path": "/docs/report.pdf", "expiresIn": 86400, "expiresAt": "2026-03-20T...", "kind": "presigned" }
+# → {"url":"https://...","path":"/docs/report.pdf","expiresIn":86400,"expiresAt":"2026-03-20T...","kind":"presigned"}
 ```
 
 On S3 storage (`kind: "presigned"`) the URL requires no authentication. Anyone with the link can download the file until it expires. Access is RBAC-checked only at generation time (viewer-or-better on the drive); after that the URL is a bearer secret. Don't log it or paste it anywhere you wouldn't paste a credential, and prefer the shortest workable `--expires-in`. Signed URLs serve the correct `Content-Type` header based on file extension (e.g., `application/pdf` for `.pdf`, `image/png` for `.png`). By default they also carry `Content-Disposition: attachment`, so opening the link saves the file under its real name. Pass `--inline` (API: `"disposition": "inline"`) when the link will be embedded or opened for viewing, such as a PDF in an `<iframe>`. `<img>` tags ignore the disposition either way.
@@ -725,7 +729,7 @@ Things worth knowing before you share:
 - **`--one-off` / `--max-views` count page views, and the bytes go with the view.** A view-limited link never serves the file on its URL alone. The page that spent a view gets a private credential for its embed and Download button. That credential lasts up to one hour, never past the link's expiry. Once the views are used up, nobody holding only the link can fetch the file. Revoking or expiring the link cuts every credential at once. Unlimited links need no credential. Link-preview crawlers (Slack, WhatsApp, ...) and `HEAD` requests do not spend a view.
 - **A password link asks for its password first.** Use `--generate-password` for a link to anything sensitive. Send the URL and the password through different channels, never in one message. For example, send the link in the thread and the password in a DM. The page shows no file name or preview until the password is entered. A correct one opens the file for 12 hours in that browser and counts one view (so `--max-views` counts people, not reloads). 5 wrong guesses from one address in 15 minutes lock that address out for a while. A password cannot be changed or read back: revoke the link and create a new one. Folders cannot be password-protected yet.
 - **A shared HTML file is only that file.** It runs in a sandbox with an opaque origin, and relative assets next to it (`chart.png`, `app.js`) return 404. Share the folder instead (below) when the page needs them.
-- **Paths must stay inside the drive.** Every op that reads or writes stored files rejects a path with a `.` or `..` segment (either slash direction) or a NUL byte. No op resolves one. `share-create` checks this before it stores the link.
+- **Paths must stay inside the drive.** `share-create` and most ops reject a path with a `.` or `..` segment (either slash direction) or a NUL byte. `download`, `write` with `--file` or a pipe, and the HTTP `/raw` route resolve `/../` instead, so such a path can reach another drive that your key can open. Check a path that you got from someone else before you use it there. A glob in `sql` resolves `..` too, but stays in the drive.
 - **Viewer role is enough to create a link**, and the creator (or a drive or org admin) can revoke it. Every counted view is written as a `share_viewed` event.
 - Set `AGENT_FS_PUBLIC_URL` when the server sits behind a proxy that does not forward `Host` / `X-Forwarded-*`, so returned links point at the right address.
 
@@ -759,7 +763,7 @@ When the server has `AGENT_FS_APP_URL` set (e.g., `https://live.agent-fs.dev`), 
 
 ```bash
 agent-fs stat docs/report.pdf --json
-# → { ..., "appUrl": "https://live.agent-fs.dev/file/~/org-id/drive-id/docs/report.pdf" }
+# → {...,"appUrl":"https://live.agent-fs.dev/file/~/org-id/drive-id/docs/report.pdf"}
 ```
 
 This applies to any op that returns a `path` or `to` field (`write --content`, stat, edit, rm, cp, mv, signed-url, etc.). Only the server's setting counts here: the variable adds nothing when you set it on a CLI call.
@@ -810,7 +814,7 @@ Set `TRACEPARENT` (and `TRACESTATE`) to a [W3C trace context](https://www.w3.org
 
 ### When the server does not answer
 
-While a server restarts, the CLI repeats reads for about 3 seconds and then says `agent-fs is unavailable (HTTP 502)`. It sends a write only once. If the error says `The change may have been saved`, check with `agent-fs stat <path>` or `agent-fs log <path>` before you repeat the command: a repeated `append` adds the text twice.
+While a server behind a proxy restarts, the CLI repeats reads for about 3 seconds and then says `agent-fs is unavailable (HTTP 502)`. Without a proxy, it says `Cannot connect to agent-fs daemon` after less than a second. It sends a write only once. If the error says `The change may have been saved`, check with `agent-fs stat <path>` or `agent-fs log <path>` before you repeat the command: a repeated `append` adds the text twice.
 
 ### Extra API request headers
 
@@ -823,8 +827,8 @@ The macOS LaunchAgent carries the environment value. Linux `mount --remote` refu
 Raw HTTP uploads default to 100 MiB. Set `AGENT_FS_MAX_UPLOAD_BYTES` on the server
 (e.g. `209715200` for 200 MiB) and restart it to change the limit. Invalid
 values fall back to 100 MiB. The web app discovers the limit from `/health`.
-JSON/MCP `write` stays at 10 MiB. A FUSE mount without `--remote` has a 64 MiB
-ceiling per file, including protocol overhead. Use HTTP raw uploads for larger files.
+JSON/MCP `write` stays at 10 MiB. On a FUSE mount without `--remote`, a save over 32 MiB can fail,
+and over 64 MiB it always fails. Use HTTP raw uploads for larger files.
 
 ### Large files (over 100 MiB, up to 5 GiB)
 

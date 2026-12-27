@@ -87,8 +87,11 @@ Check that the server runs. No key needed.
 
 ```bash
 curl "$AGENT_FS_API_URL/health"
-# {"ok":true,"version":"0.18.61","maxUploadBytes":104857600,
-#  "features":["share-links", ...]}
+```
+
+```json
+{"ok":true,"version":"0.18.64","maxUploadBytes":104857600,
+ "features":["share-links", ...]}
 ```
 
 `maxUploadBytes` is the size limit for [raw file bytes](#raw-file-bytes). `features` lists what this server supports. Check it before you depend on one of these, because an older server can lack it:
@@ -185,8 +188,11 @@ curl -X POST "$AGENT_FS_API_URL/auth/keys" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"label": "laptop"}'
-# {"id":"b78a23a5","label":"laptop",
-#  "createdAt":"2026-12-26T00:00:33.000Z","apiKey":"af_..."}
+```
+
+```json
+{"id":"b78a23a5","label":"laptop",
+ "createdAt":"2026-12-26T00:00:33.000Z","apiKey":"af_..."}
 ```
 
 **List keys.** `GET /auth/keys` returns the active keys, the primary key first. It never returns a key itself or its hash.
@@ -209,7 +215,7 @@ curl -X POST "$AGENT_FS_API_URL/auth/keys" \
 - It works on `/orgs/{orgId}` and the routes below it. [`GET /auth/me`](#get-authme) answers too, with less.
 - All other routes answer `403`: the rest of `/auth`, `/mcp`, `/invites`, other orgs and the list of orgs. It cannot reset keys, and a [local mount](./mounting/README.md) refuses it.
 - It ends when the member leaves the org or resets their primary key.
-- It ends when the admin who made it leaves the org, or is no longer an admin there.
+- If another admin made it, it also ends when that admin leaves the org, or is no longer an admin there.
 
 **Reset the key of a member.** An admin's `reset-key` makes a new key for this org, and ends the member's other keys for this org. The member's own keys keep working. With your own `userId`, the route resets your primary key instead, and answers only `apiKey`, `userId` and `email`.
 
@@ -222,8 +228,11 @@ See which account a key belongs to, and its default org and drive:
 ```bash
 curl "$AGENT_FS_API_URL/auth/me" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY"
-# {"userId":"80352d87","email":"you@example.com","displayName":null,
-#  "defaultOrgId":"26849031","defaultDriveId":"202c0290","scopedOrgId":null}
+```
+
+```json
+{"userId":"80352d87","email":"you@example.com","displayName":null,
+ "defaultOrgId":"26849031","defaultDriveId":"202c0290","scopedOrgId":null}
 ```
 
 A [key for one org](#api-keys) gets only `userId`, `email`, `displayName` and `scopedOrgId`, the id of that org. No other `/auth` route accepts such a key.
@@ -235,7 +244,10 @@ curl -X PATCH "$AGENT_FS_API_URL/auth/profile" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"displayName": "Maya"}'
-# {"userId":"80352d87","email":"you@example.com","displayName":"Maya"}
+```
+
+```json
+{"userId":"80352d87","email":"you@example.com","displayName":"Maya"}
 ```
 
 A name has 1 to 100 characters. Send `null` to remove it.
@@ -315,9 +327,12 @@ curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/members/invite" \
     "role": "viewer",
     "drives": [{ "driveId": "642da69b", "role": "editor" }]
   }'
-# {"ok":true,"status":"pending","inviteId":"debb81e8","email":"writer@example.com",
-#  "token":"oaMGBH...","expiresAt":"2027-01-02T00:00:48.977Z",
-#  "drives":[{"driveId":"642da69b","role":"editor"}]}
+```
+
+```json
+{"ok":true,"status":"pending","inviteId":"debb81e8","email":"writer@example.com",
+ "token":"oaMGBH...","expiresAt":"2027-01-02T00:00:48.977Z",
+ "drives":[{"driveId":"642da69b","role":"editor"}]}
 ```
 
 - Each entry of `drives` needs a `driveId` and a `role`. Without `drives`, the person gets the default drive with the org role. With `[]`, they get no drive.
@@ -336,9 +351,12 @@ List the drives of an org where you are a member:
 ```bash
 curl "$AGENT_FS_API_URL/orgs/$ORG_ID/drives" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY"
-# {"drives":[
-#  {"id":"3ef598f0","name":"default","isDefault":true,"fileCountLowerBound":0},
-#  {"id":"642da69b","name":"notes","isDefault":false,"fileCountLowerBound":5}]}
+```
+
+```json
+{"drives":[
+ {"id":"3ef598f0","name":"default","isDefault":true,"fileCountLowerBound":0},
+ {"id":"642da69b","name":"notes","isDefault":false,"fileCountLowerBound":5}]}
 ```
 
 `fileCountLowerBound` tells you if a drive is empty or in use, without a slow count:
@@ -370,9 +388,12 @@ curl -X POST "$AGENT_FS_API_URL/mcp" \
       "clientInfo": { "name": "test", "version": "1.0" }
     }
   }'
-# {"result":{"protocolVersion":"2025-03-26",
-#  "capabilities":{"tools":{"listChanged":true}},
-#  "serverInfo":{"name":"agent-fs","version":"0.18.61"}},"jsonrpc":"2.0","id":1}
+```
+
+```json
+{"result":{"protocolVersion":"2025-03-26",
+ "capabilities":{"tools":{"listChanged":true}},
+ "serverInfo":{"name":"agent-fs","version":"0.18.64"}},"jsonrpc":"2.0","id":1}
 ```
 
 - `Accept` must name both types, or you get `406`.
@@ -431,9 +452,14 @@ curl -X PUT "$FILE" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @logo.png
-# {"version":1,"path":"/assets/logo.png","size":18,
-#  "contentHash":"4eaad8ed...","deduped":false}
+```
 
+```json
+{"version":1,"path":"/assets/logo.png","size":18,
+ "contentHash":"4eaad8ed...","deduped":false}
+```
+
+```bash
 curl "$FILE" \
   -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -o logo.png
@@ -486,7 +512,9 @@ curl -X PUT "$FILE" \
 | Several ranges, or a unit other than bytes | `200` with the whole file |
 | A `Range` with `If-Range` | `200` with the whole file, because the server does not check `If-Range` |
 
-A resumed download therefore never mixes two versions. If someone replaces the file during your request, the server reads the range again. After 3 tries, it sends the whole file.
+With `If-Range`, a resumed download therefore never mixes two versions. `curl -C -` and `wget -c` do not send it. If someone replaced the file in between, they join the start of the old version and the end of the new one, without an error. So compare the SHA-256 of the finished file with `X-Agent-FS-Content-Hash`. If they differ, download the whole file again.
+
+If someone replaces the file during one request, the server reads the range again. After 3 tries, it sends the whole file.
 
 **Large files.** A body over 1 MiB arrives in chunks, without `Content-Length`. For the size, send a `HEAD` request. If the storage fails in the middle, the connection breaks, so a cut-off download never looks complete.
 
@@ -595,7 +623,8 @@ The server stores only a SHA-256 hash of the token. So it shows the link once.
 | A folder without `index.html` | `302` to its only HTML page, or else a list of its HTML pages. The list never names other files or subfolders |
 | A folder without an HTML page | `404` |
 | A subfolder without the last `/` | `301` to the path with `/`, if that opens a page |
-| A path with a `.`, `..` or NUL segment | `400` or `404`, never a file outside the folder |
+| A path with `.` or `..` | The server resolves it first, as a browser does. If the result is in the folder, you get that file. The link never opens a file outside the folder |
+| A `.` or `..` next to an encoded slash (`%2F`), or a NUL character | `400` |
 | A `Range` | `206`, or `416` for a range outside the file, as for [raw file bytes](#raw-file-bytes). So video and audio can seek |
 | A file over 25 MiB | `413`. With a `Range`, one answer has at most 25 MiB, and players ask for the rest |
 | Any request after the link ended | `410` |

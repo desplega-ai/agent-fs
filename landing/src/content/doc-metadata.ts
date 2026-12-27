@@ -30,7 +30,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Install agent-fs, run or join a server, and save, search and share a first file.",
     section: "Start",
     sourcePath: "docs/getting-started.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "install setup quickstart onboard bun first",
   },
   {
@@ -39,7 +39,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Connect Claude Code, Codex, Cursor and other MCP clients.",
     section: "Start",
     sourcePath: "docs/mcp-setup.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "mcp claude code codex cursor windsurf client tools setup",
   },
   {
@@ -57,7 +57,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Where files live, who can do what, and which drive a command uses.",
     section: "Use agent-fs",
     sourcePath: "docs/concepts.md",
-    updated: "2026-12-25",
+    updated: "2026-12-27",
     keywords: "organization permissions access viewer editor admin default personal rbac",
   },
   {
@@ -66,7 +66,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "See the history, compare, go back, and stop two writers from losing work.",
     section: "Use agent-fs",
     sourcePath: "docs/versions.md",
-    updated: "2026-12-25",
+    updated: "2026-12-27",
     keywords: "history diff revert undo restore rollback expected-version concurrency overwrite lock",
   },
   {
@@ -75,7 +75,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Six ways to find a file, by name, pattern, words or meaning.",
     section: "Use agent-fs",
     sourcePath: "docs/search.md",
-    updated: "2026-12-25",
+    updated: "2026-12-27",
     keywords: "search semantic vector embedding grep fts glob find hybrid full-text index",
   },
   {
@@ -84,7 +84,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Comment on a line or a quote, reply, mention someone, and resolve.",
     section: "Use agent-fs",
     sourcePath: "docs/comments.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "comment review annotate thread reply resolve notification tag",
   },
   {
@@ -93,7 +93,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Give someone one file, or publish a folder as a small website.",
     section: "Use agent-fs",
     sourcePath: "docs/sharing.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "share public link password expire one-off signed presigned url html website publish",
   },
   {
@@ -102,7 +102,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Invite, change roles, remove access, and manage API keys.",
     section: "Use agent-fs",
     sourcePath: "docs/members.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "invite user teammate team member role api key token rotate revoke reset lost",
   },
   {
@@ -111,7 +111,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Run DuckDB SQL over CSV, Parquet, Excel, JSON and SQLite files.",
     section: "Use agent-fs",
     sourcePath: "docs/sql.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "duckdb csv tsv parquet excel xlsx json ndjson sqlite table query analytics",
   },
   {
@@ -120,7 +120,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Signed HTTP calls when a comment or a file changes.",
     section: "Use agent-fs",
     sourcePath: "docs/webhooks.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "callback event notify signature secret retry delivery slack",
   },
   {
@@ -129,7 +129,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Browse, search, edit and comment on your drive in a browser.",
     section: "Use agent-fs",
     sourcePath: "docs/web-app.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "live viewer ui browser live.agent-fs.dev dashboard gui",
   },
   {
@@ -138,7 +138,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Agent Swarm runs the agents, agent-fs keeps their files. How they connect.",
     section: "Use agent-fs",
     sourcePath: "docs/agent-swarm.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "swarm comb shared drive workers lead desplega relationship",
   },
   {
@@ -156,7 +156,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "One drive as a folder in Finder. No kernel extension, no sudo. Preview.",
     section: "Mount as a folder",
     sourcePath: "docs/mounting/macos.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "mac finder nfs mount folder conflict copy launchagent login",
   },
   {
@@ -165,7 +165,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Your drives as folders with FUSE, and when a save reaches the server.",
     section: "Mount as a folder",
     sourcePath: "docs/fuse-mount.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "fuse linux mount filesystem posix",
   },
   {
@@ -192,7 +192,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Mount a remote drive in a Sprite sandbox.",
     section: "Mount as a folder",
     sourcePath: "docs/mounting/sprite.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
   },
   {
     slug: "mounting-e2b",
@@ -200,7 +200,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "A sandbox template and the mount steps for E2B. Best effort.",
     section: "Mount as a folder",
     sourcePath: "docs/mounting/e2b.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
   },
   {
     slug: "fuse-troubleshooting",
@@ -208,7 +208,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Common mount errors on Linux, what they mean, and how to recover.",
     section: "Mount as a folder",
     sourcePath: "docs/fuse-troubleshooting.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "error eio transport endpoint fusermount3 fix",
   },
   {
@@ -217,7 +217,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "One machine, a shared server, S3 storage, embedding models and settings.",
     section: "Run a server",
     sourcePath: "docs/deployment.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "deploy self-host s3 minio r2 tigris aws docker fly postgres sqlite embeddings config production",
   },
   {
@@ -235,7 +235,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Export OpenTelemetry traces and metrics, and join them to your own.",
     section: "Run a server",
     sourcePath: "docs/observability.md",
-    updated: "2026-12-25",
+    updated: "2026-12-27",
     keywords: "observability opentelemetry otel otlp grafana monitoring spans",
   },
   {
@@ -244,7 +244,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "The anonymous usage data a server sends, and how to turn it off.",
     section: "Run a server",
     sourcePath: "docs/telemetry.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "privacy tracking opt out anonymous do not track disable",
   },
   {
@@ -253,7 +253,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Every operation with its parameters, in its CLI, MCP and HTTP form.",
     section: "Reference",
     sourcePath: "docs/openapi.json",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "ops commands tools parameters api reference",
   },
   {
@@ -262,7 +262,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Every command and flag. The same text that the command agent-fs docs prints.",
     section: "Reference",
     sourcePath: "skills/agent-fs/SKILL.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "command line flags terminal skill",
   },
   {
@@ -271,7 +271,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Endpoints, authentication, MCP over HTTP, and raw file bytes.",
     section: "Reference",
     sourcePath: "docs/api-reference.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "rest endpoint curl authentication bearer openapi",
   },
   {
@@ -280,7 +280,7 @@ export const DOC_METADATA: DocMetadata[] = [
     summary: "Error codes and when to retry, sizes, rates and exit codes.",
     section: "Reference",
     sourcePath: "docs/errors-and-limits.md",
-    updated: "2026-12-26",
+    updated: "2026-12-27",
     keywords: "error code status 409 413 429 503 rate limit size maximum exit",
   },
 ]

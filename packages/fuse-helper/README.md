@@ -46,7 +46,7 @@ cargo install cross  # once
 cd packages/fuse-helper
 cross build --release --target x86_64-unknown-linux-musl
 cross build --release --target aarch64-unknown-linux-musl
-ls -lh target/x86_64-unknown-linux-musl/release/agent-fs-fuse
+ls -lh ../../target/x86_64-unknown-linux-musl/release/agent-fs-fuse
 ```
 
 Expect a stripped binary ≤ 5 MB on each target. These artifacts feed the per-platform npm sub-packages in Phase 4.

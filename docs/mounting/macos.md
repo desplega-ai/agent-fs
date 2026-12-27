@@ -134,7 +134,7 @@ Installed Finder Quick Action "Open in agent-fs" (right-click a file > Quick Act
 Mounted drive 300d1856 at /Users/maya/agent-fs
 ```
 
-This mounts the drive now and at each login. If a drive is already mounted, the command unmounts it first. If the mount process crashes, macOS starts it again after about 30 seconds.
+This mounts the drive now and at each login. If a drive is already mounted, the command unmounts it first. If the mount process crashes, macOS starts it again within about 30 seconds.
 
 - The login mount keeps this drive and this folder. Run the command again after you change the drive or the server.
 - It does not start your server. If the server runs on this Mac, run `agent-fs daemon start` after each restart of the Mac.

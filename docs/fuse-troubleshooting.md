@@ -10,7 +10,7 @@ Find your error message from the Linux mount, what it means, and what to type. F
 |---|---|
 | `Mountpoint does not exist` | Make the folder: `mkdir -p /mnt/agent-fs` |
 | `Mountpoint is not empty` | Mount at an empty folder |
-| `A mount is already running` | One mount shows all your drives. To use another folder, run `agent-fs umount <path>` first |
+| `A mount is already running` | One mount shows all your drives. To use another folder, run `agent-fs umount <path>` first. If the folder in the message is empty, nothing is mounted, for example after a restart. Then run `rm ~/.agent-fs/mount.pid`, and mount again. Do not run `umount`: it can stop another program that has the same process ID |
 | `Daemon socket not found` | Run `agent-fs daemon start`. If the server is in a container or on another machine, [use `--remote`](./fuse-mount.md#mount-from-a-remote-server) |
 | `--remote requires both an API URL and an API key` | Set `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` |
 | `FUSE helper not found` | [Install the helper](#agent-fs-fuse-command-not-found) |
@@ -39,7 +39,7 @@ agent-fs mount /mnt/agent-fs --foreground
 This message has several causes. Check them in this order:
 
 1. **The server does not answer.** Then every file fails, and `agent-fs org list` prints `Cannot connect`. Start your own server with `agent-fs daemon start`. You do not need to mount again.
-2. **With `--remote`, the server refuses your key.** Then `agent-fs org list` prints `Invalid API key`. Set the right key, and mount again.
+2. **With `--remote`, the key was already wrong when you mounted.** Then `agent-fs org list` prints `Invalid API key`. Set the right key, unmount, and mount again.
 3. **Someone else saved the file first.** Then only this save fails. Their version stays, and [your text is kept](#get-back-a-file-that-was-not-saved).
 4. **The file is too large, or the network too slow.** See the [limits for large files](./fuse-mount.md#what-you-can-and-cant-do).
 5. **Something else.** For your own server, read `tail -20 ~/.agent-fs/agent-fs.log`.
@@ -67,7 +67,7 @@ Add what is missing to the file on the drive, and delete the copy. `agent-fs log
 ## `Permission denied`
 
 - **On a save, a delete or a rename:** you are a viewer on this drive. Ask an admin for the [editor role](./concepts.md#roles-viewer-editor-and-admin).
-- **On every folder:** your own server refuses its saved key. Check `auth.apiKey` in `~/.agent-fs/config.json`.
+- **On every folder:** the server refuses your key. With `--remote`, the mount keeps the key that it started with. If that key was reset or revoked, save the new key with `agent-fs config set apiKey` or in `AGENT_FS_API_KEY`, unmount, and mount again. Without `--remote`, correct `auth.apiKey` in `~/.agent-fs/config.json`. Then you do not need to mount again.
 - **As another user of this machine:** only the user who mounted, and root, can open the folder. Mount with `--allow-other` to let others read it.
 - **For a script on the mount:** run it with `bash script.sh`.
 
@@ -85,13 +85,19 @@ Add what is missing to the file on the drive, and delete the copy. `agent-fs log
 - **With `--remote`:** the server or the network does not answer. Each request can block the mount for up to 90 seconds, and then gives `Input/output error`.
 - **Without `--remote`:** a program opened a file over 64 MiB. The last line of `~/.agent-fs/mount.log` has `implausible frame length`. This mount does not recover.
 
-In the second case, stop the process that `agent-fs mount status` names. Then mount over HTTP, which also works for your own server:
+In the second case, stop the mount process. Its process ID is the first line of `~/.agent-fs/mount.pid`. Do not run `agent-fs mount status` here: it looks into the folder, so it hangs too. Then mount over HTTP, which also works for your own server:
 
 ```bash
-kill -9 4312
+kill -9 $(head -1 ~/.agent-fs/mount.pid)
+
+# Only if a file was open: the next mount deletes this folder
+cp -r ~/.agent-fs/mount ~/agent-fs-open-files
+
 agent-fs umount /mnt/agent-fs
 agent-fs mount /mnt/agent-fs --api-url http://127.0.0.1:7433
 ```
+
+The copy has the content of the files that were open, without their names.
 
 ## `fusermount: mount failed: Operation not permitted`
 

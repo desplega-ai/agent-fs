@@ -23,9 +23,9 @@ agent-fs config get auth.apiKey
 
 The top bar then says **Connected**.
 
-**Register new account** gives you an empty drive, if the server accepts your email domain. Other people's files need an [invite](#accept-an-invite).
+**Register new account** gives you an empty drive, if the server accepts your email domain. Other people's files need an [invite](#accept-an-invite). The key of a new account is only in this browser. Open **Details**, as below, and copy it to a safe place.
 
-The web app keeps the key in this browser and sends it only to your server. To see or remove it, open the account menu, click **Add account**, and use **Details** or the trash icon.
+The web app keeps the key in this browser and sends it only to your server. To see or remove it, open the account menu, click **Add account**, and use **Details** or the trash icon. The trash icon deletes the key from this browser at once. If you have no copy, you lose the account.
 
 ## The web app cannot connect
 
@@ -36,7 +36,7 @@ The web app keeps the key in this browser and sends it only to your server. To s
 | Is on your machine, at `127.0.0.1` | Use Chrome, Edge or Firefox there, and allow local network access if asked. Safari blocks the call: [host the web app yourself](#host-the-web-app-yourself) |
 | Is on another machine, at an `http://` address | Give it an https address. Browsers [block calls](https://developer.mozilla.org/en-US/docs/Web/Security/Mixed_content) from an https page to most `http://` addresses |
 | Allows only some web addresses (CORS) | Add `https://live.agent-fs.dev` to `server.cors.origins`, and restart the server. The default allows all |
-| Is behind a proxy with its own sign-in | Turn that sign-in off for agent-fs. The web app cannot pass it, and some of its calls carry no key |
+| Is behind a proxy with its own sign-in | First [limit who can register](./deployment.md#https-and-open-registration): without that sign-in, everyone who reaches the server can make an account. Then turn the sign-in off for agent-fs. The web app cannot pass it, and some of its calls carry no key |
 
 Test the address and CORS:
 
@@ -116,7 +116,7 @@ An org admin [invites you](./members.md) and sends you a link. Open it, check th
 
 ## Sign in with Agent Swarm
 
-With a swarm, you need no key. Open a file link that has `?apiUrl=`, or use a browser with a saved account for that server. Click **Continue with** your swarm's host, and confirm. The new key works only in the swarm's org. See [the setup](./agent-swarm.md#sign-in-to-the-web-app-with-your-swarm).
+With a swarm, you need no key. In a browser without an account, open a file link that the swarm's agents post: `https://live.agent-fs.dev/file/~/<org id>/<drive id>/<path>?apiUrl=<server>`. Click **Continue with** your swarm's host, and confirm. A link with names, from **Copy link** or the address bar, asks for a key instead. The new key works only in the swarm's org. See [the setup](./agent-swarm.md#sign-in-to-the-web-app-with-your-swarm).
 
 Without a swarm, you can still see **Continue with app.agent-swarm.dev**. Click **Use an API key instead**.
 

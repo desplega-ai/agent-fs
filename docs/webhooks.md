@@ -493,7 +493,7 @@ Without this setting:
 - `webhook create`, `webhook list` and `webhook update` show `"workerEnabled": false`.
 - If there are enabled webhooks, the server logs a warning when it starts.
 
-The worker looks for deliveries every 2 seconds, and right after a change that makes one. It sends up to 10 at a time.
+The worker looks for deliveries every 2 seconds, and right after a change that makes one. It sends up to 10 at a time, and looks again only when each of them has an answer or a timeout. So one slow receiver can delay all other webhooks of the server, by up to 15 seconds for each round.
 
 `webhooks` in the `features` of [`GET /health`](./api-reference.md#get-health) means only that the server supports webhooks. It does not say that delivery is on.
 
