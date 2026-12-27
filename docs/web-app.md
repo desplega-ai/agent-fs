@@ -14,7 +14,8 @@ agent-fs daemon stop
 # If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
 EMBEDDING_PROVIDER=local agent-fs daemon start
 
-# Print your saved key
+# Print the key that onboard or auth register saved
+# If you saved your key with config set apiKey, run agent-fs config get apiKey instead
 agent-fs config get auth.apiKey
 # af_3dd8...
 ```

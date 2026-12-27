@@ -31,7 +31,7 @@ sudo apt-get install -y fuse3
 # Build/install (use Bun's installer — stock Ubuntu/Debian Node 18.x aborts on a transitive dep's postinstall)
 bun install -g @desplega.ai/agent-fs    # picks up the right Linux binary via optionalDependencies
 
-# Daemon + mount
+# Daemon + mount. If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
 EMBEDDING_PROVIDER=local agent-fs daemon start
 agent-fs mount /mnt/agent-fs
 

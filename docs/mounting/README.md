@@ -41,7 +41,7 @@ On Linux, the mount uses an agent-fs server on the same machine, or one somewher
 | | Server on this machine | Server somewhere else |
 |---|---|---|
 | Command | `agent-fs mount <folder>` | `agent-fs mount <folder> --remote` |
-| Do first | `EMBEDDING_PROVIDER=local agent-fs daemon start` | [Save the address and your key](#auth-remote-mode) |
+| Do first | `EMBEDDING_PROVIDER=local agent-fs daemon start`, or only `agent-fs daemon start` if your server uses OpenAI or another provider | [Save the address and your key](#auth-remote-mode) |
 | Connection | The socket `~/.agent-fs/agent-fs.sock` | HTTP or HTTPS |
 | A new drive | Shows up by itself | Shows up when you mount again |
 | Good for | Your own machine | Sandboxes, containers and CI jobs |

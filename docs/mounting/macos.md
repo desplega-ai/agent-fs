@@ -137,7 +137,7 @@ Mounted drive 300d1856 at /Users/maya/agent-fs
 This mounts the drive now and at each login. If a drive is already mounted, the command unmounts it first. If the mount process crashes, macOS starts it again within about 30 seconds.
 
 - The login mount keeps this drive and this folder. Run the command again after you change the drive or the server.
-- It does not start your server. If the server runs on this Mac, run `EMBEDDING_PROVIDER=local agent-fs daemon start` after each restart of the Mac, as in [Getting started](../getting-started.md#option-a-run-your-own-server).
+- It does not start your server. If the server runs on this Mac, run `EMBEDDING_PROVIDER=local agent-fs daemon start` after each restart of the Mac, as in [Getting started](../getting-started.md#option-a-run-your-own-server). If your server uses OpenAI or another provider, leave out `EMBEDDING_PROVIDER=local`.
 - `agent-fs unmount` stops the mount until your next login.
 - `agent-fs mount --uninstall` unmounts, and removes the login mount and the Finder action.
 

@@ -97,10 +97,14 @@ const hide = (body: string, mentions: Member[] = []) =>
     .reduce((text, label) => text.replaceAll(`@${label}`, "@Owner"), body)
 const said = ({ author, body: full, createdAt, mentions }: Reply) => {
   const body = hide(full, mentions)
-  // A person has a new name since the last run, and the text still has the old one.
-  if (!body.includes("@Owner") && saidBefore.some((old) => old.createdAt === createdAt && old.body.includes("@Owner")))
+  // Two comments can have the same second.
+  const then = saidBefore.filter((old) => old.createdAt === createdAt)
+  const same = then.find((old) => old.body === body)
+  // When a person has a new name, the text still has the old one. It then mentions somebody that this script does not know.
+  const stranger = [...names.values()].reduce((text, name) => text.replaceAll(`@${name}`, ""), body).includes("@")
+  if (!same && stranger && then.some((old) => old.body.includes("@Owner")))
     throw new Error(`The comment of ${createdAt} has the old name of a person. Edit the comment, then run this again.`)
-  return { author: names.has(author) ? idOf(author) : (saidBefore.find((old) => old.createdAt === createdAt && old.body === body)?.author ?? "Former member"), body, createdAt }
+  return { author: names.has(author) ? idOf(author) : (same?.author ?? "Former member"), body, createdAt }
 }
 const threads = json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "100000").comments
 const comments = [

@@ -153,7 +153,8 @@ AGENT_FS_DATABASE_URL=$PG agent-fs db check && AGENT_FS_DATABASE_URL=$PG agent-f
 ```
 
 ```bash
-AGENT_FS_DATABASE_URL=$PG agent-fs daemon start
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local AGENT_FS_DATABASE_URL=$PG agent-fs daemon start
 ```
 
 **Set the variable where your server gets its environment**: the systemd unit, the Compose file, the secrets of your platform. agent-fs does not save `AGENT_FS_DATABASE_URL` in its config file. A start without it uses the SQLite file again, with no error.
@@ -195,7 +196,9 @@ Stop the server and start it without `AGENT_FS_DATABASE_URL`, but with its other
 
 ```bash
 agent-fs daemon stop
-env -u AGENT_FS_DATABASE_URL agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local env -u AGENT_FS_DATABASE_URL agent-fs daemon start
 ```
 
 Nothing copies the changes from Postgres back. File contents are in the storage, which both databases share, so after a return the two do not match:
