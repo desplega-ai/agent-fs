@@ -67,7 +67,11 @@ export function useTimeline() {
     if (top === null) return
     window.requestAnimationFrame(() => {
       window.scrollTo({ top, behavior: "instant" })
-      if (byLink) document.querySelector<HTMLElement>('.landing a[href="#history"]')?.focus({ preventScroll: true })
+      const link = document.querySelector<HTMLElement>('.landing a[href="#history"]')
+      if (!byLink || !link) return
+      // The bar that had the focus is gone. Without a new starting point, the next Tab in Firefox goes to the end of the page.
+      window.getSelection()?.collapse(link, 0)
+      link.focus({ preventScroll: true })
     })
   }, [stop])
 

@@ -135,8 +135,9 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
     list.current?.children[next]?.scrollIntoView({ block: "nearest" })
   }
 
-  const leave = (hit: SearchHit) => {
-    rememberTerms(hit.slug, hit.terms)
+  // A new tab has its own session storage. It cannot read the words, and the open page must not take them.
+  const leave = (hit: SearchHit, newTab: boolean) => {
+    if (!newTab) rememberTerms(hit.slug, hit.terms)
     onLeave?.()
   }
 
@@ -172,8 +173,9 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
             if (event.key === "ArrowDown") move(1)
             else if (event.key === "ArrowUp") move(-1)
             else if (event.key === "Enter" && active) {
-              leave(active)
-              if (event.metaKey || event.ctrlKey) window.open(hrefOf(active), "_blank", "noopener")
+              const newTab = event.metaKey || event.ctrlKey
+              leave(active, newTab)
+              if (newTab) window.open(hrefOf(active), "_blank", "noopener")
               else window.location.assign(hrefOf(active))
             } else if (event.key === "Escape" && !onLeave && query) change("")
             else return
@@ -249,7 +251,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
             <ul id={`${id}-list`} role="listbox" aria-label="Results" ref={list}>
               {hits.map((hit, position) => (
                 <li key={hit.id} role="presentation">
-                  <a id={`${id}-${position}`} role="option" aria-selected={hit === active} href={hrefOf(hit)} tabIndex={-1} onPointerMove={() => hit !== active && setSelected(position)} onClick={() => leave(hit)}>
+                  <a id={`${id}-${position}`} role="option" aria-selected={hit === active} href={hrefOf(hit)} tabIndex={-1} onPointerMove={() => hit !== active && setSelected(position)} onClick={(event) => leave(hit, event.metaKey || event.ctrlKey || event.shiftKey)}>
                     <span className="search-title">
                       <Marked text={hit.title} terms={hit.terms} />
                     </span>

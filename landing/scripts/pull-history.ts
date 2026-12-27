@@ -40,7 +40,8 @@ const before = JSON.parse(readFileSync(historyFile, "utf8")) as History
 
 /** The page is public. A person shows as "Owner", never with their name. The accounts of agents end with @swarm.local. */
 const nameOf = ({ email, displayName }: Member) => (email.endsWith("@swarm.local") ? (displayName ?? "Agent") : "Owner")
-const names = new Map(json<{ members: Member[] }>("members").members.map((member) => [member.userId, nameOf(member)]))
+const members = json<{ members: Member[] }>("members").members
+const names = new Map(members.map((member) => [member.userId, nameOf(member)]))
 // "Fact checker" is `checker` in the CSS and in the names of the portraits.
 const ids = new Map(Object.entries(before.authors).map(([id, name]) => [name, id]))
 const idOf = (user: string) => {
@@ -89,13 +90,16 @@ function answeredIn({ createdAt, resolvedBy, resolvedAt }: Comment) {
 const saidBefore = before.comments.flatMap((comment) => [comment, ...comment.replies])
 /** The web app writes a mention as "@" and the name of the person, or the email address when there is no name. */
 const hide = (body: string, mentions: Member[] = []) =>
-  mentions
+  [...members, ...mentions]
     .filter(({ email }) => !email.endsWith("@swarm.local"))
     .flatMap(({ email, displayName }) => [email, displayName?.trim() || email])
     .sort((a, b) => b.length - a.length)
     .reduce((text, label) => text.replaceAll(`@${label}`, "@Owner"), body)
 const said = ({ author, body: full, createdAt, mentions }: Reply) => {
   const body = hide(full, mentions)
+  // A person has a new name since the last run, and the text still has the old one.
+  if (!body.includes("@Owner") && saidBefore.some((old) => old.createdAt === createdAt && old.body.includes("@Owner")))
+    throw new Error(`The comment of ${createdAt} has the old name of a person. Edit the comment, then run this again.`)
   return { author: names.has(author) ? idOf(author) : (saidBefore.find((old) => old.createdAt === createdAt && old.body === body)?.author ?? "Former member"), body, createdAt }
 }
 const threads = json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "100000").comments

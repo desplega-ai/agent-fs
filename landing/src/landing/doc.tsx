@@ -63,9 +63,9 @@ export function Doc({ tl }: { tl: Timeline }) {
     const { top, bottom } = target.getBoundingClientRect()
     // The bar covers the rest of the window.
     const free = window.innerHeight - parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom)
-    // The page can still be on its way to the change of the version before: stop it there.
-    if (top > 80 && (bottom < free || top < free * 0.45)) return window.scrollTo({ top: window.scrollY, behavior: "instant" })
-    window.scrollTo({ top: Math.max(0, window.scrollY + top - Math.max(110, free * 0.22)), behavior: reduced ? "instant" : "smooth" })
+    // When the change is on screen, the page can still be on its way to the one of the version before: stop it there.
+    if (top > 80 && (bottom < free || top < free * 0.45)) window.scrollTo({ top: window.scrollY, behavior: "instant" })
+    else window.scrollTo({ top: Math.max(0, window.scrollY + top - Math.max(110, free * 0.22)), behavior: reduced ? "instant" : "smooth" })
   }, [changes, reduced])
 
   // Page translation puts its own elements in place of the text. React then cannot change that text, and the page fails.
