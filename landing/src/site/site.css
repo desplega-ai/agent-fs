@@ -7,9 +7,31 @@
 @import "@fontsource/jetbrains-mono/latin-400.css";
 @import "@fontsource/jetbrains-mono/latin-700.css";
 
+/* Until Space Grotesk is there, Arial stands in with the same width. Then the lines stay when the font changes. */
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 400;
+  src: local("Arial"), local("Roboto");
+  size-adjust: 109%;
+}
+
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 500;
+  src: local("Arial"), local("Roboto");
+  size-adjust: 107%;
+}
+
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 700;
+  src: local("Arial Bold"), local("Roboto Bold");
+  size-adjust: 102%;
+}
+
 :root {
   /* The type of the web app and of Agent Swarm. */
-  --font: "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
+  --font: "Space Grotesk", "Space Grotesk stand-in", "Helvetica Neue", Arial, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* The header and every page below it end at the same two edges. */
@@ -27,19 +49,41 @@
   --wash: #f3f4f6;
 }
 
-[data-theme="dark"] {
-  color-scheme: dark;
+/* The dark colors are for the screen. Paper gets the light ones. */
+@media screen {
+  [data-theme="dark"] {
+    color-scheme: dark;
 
-  --bg: #14171b;
-  --ink: #f1f3f5;
-  --soft: #a5acb6;
-  --faint: #646c78;
-  --line: #2d3239;
-  --wash: #1e2228;
+    --bg: #14171b;
+    --ink: #f1f3f5;
+    --soft: #a5acb6;
+    --faint: #646c78;
+    --line: #2d3239;
+    --wash: #1e2228;
+  }
+}
+
+html {
+  /* The browser scrolls to a section, and to what has the focus. The header must not cover it. */
+  scroll-padding-top: calc(var(--head-h) + 8px);
+}
+
+/* The header itself is in that space. Without this, each Tab in it would move the page up. */
+.head :is(a, button):not(dialog *) {
+  scroll-margin-top: calc(-8px - var(--head-h));
 }
 
 body {
   background: var(--bg);
+}
+
+/* Only for a screen reader */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 /* Header */

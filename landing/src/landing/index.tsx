@@ -1,3 +1,5 @@
+import { useRef } from "react"
+
 import { Header } from "@/site/Header"
 import { LINKS } from "@/site/links"
 
@@ -18,10 +20,24 @@ const FOOT = [
 /** The landing page is a Markdown file in agent-fs. A reader sees its newest version as a page, and can open the file with its history. */
 export function Component() {
   const tl = useTimeline()
+  const main = useRef<HTMLElement>(null)
   return (
     <div className="page" data-open={tl.open ? "" : undefined}>
       <Header
-        skip={{ href: "#file", label: "Skip to the content" }}
+        skip={{
+          href: "#file",
+          label: "Skip to the content",
+          // The address stays: in the history, it names the version on screen.
+          onClick: (event) => {
+            event.preventDefault()
+            const file = main.current!
+            // Only until the focus goes on. With a lasting tabindex, a click on the text would send the next Tab to the top.
+            file.tabIndex = -1
+            file.addEventListener("blur", () => file.removeAttribute("tabindex"), { once: true })
+            file.focus({ preventScroll: true })
+            file.scrollIntoView()
+          },
+        }}
         links={
           <>
             <a className="head-link" href={LINKS.docs}>
@@ -33,7 +49,7 @@ export function Component() {
           </>
         }
       />
-      <main id="file">{tl.open ? <Doc tl={tl} /> : <Landing />}</main>
+      <main id="file" ref={main}>{tl.open ? <Doc tl={tl} /> : <Landing />}</main>
       <footer className="foot">
         <ul>
           {FOOT.map((link) => (

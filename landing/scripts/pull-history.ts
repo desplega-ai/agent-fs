@@ -21,11 +21,12 @@ const run = (...args: string[]) => execFileSync(command, [...options, ...args], 
 const json = <T>(...args: string[]) => JSON.parse(run("--json", ...args)) as T
 
 type Member = { userId: string; displayName: string | null; email: string }
-type Entry = { version: number; author: string; createdAt: string; message: string | null }
-type Reply = { author: string; body: string; createdAt: string }
+type Entry = { version: number; author: string; createdAt: string; operation: string; message: string | null }
+type Reply = { author: string; body: string; createdAt: string; mentions?: Member[] }
 type Comment = Reply & { id: string; lineStart: number | null; resolvedBy: string | null; resolvedAt: string | null; replies?: Reply[] }
 type History = {
   authors: Record<string, string>
+  pictures: Record<string, { width: number; height: number; dark?: string }>
   versions: { version: number; author: string; message: string; createdAt: string; text: string }[]
   comments: (Reply & { id: string; line: number | null; answeredIn: number | null; replies: Reply[] })[]
 }
@@ -41,9 +42,13 @@ const before = JSON.parse(readFileSync(historyFile, "utf8")) as History
 const nameOf = ({ email, displayName }: Member) => (email.endsWith("@swarm.local") ? (displayName ?? "Agent") : "Owner")
 const names = new Map(json<{ members: Member[] }>("members").members.map((member) => [member.userId, nameOf(member)]))
 // "Fact checker" is `checker` in the CSS and in the names of the portraits.
-const idOf = (user: string) => (names.get(user) ?? "Agent").toLowerCase().split(" ").at(-1)!
+const ids = new Map(Object.entries(before.authors).map(([id, name]) => [name, id]))
+const idOf = (user: string) => {
+  const name = names.get(user) ?? "Agent"
+  return ids.get(name) ?? name
+}
 
-const log = json<{ versions: Entry[] }>("log", FILE, "--limit", "500").versions.sort((a, b) => a.version - b.version)
+const log = json<{ versions: Entry[] }>("log", FILE, "--limit", "100000").versions.filter(({ operation }) => operation !== "delete").sort((a, b) => a.version - b.version)
 const newest = run("cat", "--raw", FILE)
 
 type Change = { type: "add" | "remove" | "context"; content: string; newLine?: number; oldLine?: number }
@@ -71,21 +76,33 @@ const versions = [
   ...before.versions.filter(({ version }) => version <= MOVED),
   ...log
     .filter(({ version }) => version > 1)
-    .map(({ version, author, createdAt, message }) => ({ version: version + MOVED - 1, author: idOf(author), message: message ?? "", createdAt, text: `${textOf(version).trimEnd()}\n` })),
+    .map(({ version, author, createdAt, message }) => ({ version: version + MOVED - 1, author: names.has(author) ? idOf(author) : (before.versions.find((old) => old.version === version + MOVED - 1)?.author ?? "Former member"), message: (message ?? "").replace(/^Reverted to version (\d+)$/, (_, to) => `Reverted to version ${Number(to) + MOVED - 1}`), createdAt, text: `${textOf(version).trimEnd()}\n` })),
 ]
 
 /** A comment belongs to the version that answered it: the last one that its resolver saved before resolving it. */
-function answeredIn({ resolvedBy, resolvedAt }: Comment) {
+function answeredIn({ createdAt, resolvedBy, resolvedAt }: Comment) {
   if (!resolvedBy || !resolvedAt) return null
-  const version = log.findLast((entry) => entry.author === resolvedBy && entry.createdAt <= resolvedAt)?.version ?? 1
+  const version = log.findLast((entry) => entry.author === resolvedBy && entry.createdAt >= createdAt && entry.createdAt <= resolvedAt)?.version ?? 1
   return version > 1 ? version + MOVED - 1 : null
 }
 
-const said = ({ author, body, createdAt }: Reply) => ({ author: idOf(author), body, createdAt })
+const saidBefore = before.comments.flatMap((comment) => [comment, ...comment.replies])
+/** The web app writes a mention as "@" and the name of the person, or the email address when there is no name. */
+const hide = (body: string, mentions: Member[] = []) =>
+  mentions
+    .filter(({ email }) => !email.endsWith("@swarm.local"))
+    .flatMap(({ email, displayName }) => [email, displayName?.trim() || email])
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, label) => text.replaceAll(`@${label}`, "@Owner"), body)
+const said = ({ author, body: full, createdAt, mentions }: Reply) => {
+  const body = hide(full, mentions)
+  return { author: names.has(author) ? idOf(author) : (saidBefore.find((old) => old.createdAt === createdAt && old.body === body)?.author ?? "Former member"), body, createdAt }
+}
+const threads = json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "100000").comments
 const comments = [
   ...before.comments.filter((comment) => comment.answeredIn !== null && comment.answeredIn <= MOVED),
-  ...json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "200")
-    .comments.sort((a, b) => (a.lineStart ?? 0) - (b.lineStart ?? 0) || a.createdAt.localeCompare(b.createdAt))
+  ...threads
+    .sort((a, b) => (a.lineStart ?? 0) - (b.lineStart ?? 0) || a.createdAt.localeCompare(b.createdAt))
     .map((comment) => ({ id: comment.id.slice(0, 8), line: comment.lineStart, ...said(comment), answeredIn: answeredIn(comment), replies: (comment.replies ?? []).map(said) })),
 ]
 
@@ -105,12 +122,20 @@ const download = (file: string) => {
   run("download", file, "-o", target)
   return target
 }
-const shown = new Set(versions.flatMap(({ text }) => [...text.matchAll(/!\[[^\]]*\]\((\/art\/[^)\s]+)/g)].map((match) => match[1])))
+const picturesIn = (text: string) => [...text.matchAll(/!\[[^\]]*\]\((\/art\/[^)\s]+)/g)].map((match) => match[1])
+const shown = new Set(versions.flatMap(({ text }) => picturesIn(text)))
 const pictures = Object.fromEntries(
-  [...shown].map((file) => {
+  [...shown].flatMap((file) => {
     const dark = file.replace(/(\.\w+)$/, "-dark$1")
-    if (onDrive.has(dark)) download(dark)
-    return [file, { ...sizeOf(download(file)), ...(onDrive.has(dark) && { dark }) }]
+    try {
+      const size = sizeOf(download(file))
+      if (onDrive.has(dark)) download(dark)
+      return [[file, { ...size, ...(onDrive.has(dark) && { dark }) }]]
+    } catch (error) {
+      // Only the newest version needs all its pictures. An old one can have a mistake, or a picture that is gone.
+      if (picturesIn(newest).includes(file)) throw error
+      return before.pictures[file] ? [[file, before.pictures[file]]] : []
+    }
   }),
 )
 
@@ -123,5 +148,5 @@ writeFileSync(
   path.join(landing, "content/landing.ts"),
   `// Written by \`pnpm history\`: the newest version of /landing.md.\nexport const LANDING = ${JSON.stringify({ updated: versions[versions.length - 1].createdAt.slice(0, 10), text: versions[versions.length - 1].text }, null, 2)}\n`,
 )
-const open = comments.filter((comment) => comment.answeredIn === null).length
+const open = threads.filter((comment) => !comment.resolvedAt).length
 console.log(`${versions.length} versions, ${comments.length} comments (${open} open), ${shown.size} pictures`)

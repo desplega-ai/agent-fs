@@ -2,15 +2,13 @@
 // open. It uses the CSS Custom Highlight API, so the HTML does not change.
 // Browsers without it show the page with no marks.
 
-const KEY = "agent-fs:docs-terms"
+import { patternOf } from "./search-core"
 
-function escape(term: string) {
-  return term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-}
+const KEY = "agent-fs:docs-terms"
 
 export function paintMatches(root: HTMLElement, terms: string[], name: string) {
   if (!("highlights" in CSS) || terms.length === 0) return () => {}
-  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${[...terms].sort((a, b) => b.length - a.length).map(escape).join("|")})[a-z]{0,3}`, "gi")
+  const pattern = patternOf(terms)
   const ranges: Range[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   while (walker.nextNode() && ranges.length < 400) {

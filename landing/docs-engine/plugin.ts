@@ -42,7 +42,8 @@ export function docsPlugin(): Plugin {
     },
     async buildStart() {
       const drawings = readDrawings()
-      const missing = allDiagrams().filter((code) => !drawings[code])
+      // An old version of the landing page can have a mistake in its diagram. Then the history shows the code.
+      const missing = allDiagrams(true).filter((code) => !drawings[code])
       const problems = [...(await load()).problems, ...missing.map((code) => `No drawing for the diagram "${code.split("\n").slice(0, 2).join(" ")}...": ${DIAGRAM_HELP}`)]
       if (problems.length === 0) return
       const message = `Problems in the docs:\n  ${problems.join("\n  ")}`

@@ -14,14 +14,16 @@
   --gone-ink: #b42318;
 }
 
-[data-theme="dark"] {
-  --reviewer: #5c8aff;
-  --checker: #23b964;
-  --designer: #a6e022;
+@media screen {
+  [data-theme="dark"] {
+    --reviewer: #5c8aff;
+    --checker: #23b964;
+    --designer: #a6e022;
 
-  --came: #173a28;
-  --gone: #45201c;
-  --gone-ink: #ff9d8c;
+    --came: #173a28;
+    --gone: #45201c;
+    --gone-ink: #ff9d8c;
+  }
 }
 
 .page {
@@ -58,6 +60,11 @@
   outline: 2px solid var(--ink);
   outline-offset: 3px;
   border-radius: 4px;
+}
+
+/* The skip link puts the focus here. */
+.page main:focus-visible {
+  outline: none;
 }
 
 /* Everything below the header ends at the edges of the header. */
@@ -170,7 +177,7 @@
   grid-column: 1 / -1;
   align-content: start;
   gap: 14px var(--gap);
-  scroll-margin-top: calc(var(--head-h) + 40px);
+  scroll-margin-top: 32px;
 }
 
 .page .part {
@@ -390,7 +397,7 @@
 
 .page .row {
   position: relative;
-  scroll-margin-top: calc(var(--head-h) + 32px);
+  scroll-margin-top: 24px;
 }
 
 .page .doc h1 {
@@ -419,7 +426,7 @@
   margin-top: 14px;
 }
 
-.page .row[data-kind="li"] > p {
+.page .item {
   display: list-item;
   margin-left: 1.2em;
   list-style: disc;
@@ -436,11 +443,15 @@
 
 .page[data-open] {
   padding-bottom: 170px;
+  /* A version comes on screen at its change. The browser must not move the page after that. */
+  overflow-anchor: none;
 }
 
 /* The browser scrolls to what has the focus. It must not stop behind the bar. */
 :root:has(.page[data-open]) {
   scroll-padding-bottom: 190px;
+  /* Firefox also goes back to an old place smoothly. That would add to our own jump to it. */
+  scroll-behavior: auto;
 }
 
 .page ins {
@@ -603,6 +614,11 @@
     padding: 0 0 220px;
     background: none;
   }
+
+  /* The comments of a change near the end of the file reach the footer. */
+  .page[data-open] .foot {
+    justify-content: flex-start;
+  }
 }
 
 .page .bar {
@@ -740,11 +756,19 @@
   }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1340px) {
   .page .bar-row {
     min-height: 75px;
   }
+}
 
+@media (max-width: 800px) {
+  .page .bar-row {
+    min-height: 99px;
+  }
+}
+
+@media (max-width: 960px) {
   /* "for AI agents" and "A shared drive" are 6.4 em long: the title takes two lines. */
   .page h1 {
     font-size: calc(100cqi / 6.5);
@@ -828,19 +852,24 @@
   .page .bar-text {
     grid-row: 2;
     grid-column: 1 / -1;
-    min-height: 100px;
+    min-height: 124px;
   }
 
   .page[data-open] {
-    padding-bottom: 260px;
+    padding-bottom: 285px;
   }
 
   :root:has(.page[data-open]) {
-    scroll-padding-bottom: 275px;
+    scroll-padding-bottom: 300px;
   }
 }
 
 @media (max-width: 370px) {
+  /* The button stands above the commands, not on top of them. */
+  .page .code:has(.copy-icon) pre {
+    padding-top: 50px;
+  }
+
   /* GitHub is also in the footer. */
   .page .head-icon[href] {
     display: none;
@@ -906,17 +935,28 @@
   }
 }
 
-@media print {
-  :root {
-    --bg: #fff;
-    --ink: #111417;
-    --soft: #5b626c;
-    --line: #e1e4e8;
-    --wash: #f3f4f6;
+/* A browser with high contrast takes the backgrounds away. */
+@media (forced-colors: active) {
+  .page .tick::before {
+    background: CanvasText;
   }
 
+  .page .tick[data-on]::before {
+    background: Highlight;
+  }
+
+  .page ins {
+    text-decoration: underline;
+  }
+}
+
+@media print {
   .page :is(.bar, .btn, .copy-icon, .head-links) {
     display: none;
+  }
+
+  .page .head {
+    position: static;
   }
 
   .page h2 {
@@ -925,13 +965,5 @@
 
   .page :is(section, figure, .code) {
     break-inside: avoid;
-  }
-
-  [data-theme="dark"] .page .on-light {
-    display: block;
-  }
-
-  [data-theme="dark"] .page .on-dark {
-    display: none;
   }
 }

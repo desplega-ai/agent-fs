@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react"
-import { type ReactNode, Suspense, useMemo, useRef, useState } from "react"
+import { type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { useParams } from "react-router-dom"
 
 import { DOC_METADATA, DOC_SECTIONS, type DocMetadata } from "@/content/doc-metadata"
@@ -66,6 +66,10 @@ function Article({ doc }: { doc: DocMetadata }) {
   const nav = useRef<HTMLElement>(null)
   const { marks, clearMarks } = useArticle(body, doc.slug)
   useActiveSection(body, nav, doc.slug)
+  // The browser goes to the section in the address by itself. On the dev server, the text comes too late for that.
+  useEffect(() => {
+    if (import.meta.env.DEV && window.location.hash) document.getElementById(decodeURIComponent(window.location.hash.slice(1)))?.scrollIntoView()
+  }, [])
 
   const position = ORDER.findIndex((entry) => entry.slug === doc.slug)
   const previous = ORDER[position - 1]

@@ -1,6 +1,6 @@
 import path from "node:path"
 import type { Element, ElementContent } from "hast"
-import type { Blockquote, Code, Heading as MdHeading, InlineCode, Link, Root, RootContent, Table, Text } from "mdast"
+import type { Blockquote, Code, Heading as MdHeading, Image, InlineCode, Link, LinkReference, Root, RootContent, Table, Text } from "mdast"
 import { toString } from "mdast-util-to-string"
 import rehypeStringify from "rehype-stringify"
 import remarkGfm from "remark-gfm"
@@ -49,6 +49,8 @@ export type CompiledDoc = {
   words: number
   /** Same-site links, for the dead link check. */
   links: { slug: string; hash: string; from: string }[]
+  /** Files in the repository that a relative address means, for the same check. */
+  files: { file: string; from: string }[]
 }
 
 export type CompileContext = {
@@ -91,10 +93,16 @@ function headingSource(node: MdHeading) {
     .trim()
 }
 
+/** The path in the repository that a relative address means, or null for any other address. */
+function repoFile(href: string, context: CompileContext) {
+  if (/^([a-z][a-z0-9+.-]*:|[#/])/i.test(href)) return null
+  return path.posix.join(path.posix.dirname(context.sourcePath), decodeURI(href.split("#")[0]))
+}
+
 function resolveHref(href: string, context: CompileContext) {
   if (href.startsWith("#") || href.startsWith("mailto:")) return href
   if (href.startsWith(`${SITE}/`)) return href.slice(SITE.length)
-  if (/^[a-z]+:/i.test(href)) return href
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return href
 
   const [target, hash = ""] = href.split("#")
   const suffix = hash ? `#${hash}` : ""
@@ -120,7 +128,7 @@ const text = (value: string): ElementContent => ({ type: "text", value })
 const raw = (value: string) => ({ type: "raw", value }) as unknown as ElementContent
 
 const COPY_BUTTON = () =>
-  el("button", "code-copy", [text("Copy")], { type: "button", dataCopy: "", ariaLabel: "Copy code" })
+  el("button", "code-copy", [text("Copy")], { type: "button", dataCopy: "", ariaLabel: "Copy code", ariaLive: "polite" })
 
 function pre(html: string, lang: string | null, properties: Element["properties"] = {}) {
   return el("pre", null, [el("code", null, [raw(html)])], { dataLang: lang ?? "text", tabIndex: 0, ...properties })
@@ -140,19 +148,20 @@ async function highlightAll(root: Root) {
   return done
 }
 
-/** Put neighbor fences that have a `tab="…"` label into one group. */
-function groupTabs(root: Root) {
+/** Put neighbor fences that have a `tab="…"` label into one group, at every depth. */
+function groupTabs(parent: { children: unknown[] }) {
   const out: RootContent[] = []
-  for (const node of root.children) {
+  for (const node of parent.children as RootContent[]) {
     const last = out[out.length - 1]
     if (node.type === "code" && fenceMeta(node.meta).tab) {
       if (last?.type === "tabs") last.children.push(node)
       else out.push({ type: "tabs", children: [node] })
       continue
     }
+    if ("children" in node) groupTabs(node)
     out.push(node)
   }
-  root.children = out
+  parent.children = out
 }
 
 function isOutput(node: { type: string } | undefined): node is Code {
@@ -196,7 +205,8 @@ function plain(node: RootContent): { text: string; code: string } {
     const parts = node.children.map((child) => plain(child as RootContent))
     return { text: parts.map((part) => part.text).filter(Boolean).join("\n"), code: parts.map((part) => part.code).filter(Boolean).join("\n") }
   }
-  return { text: toString(node), code: "" }
+  // The page shows the marker of a callout as its title.
+  return { text: toString(node).replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/, ""), code: "" }
 }
 
 export async function compileMarkdown(markdown: string, context: CompileContext): Promise<CompiledDoc> {
@@ -208,16 +218,17 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
 
   const headings: DocHeading[] = []
   const sections: DocSection[] = [{ id: "", title: "", trail: [], text: "", code: "" }]
-  const ids = new Map<string, number>()
+  const ids = new Set<string>()
   const headingOf = new Map<MdHeading, DocHeading>()
   const links: CompiledDoc["links"] = []
+  const files: CompiledDoc["files"] = []
 
   for (const node of root.children) {
     if (node.type === "heading") {
       const base = slugify(headingSource(node)) || "section"
-      const seen = ids.get(base) ?? 0
-      ids.set(base, seen + 1)
-      const id = seen ? `${base}-${seen}` : base
+      let id = base
+      for (let count = 1; ids.has(id); count++) id = `${base}-${count}`
+      ids.add(id)
       const title = toString(node)
       const parents: DocHeading[] = []
       for (const heading of headings) {
@@ -373,6 +384,8 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
       return el("blockquote", null, state.wrap(state.all(node), true) as ElementContent[])
     },
     link(state, node: Link) {
+      const file = repoFile(node.url, context)
+      if (file) files.push({ file, from: node.url })
       const href = resolveHref(node.url, context)
       const page = /^\/docs(?:\/([a-z0-9-]+))?(?:#(.*))?$/.exec(href)
       if (page) links.push({ slug: page[1] ?? "", hash: page[2] ?? "", from: node.url })
@@ -382,6 +395,17 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
       depthInLink--
       const external = /^https?:/.test(href)
       return el("a", null, children, external ? { href, target: "_blank", rel: ["noopener"] } : { href })
+    },
+    // `[text][name]` with `[name]: ./file.md` elsewhere is the same link.
+    linkReference(state, node: LinkReference) {
+      const { url } = state.definitionById.get(node.identifier.toUpperCase())!
+      return handlers.link!(state, { type: "link", url, children: node.children }, undefined)
+    },
+    image(_state, node: Image) {
+      const file = repoFile(node.url, context)
+      if (file) files.push({ file, from: node.url })
+      // public/docs/ is a copy of docs/.
+      return el("img", null, [], { src: file?.startsWith("docs/") ? `/${file}` : node.url, alt: node.alt ?? "", title: node.title ?? undefined })
     },
     inlineCode(_state, node: InlineCode) {
       const code = el("code", null, [text(node.value)])
@@ -395,5 +419,5 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
 
   const used = sections.filter((section) => section.id || section.text || section.code)
   const words = used.reduce((sum, section) => sum + section.text.split(/\s+/).filter(Boolean).length, 0)
-  return { html, headings, sections: used, words, links }
+  return { html, headings, sections: used, words, links, files }
 }

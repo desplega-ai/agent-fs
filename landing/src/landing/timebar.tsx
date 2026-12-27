@@ -15,12 +15,9 @@ export function TimeBar({ tl }: { tl: Timeline }) {
   const version = VERSIONS[index]
   const author = authorOf(version.author)
 
-  // A reader who opened the history with the keyboard goes on in it, and goes back to the same link after it.
+  // A reader who opened the history with the keyboard goes on in it.
   useEffect(() => {
-    if (!linked.current) return
-    rail.current?.focus({ preventScroll: true })
-    // The landing is not back yet, so its link comes with the next frame.
-    return () => void window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.landing a[href="#history"]')?.focus({ preventScroll: true }))
+    if (linked.current) rail.current?.focus({ preventScroll: true })
   }, [linked])
 
   // The arrow keys go through the versions from anywhere on the page, and Escape closes the history.
@@ -46,7 +43,7 @@ export function TimeBar({ tl }: { tl: Timeline }) {
   }
 
   return (
-    <section className="bar" aria-label="History of this page">
+    <section className="bar" aria-label="History of this page" translate="no">
       <div className="bar-in">
         <div
           className="rail"

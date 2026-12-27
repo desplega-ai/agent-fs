@@ -103,7 +103,9 @@ export async function buildLibrary(): Promise<Library> {
   }
 
   for (const doc of pages) {
-    for (const link of docs.get(doc.slug)!.links) {
+    const { links, files } = docs.get(doc.slug)!
+    for (const { file, from } of files) if (!existsSync(path.join(REPO_ROOT, file))) problems.push(`${doc.sourcePath}: no file for ${from}`)
+    for (const link of links) {
       if (link.slug === "") continue
       const target = docs.get(link.slug)
       if (!target) problems.push(`${doc.sourcePath}: no page for ${link.from}`)

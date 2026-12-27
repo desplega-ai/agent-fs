@@ -13,8 +13,9 @@ import { cp, mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { LANDING } from "../content/landing.js"
 import { INDEX_MD, LLMS_TXT } from "../content/markdown.js"
-import { readMarkdown, readSpec, REPO_ROOT } from "../docs-engine/library"
+import { readMarkdown, readSpec, REPO_ROOT, SPEC_PATH } from "../docs-engine/library"
 import { DOC_METADATA, DOC_SECTIONS } from "../src/content/doc-metadata"
 
 const SITE = "https://agent-fs.dev"
@@ -25,16 +26,29 @@ await rm(docsDir, { recursive: true, force: true })
 await cp(path.join(REPO_ROOT, "docs"), docsDir, { recursive: true })
 await mkdir(path.join(publicDir, "md"), { recursive: true })
 
+const slugBySource = new Map(DOC_METADATA.map((doc) => [doc.sourcePath, doc.slug]))
+
+/** A page is published at /docs/<slug>.md, not at its path in the repository, so its relative links get full addresses. */
+function withFullLinks(markdown: string, sourcePath: string) {
+  return markdown.replace(/\]\((?![a-z][a-z0-9+.-]*:|[#/])([^)\s#]+)/gi, (_, target: string) => {
+    const file = path.posix.join(path.posix.dirname(sourcePath), target)
+    // The operations page is made from the spec, but a link to the spec means the file.
+    const slug = file === SPEC_PATH ? undefined : slugBySource.get(file)
+    // public/docs/ is a copy of docs/.
+    return `](${slug ? `${SITE}/docs/${slug}.md` : file.startsWith("docs/") ? `${SITE}/${file}` : `https://github.com/desplega-ai/agent-fs/blob/main/${file}`}`
+  })
+}
+
 const spec = await readSpec()
 await Promise.all(
   DOC_METADATA.map(async (doc) => {
-    await writeFile(path.join(docsDir, `${doc.slug}.md`), await readMarkdown(doc.sourcePath, spec))
+    await writeFile(path.join(docsDir, `${doc.slug}.md`), withFullLinks(await readMarkdown(doc.sourcePath, spec), doc.sourcePath))
   }),
 )
 
 const newest = DOC_METADATA.map((doc) => doc.updated).sort().at(-1)!
 const urls = [
-  { loc: `${SITE}/`, lastmod: newest, priority: "1.0" },
+  { loc: `${SITE}/`, lastmod: LANDING.updated, priority: "1.0" },
   { loc: `${SITE}/docs`, lastmod: newest, priority: "0.9" },
   ...DOC_METADATA.map((doc) => ({ loc: `${SITE}/docs/${doc.slug}`, lastmod: doc.updated, priority: "0.8" })),
 ]

@@ -65,7 +65,12 @@ export function useArticle(ref: RefObject<HTMLElement | null>, slug: string) {
       } catch {
         button.textContent = "Copy failed"
       }
-      window.setTimeout(() => (button.textContent = "Copy"), 1800)
+      // The label would hide the answer from a screen reader.
+      button.removeAttribute("aria-label")
+      window.setTimeout(() => {
+        button.textContent = "Copy"
+        button.setAttribute("aria-label", "Copy code")
+      }, 1800)
     }
 
     const onKey = (event: KeyboardEvent) => {
@@ -86,15 +91,21 @@ export function useArticle(ref: RefObject<HTMLElement | null>, slug: string) {
     }
   }, [ref, slug])
 
+  // Mark the words of the search that led here.
   useEffect(() => {
-    if (!ref.current) return
-    const terms = takeTerms(slug)
-    if (terms.length === 0 || !("highlights" in CSS)) return
-    const clear = paintMatches(ref.current, terms, "search-page")
-    const frame = requestAnimationFrame(() => setMarks(terms))
+    const paint = () => {
+      const terms = takeTerms(slug)
+      if (!ref.current || terms.length === 0 || !("highlights" in CSS)) return
+      paintMatches(ref.current, terms, "search-page")
+      setMarks(terms)
+    }
+    const frame = requestAnimationFrame(paint)
+    // A result on the page that is already open only moves to its section.
+    window.addEventListener("popstate", paint)
     return () => {
       cancelAnimationFrame(frame)
-      clear()
+      window.removeEventListener("popstate", paint)
+      if ("highlights" in CSS) CSS.highlights.delete("search-page")
     }
   }, [ref, slug])
 

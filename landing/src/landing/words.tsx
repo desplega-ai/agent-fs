@@ -19,12 +19,17 @@ function whole(text: string): ReactNode {
   )
 }
 
+/** Words that left can hold a piece of a link. Only its text shows. */
+function plain(text: string) {
+  return text.replace(/\]\([^)\s]*\)/g, "").replace(/\[|`|\*\*/g, "")
+}
+
 /** One line of Markdown, from the character `at`. With a change, the new words are marked and the old ones stand struck through. */
 export function Words({ line, at = 0, change }: { line: string; at?: number; change?: Change }) {
   const { came, cuts } = change && change !== "new" ? change : { came: [], cuts: [] }
   const parts: ReactNode[] = []
   const cut = (from: number, to: number) => {
-    for (const { at: place, text } of cuts) if (place > from && place <= to) parts.push(" ", <del key={`-${place}`}>{text}</del>)
+    for (const { at: place, text } of cuts) if (place > from && place <= to) parts.push(" ", <del key={`-${place}`}>{plain(text)}</del>)
   }
   for (const token of tokenize(line, at)) {
     if (token.type === "text") {
@@ -50,7 +55,7 @@ export function Words({ line, at = 0, change }: { line: string; at?: number; cha
     <>
       {early.map((item) => (
         <Fragment key={item.text}>
-          <del>{item.text}</del>{" "}
+          <del>{plain(item.text)}</del>{" "}
         </Fragment>
       ))}
       {parts}

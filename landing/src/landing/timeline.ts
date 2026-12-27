@@ -13,6 +13,15 @@ function fromHash(hash: string) {
   return index < 0 ? null : index
 }
 
+/** Changes the address, and adds no step for the back button. */
+function setAddress(url: string, state: unknown = window.history.state) {
+  try {
+    window.history.replaceState(state, "", url)
+  } catch {
+    // Safari allows 100 changes in 10 seconds. The page goes on, and a later change writes the address.
+  }
+}
+
 export type Timeline = ReturnType<typeof useTimeline>
 
 /** The page shows its newest version. When the reader opens the history, it shows any version, with what that version changed. */
@@ -35,7 +44,7 @@ export function useTimeline() {
     const target = Math.max(0, Math.min(LAST, index))
     place.current ??= window.scrollY
     setPicked(target)
-    window.history.replaceState(window.history.state, "", `#v${VERSIONS[target].version}`)
+    setAddress(`#v${VERSIONS[target].version}`)
     return target
   }, [])
 
@@ -47,19 +56,24 @@ export function useTimeline() {
     [show, stop],
   )
 
-  /** Closes the history and brings the reader back to the place where it opened. */
+  /** Closes the history and brings the reader back to the place, and to the link, where it opened. */
   const leave = useCallback(() => {
     stop()
     setPicked(null)
     const top = place.current
+    const byLink = linked.current
     place.current = null
     linked.current = false
-    if (top !== null) window.requestAnimationFrame(() => window.scrollTo({ top, behavior: "instant" }))
+    if (top === null) return
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top, behavior: "instant" })
+      if (byLink) document.querySelector<HTMLElement>('.landing a[href="#history"]')?.focus({ preventScroll: true })
+    })
   }, [stop])
 
   const close = useCallback(() => {
     if (linked.current) return window.history.back()
-    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search)
+    setAddress(window.location.pathname + window.location.search)
     leave()
   }, [leave])
 
@@ -80,13 +94,16 @@ export function useTimeline() {
   // The address can name a version: on load, after a click on a link to one, and with the back button.
   useEffect(() => {
     const read = () => {
-      const { hash } = window.location
+      const { hash, href } = window.location
       const index = fromHash(hash)
+      // A click on a link adds a step, and only a new step has no state. The back button opens an old one.
+      const clicked = window.history.state === null
+      if (clicked) setAddress(href, { linked: index !== null && place.current === null })
       if (index !== null) {
-        linked.current ||= place.current === null
+        linked.current = window.history.state?.linked === true
         return pick(index)
       }
-      if (!hash) return leave()
+      if (!clicked || !hash) return leave()
       // Another link of the page, for example "Get started". Its section may not exist in the version that was on screen.
       place.current = null
       leave()

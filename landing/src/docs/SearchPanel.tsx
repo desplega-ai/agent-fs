@@ -27,7 +27,8 @@ function hrefOf(hit: SearchHit) {
 }
 
 function Marked({ text, terms }: { text: string; terms: string[] }) {
-  return highlightPieces(text, terms).map((piece, i) => (piece.hit ? <mark key={i}>{piece.text}</mark> : piece.text))
+  // Each piece has its own element. Page translation replaces bare text, and React could then not remove it.
+  return highlightPieces(text, terms).map((piece, i) => (piece.hit ? <mark key={i}>{piece.text}</mark> : <span key={i}>{piece.text}</span>))
 }
 
 /** The section behind the selected result, as it looks on its page. */
@@ -96,6 +97,18 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
     if (autoFocus || initialQuery) load()
   }, [autoFocus, initialQuery, load])
 
+  // The docs home has the field in its HTML. Search for what the reader typed before this script ran.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const typed = input.current?.value
+      if (!typed) return
+      setQuery(typed)
+      onQuery?.(typed)
+      load()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [load, onQuery])
+
   const { hits, counts, shown } = useMemo((): { hits: SearchHit[]; counts: Record<Filter, number> | null; shown: Filter } => {
     if (!ready || !settled.trim()) return { hits: [], counts: null, shown: filter }
     const all = searchDocs(ready, settled, 40)
@@ -103,7 +116,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
     for (const hit of all) tally[filterOf(hit)]++
     // The filter of the last search can have no results in this one.
     const shown = tally[filter] ? filter : "all"
-    return { hits: all.filter((hit) => shown === "all" || filterOf(hit) === shown).slice(0, 20), counts: tally, shown }
+    return { hits: all.filter((hit) => shown === "all" || filterOf(hit) === shown), counts: tally, shown }
   }, [ready, settled, filter])
 
   const active = hits[Math.min(selected, hits.length - 1)]
@@ -128,8 +141,12 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
   }
 
   const searching = query.trim().length > 0
+  const found = !counts ? "" : counts.all === 0 ? "Nothing found" : counts.all === 40 ? "40 or more results" : counts.all === 1 ? "1 result" : `${counts.all} results`
   return (
     <div className="search" data-searching={searching || undefined}>
+      <p className="unseen" role="status">
+        {!searching ? "" : failed ? "The search could not load." : found}
+      </p>
       <div className="search-field">
         <Search aria-hidden="true" />
         <input
@@ -150,6 +167,8 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
           onFocus={load}
           onChange={(event) => change(event.target.value)}
           onKeyDown={(event) => {
+            // With an input method, Enter and the arrow keys choose the letters. Safari says so only with the key code 229.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === "ArrowDown") move(1)
             else if (event.key === "ArrowUp") move(-1)
             else if (event.key === "Enter" && active) {
@@ -181,7 +200,15 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
         )}
       </div>
 
-      {!searching && (empty ?? <Suggestions onPick={change} />)}
+      {!searching &&
+        (empty ?? (
+          <Suggestions
+            onPick={(word) => {
+              change(word)
+              input.current?.focus()
+            }}
+          />
+        ))}
 
       {searching && failed && (
         <p className="search-note">The search could not load. Check your connection and type again.</p>
@@ -251,9 +278,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
                 <kbd>Esc</kbd> to close
               </span>
             )}
-            <span className="search-count" aria-live="polite">
-              {counts.all === 40 ? "40 or more results" : counts.all === 1 ? "1 result" : `${counts.all} results`}
-            </span>
+            <span className="search-count">{found}</span>
           </div>
         </>
       )}

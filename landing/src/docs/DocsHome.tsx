@@ -17,7 +17,7 @@ function CopyLine({ label, value }: { label: string; value: string }) {
     <li>
       <span>{label}</span>
       <code>{value}</code>
-      <button type="button" onClick={copy} aria-label={`Copy: ${label}`}>
+      <button type="button" onClick={copy} aria-label={state === "idle" ? `Copy: ${label}` : undefined} aria-live="polite">
         {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
       </button>
     </li>
@@ -53,11 +53,13 @@ function Directory() {
   )
 }
 
-/** `/docs?q=…` opens the page with that search. */
+/** `/docs?q=…` opens the page with that search. Typing changes the address, so this is read once, before the first letter. */
+const ASKED = import.meta.env.SSR ? "" : (new URLSearchParams(window.location.search).get("q") ?? "")
+
 function useQueryParam() {
   return useSyncExternalStore(
     () => () => {},
-    () => new URLSearchParams(window.location.search).get("q") ?? "",
+    () => ASKED,
     () => "",
   )
 }

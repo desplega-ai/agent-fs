@@ -11,6 +11,7 @@ export function SearchDialog({ onReady }: { onReady: (open: () => void) => void 
   const ref = useRef<HTMLDialogElement>(null)
   // A new key gives each opening a fresh panel.
   const [opened, setOpened] = useState(0)
+  const pressedBeside = useRef(false)
 
   useEffect(() => {
     const open = () => {
@@ -39,8 +40,12 @@ export function SearchDialog({ onReady }: { onReady: (open: () => void) => void 
       ref={ref}
       className="search-dialog"
       aria-label="Search the docs"
+      onPointerDown={(event) => {
+        pressedBeside.current = event.target === event.currentTarget
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close()
+        // A reader who selects the text of the field can let go beside the dialog. That does not close it.
+        if (pressedBeside.current && event.target === event.currentTarget) event.currentTarget.close()
       }}
     >
       {opened > 0 && <SearchPanel key={opened} autoFocus onLeave={() => ref.current?.close()} />}

@@ -32,16 +32,32 @@ function DocsNav({ slug }: { slug?: string }) {
   )
 }
 
+function savedScroll() {
+  try {
+    return Number(sessionStorage.getItem(SCROLL_KEY)) || 0
+  } catch {
+    return 0
+  }
+}
+
+function saveScroll(top: number) {
+  try {
+    sessionStorage.setItem(SCROLL_KEY, String(top))
+  } catch {
+    // Storage can be off. The column then starts at the top on every page.
+  }
+}
+
 /** The left column. It keeps its scroll position from page to page. */
 function Sidebar({ slug }: { slug?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const element = ref.current
     if (!element) return
-    element.scrollTop = Number(sessionStorage.getItem(SCROLL_KEY)) || 0
+    element.scrollTop = savedScroll()
     const current = element.querySelector<HTMLElement>('[aria-current="page"]')
     if (current) revealIn(element, current)
-    const save = () => sessionStorage.setItem(SCROLL_KEY, String(element.scrollTop))
+    const save = () => saveScroll(element.scrollTop)
     element.addEventListener("scroll", save, { passive: true })
     return () => element.removeEventListener("scroll", save)
   }, [])
@@ -64,7 +80,8 @@ function PhoneMenu({ slug }: { slug?: string }) {
         className="docs-menu"
         aria-label="Docs menu"
         onClick={(event) => {
-          if (event.target === event.currentTarget) event.currentTarget.close()
+          // A link closes it too, because the back button shows the page as the reader left it.
+          if (event.target === event.currentTarget || (event.target as Element).closest("a")) event.currentTarget.close()
         }}
       >
         <div>

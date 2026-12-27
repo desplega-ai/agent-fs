@@ -67,6 +67,8 @@ const OPS: Record<string, OpInfo> = {
     cli: "cat <path...> [--offset <n>] [--limit <n>] [--raw]",
     example: { cli: "cat /launch/announcement.md --limit 50", args: { path: "/launch/announcement.md", limit: 50 } },
     keywords: "read open view content get download",
+    description:
+      "Without `limit`, MCP and HTTP return the first 200 lines. If `truncated` is true, read on with `offset`. For every byte of a file, use `agent-fs download` in the CLI, or [raw file bytes](./api-reference.md#raw-file-bytes) over HTTP. Returns { content, totalLines, truncated }.",
   },
   edit: {
     group: "Read and write",
@@ -174,7 +176,7 @@ const OPS: Record<string, OpInfo> = {
     group: "Search",
     summary: "Find lines that match a regular expression.",
     cli: "grep <pattern> <path>",
-    example: { cli: `grep "\\$[0-9]+" /research`, args: { pattern: "\\$[0-9]+", path: "/research" } },
+    example: { cli: `grep '\\$[0-9]+' /research`, args: { pattern: "\\$[0-9]+", path: "/research" } },
     keywords: "regex regexp lines",
   },
   find: {
@@ -272,6 +274,8 @@ const OPS: Record<string, OpInfo> = {
     summary: "Make a public link to a file, or a small website from a folder.",
     cli: "share-create <path> [--expires-in <seconds|never>] [--max-views <n>] [--one-off] [--generate-password]",
     example: { cli: "share-create /launch/announcement.md --one-off", args: { path: "/launch/announcement.md", maxViews: 1 } },
+    description:
+      "A file gets a page at `/share/<token>` on the API host, with a preview and a Download button. A folder becomes a website at `/site/<token>/`: see [Share links and sites](./sharing.md). The link works for 24 hours by default, and for 7 days at most. With `expiresIn` `null`, it has no time limit. It ends with `share-revoke`, at `maxViews`, or when its creator is removed from the drive or the org. Folders take no `maxViews` and no password. Returns { id, kind, url, urlSource, sharePath, path, expiresIn, expiresAt, maxViews, protected, password? }. The server shows the link only once, so keep the `id` to revoke it.",
     keywords: "public link password one-off site publish html",
   },
   "share-list": {
@@ -293,6 +297,8 @@ const OPS: Record<string, OpInfo> = {
     cli: "signed-url <path> [--expires-in <seconds>] [--inline]",
     example: { cli: "signed-url /launch/hero.png --expires-in 3600", args: { path: "/launch/hero.png", expiresIn: 3600 } },
     keywords: "presigned presign temporary download s3",
+    description:
+      "On S3 storage: a presigned URL that downloads the file without a key, for 24 hours by default. Temporary storage credentials can end it sooner. `disposition: \"inline\"` lets the browser show the file. On local disk: a link to the file in the web app (`kind: \"app\"`), which needs a sign-in and does not expire (`expiresIn` is 0), or `UNSUPPORTED_OPERATION` if the server has no web app address. Returns { url, path, expiresIn, expiresAt, kind }.",
   },
   "upload-start": {
     group: "Large uploads",
@@ -452,6 +458,11 @@ function cell(value: string) {
   return value.replace(/\|/g, "\\|").replace(/\n/g, " ")
 }
 
+/** The spec has plain text with `code` in it. Outside the code, a star or an angle bracket is not Markdown. */
+function literal(value: string) {
+  return value.replace(/`[^`]*`|[*<]/g, (found) => (found.length > 1 ? found : `\\${found}`))
+}
+
 export function operationsMarkdown(spec: OpenApiSpec) {
   const operations = readOperations(spec)
   const out: string[] = [
@@ -478,7 +489,7 @@ export function operationsMarkdown(spec: OpenApiSpec) {
         out.push(notes ? "| Parameter | Type | Required | Notes |" : "| Parameter | Type | Required |", notes ? "|---|---|---|---|" : "|---|---|---|")
         for (const param of op.params) {
           const row = `| \`${param.name}\` | \`${cell(param.type)}\` | ${param.required ? "yes" : "no"} |`
-          out.push(notes ? `${row} ${cell(param.notes)} |` : row)
+          out.push(notes ? `${row} ${cell(literal(param.notes))} |` : row)
         }
         out.push("")
       }
@@ -495,7 +506,7 @@ export function operationsMarkdown(spec: OpenApiSpec) {
         "```",
         "",
       )
-      if (op.description && op.description !== op.summary) out.push(`> [!NOTE]`, `> ${op.description}`, "")
+      if (op.description && op.description !== op.summary) out.push(`> [!NOTE]`, `> ${literal(op.description)}`, "")
     }
   }
   return `${out.join("\n").trimEnd()}\n`

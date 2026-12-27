@@ -37,8 +37,9 @@ function CopyCommands({ text }: { text: string }) {
   const [state, copy] = useCopy(text)
   const Icon = COPY_ICON[state]
   return (
-    <button type="button" className="copy-icon" onClick={copy} aria-label={COPY_ANSWER[state] || "Copy the commands"} data-state={state}>
+    <button type="button" className="copy-icon" onClick={copy} aria-label={state === "idle" ? "Copy the commands" : undefined} aria-live="polite" data-state={state}>
       <Icon aria-hidden="true" />
+      <span className="unseen">{COPY_ANSWER[state]}</span>
     </button>
   )
 }
@@ -88,5 +89,5 @@ export function Content({ block, first }: { block: Block; first?: boolean }) {
   const { kind, line, change } = block
   if (line.pictures) return <Pictures list={line.pictures} first={first} />
   const words = <Words line={line.text} at={line.text.match(/^(#+|-) /)?.[0].length ?? 0} change={change} />
-  return kind === "h1" ? <h1>{words}</h1> : kind === "h2" ? <h2>{words}</h2> : <p>{words}</p>
+  return kind === "h1" ? <h1>{words}</h1> : kind === "h2" ? <h2>{words}</h2> : <p className={kind === "li" ? "item" : undefined}>{words}</p>
 }

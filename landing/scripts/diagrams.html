@@ -82,7 +82,13 @@
         for (const { name } of [...svg.attributes]) if (name !== "viewBox") svg.removeAttribute(name)
         for (const [name, value] of Object.entries({ width: Math.ceil(width), height: Math.ceil(height), role: "img", "aria-label": label })) svg.setAttribute(name, value)
         box.remove()
-        return svg.outerHTML.replace(/-?\d+\.\d{2,}/g, (number) => String(Math.round(number * 10) / 10))
+        // Shorter numbers in the shapes. The words and the label keep theirs.
+        for (const element of [svg, ...all("*")]) {
+          for (const { name, value } of [...element.attributes]) {
+            if (name !== "aria-label") element.setAttribute(name, value.replace(/-?\d+\.\d{2,}/g, (number) => String(Math.round(number * 10) / 10)))
+          }
+        }
+        return svg.outerHTML
       }
 
       /** What a diagram says, for a reader who does not see it: "You to Agent Swarm: give work." */
@@ -109,7 +115,8 @@
         const warnings = []
         for (const code of location.search.includes("all") ? all : missing) {
           const id = `g${await hash(code)}`
-          const label = await describe(code)
+          const label = await describe(code).catch((error) => void warnings.push(`Not drawn: "${code.split("\n")[1]?.trim()}...". ${error.message ?? error}`))
+          if (label === undefined) continue
           const wide = clean((await mermaid.render(`${id}w`, code)).svg, `${id}w`, label)
           const tall = clean((await mermaid.render(`${id}t`, code.replace(/^(flowchart|graph) (LR|RL)/, "$1 TB"))).svg, `${id}t`, label)
           drawings[code] = { wide, tall }

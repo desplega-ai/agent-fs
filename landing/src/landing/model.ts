@@ -294,11 +294,12 @@ export function tokenize(line: string, at = 0): Token[] {
   return tokens
 }
 
-/** The id that a heading has in the address of the page. */
+/** The id that a heading has in the address of the page. `#history` opens the history, so no heading gets that one. */
 export function slug(heading: string) {
-  return heading
+  const id = heading
     .toLowerCase()
     .replace(/[^\w\s-]/g, "")
     .trim()
     .replace(/\s+/g, "-")
+  return id === "history" ? undefined : id
 }

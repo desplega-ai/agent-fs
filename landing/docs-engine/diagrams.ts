@@ -1,5 +1,8 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import type { Nodes } from "mdast"
+import remarkParse from "remark-parse"
+import { unified } from "unified"
 
 // Mermaid needs a browser to measure text, and a build has none. So each ```mermaid block of the docs and of the
 // landing page is drawn ahead of time, and diagrams.json keeps the drawings. After a change to a block, run `pnpm dev`
@@ -15,7 +18,13 @@ const HISTORY = path.join(import.meta.dirname, "../src/landing/history.json")
 export const DIAGRAM_HELP = "run `pnpm dev` and open http://localhost:5173/scripts/diagrams.html to draw it"
 
 function blocks(markdown: string) {
-  return [...markdown.matchAll(/^```mermaid\n([\s\S]*?)\n```$/gm)].map((match) => match[1])
+  const codes: string[] = []
+  const walk = (node: Nodes) => {
+    if (node.type === "code" && node.lang === "mermaid") codes.push(node.value)
+    if ("children" in node) node.children.forEach(walk)
+  }
+  walk(unified().use(remarkParse).parse(markdown))
+  return codes
 }
 
 function readAll(dir: string): string[] {
@@ -25,15 +34,16 @@ function readAll(dir: string): string[] {
   })
 }
 
-/** The Mermaid code of the landing page, in all its versions. */
-export function landingDiagrams() {
+/** The Mermaid code of the landing page, in all its versions or only in the newest one. */
+export function landingDiagrams(newest = false) {
   const { versions } = JSON.parse(readFileSync(HISTORY, "utf8")) as { versions: { text: string }[] }
-  return [...new Set(versions.flatMap((version) => blocks(version.text)))]
+  return [...new Set(versions.slice(newest ? -1 : 0).flatMap((version) => blocks(version.text)))]
 }
 
-/** The Mermaid code of every diagram on the site. */
-export function allDiagrams() {
-  return [...new Set([...landingDiagrams(), ...readAll(path.join(REPO_ROOT, "docs")).flatMap(blocks)])]
+/** The Mermaid code of every diagram on the site. With `newest`, without the old versions of the landing page. */
+export function allDiagrams(newest = false) {
+  const skill = readFileSync(path.join(REPO_ROOT, "skills/agent-fs/SKILL.md"), "utf8")
+  return [...new Set([...landingDiagrams(newest), ...[...readAll(path.join(REPO_ROOT, "docs")), skill].flatMap(blocks)])]
 }
 
 export function readDrawings() {

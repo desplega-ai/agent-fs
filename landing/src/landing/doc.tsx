@@ -20,7 +20,7 @@ function Reasons({ comments }: { comments: Comment[] }) {
             return (
               <div className="said" data-who={author.id} key={entry.createdAt}>
                 <span className="face" aria-hidden="true">
-                  {author.portrait ? <img src={author.portrait} alt="" width={240} height={240} /> : author.name[0]}
+                  {author.portrait ? <img src={author.portrait} alt="" width={240} height={240} /> : [...author.name][0]}
                 </span>
                 <b>{author.name}</b>
                 <Prose text={entry.body} />
@@ -61,13 +61,16 @@ export function Doc({ tl }: { tl: Timeline }) {
     const target = box.current?.querySelector(".row[data-change]")
     if (!target) return
     const { top, bottom } = target.getBoundingClientRect()
-    const free = window.innerHeight - 170
-    if (top > 80 && (bottom < free || top < free * 0.45)) return
+    // The bar covers the rest of the window.
+    const free = window.innerHeight - parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom)
+    // The page can still be on its way to the change of the version before: stop it there.
+    if (top > 80 && (bottom < free || top < free * 0.45)) return window.scrollTo({ top: window.scrollY, behavior: "instant" })
     window.scrollTo({ top: Math.max(0, window.scrollY + top - Math.max(110, free * 0.22)), behavior: reduced ? "instant" : "smooth" })
   }, [changes, reduced])
 
+  // Page translation puts its own elements in place of the text. React then cannot change that text, and the page fails.
   return (
-    <div className="doc" ref={box} data-marked={marked ? "" : undefined}>
+    <div className="doc" ref={box} data-marked={marked ? "" : undefined} translate="no">
       {blocks.map((block, at) => (
         <div
           className="row"

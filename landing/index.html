@@ -20,22 +20,43 @@
     <!-- Set the color mode before the first paint: the reader's own choice, else the system's. -->
     <script>
       ;(function () {
-        var theme
-        try {
-          theme = localStorage.getItem("agent-fs:theme")
-        } catch (e) {}
-        if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-        document.documentElement.dataset.theme = theme
+        function apply() {
+          var theme
+          try {
+            theme = localStorage.getItem("agent-fs:theme")
+          } catch (e) {}
+          if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+          document.documentElement.dataset.theme = theme
+        }
+        apply()
+        // The back button can show a page as it was before the reader chose another mode.
+        addEventListener("pageshow", function (event) {
+          if (event.persisted) apply()
+        })
       })()
     </script>
 
-    <!-- Without JavaScript, these buttons do nothing. -->
+    <!-- Without JavaScript, these buttons do nothing, and an example has to show all its forms. -->
     <noscript>
       <style>
-        .page :is(.pill, .copy-icon, .next button),
+        .page button:is(.btn, .copy-icon),
         button.head-icon,
-        .docs-search-button {
+        .docs .docs-search-button,
+        .docs-home .search-field,
+        .docs-for-agents button,
+        .page-actions li:has(button),
+        .prose .code-copy,
+        .prose .code.tabs figcaption {
           display: none;
+        }
+        @layer base {
+          [role="tabpanel"][hidden] {
+            display: block !important;
+          }
+        }
+        .prose pre[role="tabpanel"]::before {
+          content: attr(data-tab) "\A";
+          color: var(--soft);
         }
       </style>
     </noscript>

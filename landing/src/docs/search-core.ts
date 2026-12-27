@@ -199,18 +199,20 @@ export function searchDocs({ index, byId }: DocsIndex, query: string, limit = 24
     .slice(0, limit)
 }
 
+/** Finds the words that the index matched, also with an ending: `retry` finds "retries" too. */
+export function patternOf(terms: string[]) {
+  const words = [...terms].sort((a, b) => b.length - a.length).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/y$/, "(?:y|ies)"))
+  return new RegExp(`(?<![A-Za-z0-9])(?:${words.join("|")})[a-z]{0,3}`, "gi")
+}
+
 export type Piece = { text: string; hit: boolean }
 
 /** Split text into matched and unmatched pieces, by the words the index matched. */
 export function highlightPieces(text: string, terms: string[]): Piece[] {
   if (terms.length === 0) return [{ text, hit: false }]
-  const pattern = [...terms]
-    .sort((a, b) => b.length - a.length)
-    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|")
   const pieces: Piece[] = []
   let last = 0
-  for (const match of text.matchAll(new RegExp(`(?<![A-Za-z0-9])(?:${pattern})[a-z]{0,3}`, "gi"))) {
+  for (const match of text.matchAll(patternOf(terms))) {
     if (match.index > last) pieces.push({ text: text.slice(last, match.index), hit: false })
     pieces.push({ text: match[0], hit: true })
     last = match.index + match[0].length
@@ -237,6 +239,8 @@ export function excerpt(record: SearchRecord, terms: string[], length = 160): st
   const at = Math.min(...terms.map((term) => lower.indexOf(term)).filter((position) => position >= 0), best.length)
   const start = Math.max(0, Math.min(at - 40, best.length - length))
   const from = start === 0 ? 0 : best.indexOf(" ", start) + 1
+  const lead = from > 0 ? "…" : ""
+  if (from + length >= best.length) return lead + best.slice(from)
   const cut = best.slice(from, from + length)
-  return `${from > 0 ? "…" : ""}${cut.slice(0, cut.lastIndexOf(" ") > 80 ? cut.lastIndexOf(" ") : cut.length)}…`
+  return `${lead}${cut.slice(0, cut.lastIndexOf(" ") > 80 ? cut.lastIndexOf(" ") : cut.length)}…`
 }

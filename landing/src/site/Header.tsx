@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import type { MouseEventHandler, ReactNode } from "react"
 import { Moon, Sun } from "lucide-react"
 
 import { LINKS } from "./links"
@@ -10,7 +10,7 @@ type Props = {
   /** Next to the name, for example a link to the start of the docs. */
   part?: ReactNode
   /** Where "Skip" goes, and what it says. */
-  skip: { href: string; label: string }
+  skip: { href: string; label: string; onClick?: MouseEventHandler }
   children?: ReactNode
   links?: ReactNode
   /** After the links, at the right edge. */
@@ -22,7 +22,7 @@ export function Header({ part, skip, children, links, end }: Props) {
   const { theme, toggle } = useTheme()
   return (
     <header className="head">
-      <a className="head-skip" href={skip.href}>
+      <a className="head-skip" href={skip.href} onClick={skip.onClick}>
         {skip.label}
       </a>
       <div className="head-in">

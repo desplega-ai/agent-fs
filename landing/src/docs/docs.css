@@ -18,16 +18,18 @@
   --tk-removed: #c22a1c;
 }
 
-[data-theme="dark"] {
-  --warn: #3a2a0d;
-  --hit: #6b4c06;
-  --hit-ink: #fff;
+@media screen {
+  [data-theme="dark"] {
+    --warn: #3a2a0d;
+    --hit: #6b4c06;
+    --hit-ink: #fff;
 
-  --tk-string: #6fd69a;
-  --tk-option: #8fb0ff;
-  --tk-number: #ff9d8c;
-  --tk-added: #6fdc96;
-  --tk-removed: #ff8f80;
+    --tk-string: #6fd69a;
+    --tk-option: #8fb0ff;
+    --tk-number: #ff9d8c;
+    --tk-added: #6fdc96;
+    --tk-removed: #ff8f80;
+  }
 }
 
 /* These pages are long. A jump to a section goes there at once. */
@@ -265,7 +267,7 @@ html:has(.docs) {
 
 .prose :is(h2, h3, h4) {
   position: relative;
-  scroll-margin-top: calc(var(--head-h) + 24px);
+  scroll-margin-top: 16px;
   font-weight: 700;
   text-wrap: balance;
 }
@@ -304,7 +306,7 @@ html:has(.docs) {
 
 .prose .alias {
   position: absolute;
-  scroll-margin-top: calc(var(--head-h) + 24px);
+  scroll-margin-top: 16px;
 }
 
 .prose .anchor code {
@@ -520,6 +522,11 @@ html:has(.docs) {
 
 .prose .diagram {
   padding: 26px 22px;
+}
+
+/* The box hides what stands out of it, so the outline goes inside. */
+.docs .code pre:focus-visible {
+  outline-offset: -2px;
 }
 
 /* What a command printed. */
@@ -990,6 +997,8 @@ html:has(.docs) {
 
 .search-note a {
   color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .search-filters {
@@ -1390,8 +1399,23 @@ html:has(.docs) {
   }
 }
 
+/* A browser with high contrast takes the backgrounds away. */
+@media (forced-colors: active) {
+  .docs-nav a[aria-current="page"],
+  .tablist button[aria-selected="true"],
+  .search-filters button[aria-pressed="true"],
+  .search-results a[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .search mark {
+    color: LinkText;
+  }
+}
+
 @media print {
-  .head,
+  .docs .head,
   .docs-sidebar,
   .docs-toc,
   .docs-toc-phone,
@@ -1404,6 +1428,11 @@ html:has(.docs) {
 
   .docs-body {
     display: block;
+  }
+
+  .prose pre {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 }
 
