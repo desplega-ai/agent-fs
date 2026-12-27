@@ -219,14 +219,13 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
       ids.set(base, seen + 1)
       const id = seen ? `${base}-${seen}` : base
       const title = toString(node)
-      const alias = githubSlug(title)
       const parents: DocHeading[] = []
       for (const heading of headings) {
         while (parents.length && parents[parents.length - 1].depth >= heading.depth) parents.pop()
         parents.push(heading)
       }
       while (parents.length && parents[parents.length - 1].depth >= node.depth) parents.pop()
-      const heading: DocHeading = { depth: node.depth, id, text: title, ...(alias && alias !== id ? { alias } : {}) }
+      const heading: DocHeading = { depth: node.depth, id, text: title }
       headings.push(heading)
       headingOf.set(node, heading)
       sections.push({ id, title, trail: parents.map((parent) => parent.text), text: "", code: "" })
@@ -236,6 +235,19 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
     const { text: words, code } = plain(node)
     if (words) section.text += (section.text ? "\n" : "") + words
     if (code) section.code += (section.code ? "\n" : "") + code
+  }
+
+  // The address that GitHub gives a heading also works, unless another heading of the page has it.
+  const taken = new Set(headings.map((heading) => heading.id))
+  const repeats = new Map<string, number>()
+  for (const heading of headings) {
+    const base = githubSlug(heading.text)
+    const seen = repeats.get(base) ?? 0
+    repeats.set(base, seen + 1)
+    const alias = seen ? `${base}-${seen}` : base
+    if (!alias || taken.has(alias)) continue
+    taken.add(alias)
+    heading.alias = alias
   }
 
   const highlighted = await highlightAll(root)
@@ -257,7 +269,10 @@ export async function compileMarkdown(markdown: string, context: CompileContext)
         .map((part) => (part === "agent-fs" ? el("span", "name", [text(part)]) : text(part)))
     },
     heading(state, node: MdHeading) {
-      const { id, alias } = headingOf.get(node)!
+      const own = headingOf.get(node)
+      // A heading inside a quote or a list starts no section, so it has no address.
+      if (!own) return el(`h${node.depth}`, null, state.all(node) as ElementContent[])
+      const { id, alias } = own
       sectionTitle = toString(node)
       const method = METHOD.exec(toString(node).trim())
       depthInHeading++

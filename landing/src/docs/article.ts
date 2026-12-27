@@ -89,7 +89,7 @@ export function useArticle(ref: RefObject<HTMLElement | null>, slug: string) {
   useEffect(() => {
     if (!ref.current) return
     const terms = takeTerms(slug)
-    if (terms.length === 0) return
+    if (terms.length === 0 || !("highlights" in CSS)) return
     const clear = paintMatches(ref.current, terms, "search-page")
     const frame = requestAnimationFrame(() => setMarks(terms))
     return () => {

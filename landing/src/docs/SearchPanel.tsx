@@ -1,5 +1,5 @@
 import { CornerDownLeft, Search, X } from "lucide-react"
-import { type ReactNode, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { LINKS } from "@/site/links"
 import { loadDoc } from "./doc-data"
@@ -81,17 +81,29 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
   const list = useRef<HTMLUListElement>(null)
   const settled = useDeferredValue(query)
 
-  useEffect(() => {
-    if (!autoFocus && !initialQuery) return
-    loadIndex().then(setReady, () => setFailed(true))
-  }, [autoFocus, initialQuery])
+  // A search that could not load works again as soon as a later try succeeds.
+  const load = useCallback(() => {
+    loadIndex().then(
+      (index) => {
+        setReady(index)
+        setFailed(false)
+      },
+      () => setFailed(true),
+    )
+  }, [])
 
-  const { hits, counts } = useMemo((): { hits: SearchHit[]; counts: Record<Filter, number> | null } => {
-    if (!ready || !settled.trim()) return { hits: [], counts: null }
+  useEffect(() => {
+    if (autoFocus || initialQuery) load()
+  }, [autoFocus, initialQuery, load])
+
+  const { hits, counts, shown } = useMemo((): { hits: SearchHit[]; counts: Record<Filter, number> | null; shown: Filter } => {
+    if (!ready || !settled.trim()) return { hits: [], counts: null, shown: filter }
     const all = searchDocs(ready, settled, 40)
     const tally: Record<Filter, number> = { all: all.length, guides: 0, operations: 0, reference: 0 }
     for (const hit of all) tally[filterOf(hit)]++
-    return { hits: all.filter((hit) => filter === "all" || filterOf(hit) === filter).slice(0, 20), counts: tally }
+    // The filter of the last search can have no results in this one.
+    const shown = tally[filter] ? filter : "all"
+    return { hits: all.filter((hit) => shown === "all" || filterOf(hit) === shown).slice(0, 20), counts: tally, shown }
   }, [ready, settled, filter])
 
   const active = hits[Math.min(selected, hits.length - 1)]
@@ -100,7 +112,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
     setQuery(value)
     setSelected(0)
     onQuery?.(value)
-    if (!ready) loadIndex().then(setReady, () => setFailed(true))
+    if (!ready) load()
   }
 
   const move = (step: number) => {
@@ -135,7 +147,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
           autoFocus={autoFocus}
           placeholder="Search the docs"
           value={query}
-          onFocus={() => void loadIndex().then(setReady, () => setFailed(true))}
+          onFocus={load}
           onChange={(event) => change(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") move(1)
@@ -194,7 +206,7 @@ export function SearchPanel({ autoFocus = false, empty, onLeave, initialQuery = 
               <button
                 key={value}
                 type="button"
-                aria-pressed={filter === value}
+                aria-pressed={shown === value}
                 disabled={counts[value] === 0}
                 onClick={() => {
                   setFilter(value)

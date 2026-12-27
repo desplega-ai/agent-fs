@@ -6,7 +6,7 @@ export function Component() {
   return (
     <DocsFrame>
       <main id="content" className="not-found">
-        <img src="/art/search.webp" width={900} height={682} alt="" />
+        <img src="/art/search.webp" width={900} height={718} alt="" />
         <div>
           <h1>File not found</h1>
           <p>There is no page at this address. It may have moved.</p>

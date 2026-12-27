@@ -70,27 +70,27 @@ export function docsPlugin(): Plugin {
       })
       server.middlewares.use(async (request, response, next) => {
         const url = (request.url ?? "").split("?")[0]
-        if (url === "/__diagrams") {
-          if (request.method === "POST") {
-            const chunks: Buffer[] = []
-            for await (const chunk of request) chunks.push(chunk as Buffer)
-            saveDrawings(JSON.parse(Buffer.concat(chunks).toString("utf8")))
-            library = undefined
-            for (const id of [RESOLVED, RESOLVED_DIAGRAMS]) {
-              const module = server.moduleGraph.getModuleById(id)
-              if (module) server.moduleGraph.invalidateModule(module)
-            }
-            response.setHeader("Content-Type", "application/json; charset=utf-8")
-            return response.end(JSON.stringify(readDrawings()))
-          }
-          const all = allDiagrams()
-          const drawings = readDrawings()
-          response.setHeader("Content-Type", "application/json; charset=utf-8")
-          return response.end(JSON.stringify({ all, missing: all.filter((code) => !drawings[code]) }))
-        }
         const slug = /^\/docs-data\/([a-z0-9-]+)\.json$/.exec(url)?.[1]
-        if (!slug && url !== "/docs-search.json") return next()
+        if (!slug && url !== "/docs-search.json" && url !== "/__diagrams") return next()
         try {
+          if (url === "/__diagrams") {
+            if (request.method === "POST") {
+              const chunks: Buffer[] = []
+              for await (const chunk of request) chunks.push(chunk as Buffer)
+              saveDrawings(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+              library = undefined
+              for (const id of [RESOLVED, RESOLVED_DIAGRAMS]) {
+                const module = server.moduleGraph.getModuleById(id)
+                if (module) server.moduleGraph.invalidateModule(module)
+              }
+              response.setHeader("Content-Type", "application/json; charset=utf-8")
+              return response.end(JSON.stringify(readDrawings()))
+            }
+            const all = allDiagrams()
+            const drawings = readDrawings()
+            response.setHeader("Content-Type", "application/json; charset=utf-8")
+            return response.end(JSON.stringify({ all, missing: all.filter((code) => !drawings[code]) }))
+          }
           const { docs, records } = await load()
           const doc = slug ? docs.get(slug) : undefined
           const body = slug ? doc && { html: doc.html, toc: doc.toc } : records

@@ -146,7 +146,7 @@ const OPS: Record<string, OpInfo> = {
     group: "Browse",
     summary: "The latest changes in the drive.",
     cli: "recent [path] [--since <duration>] [--limit <n>]",
-    example: { cli: "recent /launch --since 24h", args: { path: "/launch", since: "24h" } },
+    example: { cli: "recent /launch --since 24h", args: { path: "/launch", since: "2026-12-25T00:00:00Z" } },
     keywords: "activity feed changes latest",
   },
   search: {

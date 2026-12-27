@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react"
-import { Suspense, useMemo, useRef, useState } from "react"
+import { type ReactNode, Suspense, useMemo, useRef, useState } from "react"
 import { useParams } from "react-router-dom"
 
 import { DOC_METADATA, DOC_SECTIONS, type DocMetadata } from "@/content/doc-metadata"
@@ -132,15 +132,23 @@ function Article({ doc }: { doc: DocMetadata }) {
   )
 }
 
+/**
+ * Only the dev server loads the text of a page after the first render. A build has it from the start. With a Suspense
+ * there, React would hide a long page in the HTML until a script runs.
+ */
+function Loading({ children }: { children: ReactNode }) {
+  return import.meta.env.DEV ? <Suspense fallback={<main id="content" className="docs-article" />}>{children}</Suspense> : children
+}
+
 export function Component() {
   const { slug = "" } = useParams()
   const doc = DOC_METADATA.find((entry) => entry.slug === slug)
   if (!doc) return <NotFound />
   return (
     <DocsFrame slug={slug}>
-      <Suspense fallback={<main id="content" className="docs-article" />}>
+      <Loading>
         <Article key={slug} doc={doc} />
-      </Suspense>
+      </Loading>
     </DocsFrame>
   )
 }
