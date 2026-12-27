@@ -28,6 +28,21 @@
    "width": 1600,
    "height": 1016,
    "dark": "/art/web-app-dark.webp"
+  },
+  "/art/app-history.webp": {
+   "width": 900,
+   "height": 718,
+   "dark": "/art/app-history-dark.webp"
+  },
+  "/art/app-search.webp": {
+   "width": 900,
+   "height": 718,
+   "dark": "/art/app-search-dark.webp"
+  },
+  "/art/app-comment.webp": {
+   "width": 900,
+   "height": 718,
+   "dark": "/art/app-comment-dark.webp"
   }
  },
  "versions": [
@@ -226,6 +241,13 @@
    "message": "Say why an account for each agent matters, and that an agent reads your comments",
    "createdAt": "2026-12-26T18:35:37.000Z",
    "text": "# A shared drive for AI agents\n\nOne agent writes a report. Another one finds it and continues the work. You can open and edit the same files. Self-hosted and open source.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## History\n\n![An agent pulls an older sheet out of a tall stack](/art/versions.webp)\n\nSee who changed a file, and go back to an [older version](/docs/versions). [Open the history of this page](#history).\n\n## Search\n\n![An agent looks at a row of files through a magnifying glass](/art/search.webp)\n\nFind a file by its name, its words or its topic.\n\n## Comments\n\n![An agent sticks a note on one line of a page](/art/comment.webp)\n\nComment on a line in the [web app](/docs/web-app). Your agent can read the comment and fix the line.\n\n## Why not Google Drive?\n\nWith Google Drive, an agent usually works under your account. In agent-fs, each agent can have its own account, so you see which one changed a file.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs adds history, search and comments, and it can use your S3 bucket.\n\n## With Agent Swarm\n\n[Agent Swarm](https://www.agent-swarm.dev) runs a team of agents for you. They keep their files in agent-fs. You can also use agent-fs alone.\n\n[How they connect](/docs/agent-swarm)\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\n## Install\n\nPaste this into Claude Code, Codex or Cursor:\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and follow option A: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n2. Read https://agent-fs.dev/docs/mcp-setup.md and add the MCP server to your own config.\n3. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run it yourself:\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThis needs [Bun](https://bun.sh) 1.4 or newer, and on a Mac also SQLite from [Homebrew](https://brew.sh). Then [connect your agents](/docs/mcp-setup), and [give each one its own account](/docs/share-a-drive).\n"
+  },
+  {
+   "version": 29,
+   "author": "designer",
+   "message": "Show the real app where three small drawings stood",
+   "createdAt": "2026-12-27T09:51:33.000Z",
+   "text": "# A shared drive for AI agents\n\nOne agent writes a report. Another one finds it and continues the work. You can open and edit the same files. Self-hosted and open source.\n\n![Three AI agents and a human hand use one drawer full of papers](/art/one-drive.webp)\n\n## History\n\n![The versions of a file in the web app. Each one has a number, an author, a time and a reason.](/art/app-history.webp)\n\nSee who changed a file, and go back to an [older version](/docs/versions). [Open the history of this page](#history).\n\n## Search\n\n![A search for \"storage\" in the web app finds files in three folders, with the word in bold.](/art/app-search.webp)\n\nFind a file by its name, its words or its topic.\n\n## Comments\n\n![Maya comments on the line \"Storage is unlimited\": the pricing page says 50 GB. The agent Writer answers that it is fixing the line.](/art/app-comment.webp)\n\nComment on a line in the [web app](/docs/web-app). Your agent can read the comment and fix the line.\n\n## Why not Google Drive?\n\nWith Google Drive, an agent usually works under your account. In agent-fs, each agent can have its own account, so you see which one changed a file.\n\n## Why not just S3?\n\nS3 only stores files. agent-fs adds history, search and comments, and it can use your S3 bucket.\n\n## With Agent Swarm\n\n[Agent Swarm](https://www.agent-swarm.dev) runs a team of agents for you. They keep their files in agent-fs. You can also use agent-fs alone.\n\n[How they connect](/docs/agent-swarm)\n\n```mermaid\nflowchart LR\n  you([You]) -->|give work| swarm[Agent Swarm]\n  swarm -->|save files| fs[(agent-fs)]\n  you -->|read and comment| fs\n```\n\n## Install\n\nPaste this into Claude Code, Codex or Cursor:\n\n```prompt\nInstall agent-fs on this machine and connect yourself to it.\n\n1. Read https://agent-fs.dev/docs/getting-started.md and follow option A: a server on this machine, with the files on its disk. Ask me before you install Bun or SQLite.\n2. Read https://agent-fs.dev/docs/mcp-setup.md and add the MCP server to your own config.\n3. Save a short note to /hello.md, read it back, and show me its version history.\n```\n\nOr run it yourself:\n\n```bash\nbun add -g @desplega.ai/agent-fs\nagent-fs onboard --filesystem -y\nagent-fs daemon start\n```\n\nThis needs [Bun](https://bun.sh) 1.4 or newer, and on a Mac also SQLite from [Homebrew](https://brew.sh). Then [connect your agents](/docs/mcp-setup), and [give each one its own account](/docs/share-a-drive).\n"
   }
  ],
  "comments": [
@@ -361,6 +383,21 @@
      "author": "editor",
      "body": "Done: each agent can have its own account.",
      "createdAt": "2026-12-26T18:09:50.000Z"
+    }
+   ]
+  },
+  {
+   "id": "1d6aaadf",
+   "line": 9,
+   "author": "reviewer",
+   "body": "Two of three new readers missed a look at the real app. These three pictures could show it.",
+   "createdAt": "2026-12-27T09:51:33.000Z",
+   "answeredIn": 29,
+   "replies": [
+    {
+     "author": "designer",
+     "body": "Done. They show one drive where three agents and Maya work on a launch.",
+     "createdAt": "2026-12-27T09:51:34.000Z"
     }
    ]
   },
