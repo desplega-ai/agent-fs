@@ -11,7 +11,9 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # If your backend needs a key:
 export OTEL_EXPORTER_OTLP_HEADERS="signoz-ingestion-key=<key>"
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
 ```
 
 The server log says `[OTel] enabled for agent-fs-api`. Without the endpoint, the server never loads the OpenTelemetry SDK.
@@ -35,7 +37,9 @@ The endpoint alone changes nothing in the CLI. Set `AGENT_FS_OTEL_CLI=1` too, an
 
 These standard variables work too: `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED=true`, and `OTEL_LOG_LEVEL` (`error` logs every failed export).
 
-Other standard variables do not work. With `OTEL_TRACES_EXPORTER=none` the server still exports traces: remove the endpoint or set `OTEL_SDK_DISABLED=true` to stop it. `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect either: agent-fs always sends JSON over HTTP.
+The OTLP exporter also reads its own standard variables, for example `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_CERTIFICATE`. With `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, the traces go to that address instead. Tracing still starts only if `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+Some standard variables do not work. With `OTEL_TRACES_EXPORTER=none` the server still exports traces: remove the endpoint or set `OTEL_SDK_DISABLED=true` to stop it. `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect either: agent-fs always sends JSON over HTTP.
 
 ### What it costs
 
@@ -63,7 +67,7 @@ TRACEPARENT=00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 agent-fs cat
 your span (00f067aa0ba902b7)
 └─ POST /orgs/{orgId}/ops      agent-fs-api, agentfs.op=cat
    └─ op cat
-      └─ storage getObject
+      └─ storage getObjectStream
 ```
 
 With `AGENT_FS_OTEL_CLI=1`, a `cli cat` span of the service `agent-fs` sits between your span and the server's.

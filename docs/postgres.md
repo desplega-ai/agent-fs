@@ -144,7 +144,7 @@ DROP DATABASE agent_fs_rehearsal;
 2. Stop the server. `db copy` notices a daemon on the same machine, but not a server in another container.
 3. Back up the SQLite file, and the webhook key if you have one.
 4. Copy.
-5. Start the server with `AGENT_FS_DATABASE_URL`, and only if the copy ended with no error.
+5. Start the server with `AGENT_FS_DATABASE_URL`, and only if the copy ended with no error. Keep the other variables that it had, such as `EMBEDDING_PROVIDER`.
 
 ```bash
 agent-fs daemon stop
@@ -153,7 +153,8 @@ AGENT_FS_DATABASE_URL=$PG agent-fs db check && AGENT_FS_DATABASE_URL=$PG agent-f
 ```
 
 ```bash
-AGENT_FS_DATABASE_URL=$PG agent-fs daemon start
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local AGENT_FS_DATABASE_URL=$PG agent-fs daemon start
 ```
 
 **Set the variable where your server gets its environment**: the systemd unit, the Compose file, the secrets of your platform. agent-fs does not save `AGENT_FS_DATABASE_URL` in its config file. A start without it uses the SQLite file again, with no error.
@@ -191,11 +192,13 @@ pg_dump -Fc -f agent-fs.dump "$PG"
 
 ## Go back
 
-Stop the server and start it without `AGENT_FS_DATABASE_URL`. The copy did not change the SQLite file.
+Stop the server and start it without `AGENT_FS_DATABASE_URL`, but with its other variables. The copy did not change the SQLite file.
 
 ```bash
 agent-fs daemon stop
-env -u AGENT_FS_DATABASE_URL agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local env -u AGENT_FS_DATABASE_URL agent-fs daemon start
 ```
 
 Nothing copies the changes from Postgres back. File contents are in the storage, which both databases share, so after a return the two do not match:

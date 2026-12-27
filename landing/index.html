@@ -4,16 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-    <title>agent-fs — A file system built for AI agents</title>
-    <meta name="description" content="A sharable, searchable, persistent file system that any AI agent can use — via CLI or MCP. Write, search, comment, and share files across systems." />
-
-    <!-- Canonical -->
-    <link rel="canonical" href="https://agent-fs.dev" />
-
-    <!-- Markdown mirror (acceptmarkdown.com convention) — a14y-readable
-         pointer to the markdown representation served at /md/index.md
-         (and via Accept: text/markdown content negotiation on /). -->
-    <link rel="alternate" type="text/markdown" href="https://agent-fs.dev/md/index.md" />
+    <title>agent-fs: a shared drive for AI agents</title>
+    <!-- The build writes the title, the description and the tags for search and sharing of each page: src/seo.ts. -->
 
     <!-- Favicons -->
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
@@ -22,39 +14,70 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#14171b" media="(prefers-color-scheme: dark)" />
 
-    <!-- Apply theme before paint to avoid FOUC. Mirrors readInitialTheme() in src/lib/theme.tsx. -->
+    <!-- Set the color mode before the first paint: the reader's own choice, else the system's. -->
     <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('agent-fs:theme');
-          var theme = stored === 'light' || stored === 'dark'
-            ? stored
-            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-          var root = document.documentElement;
-          if (theme === 'light') root.classList.add('light');
-          root.dataset.theme = theme;
-          root.style.colorScheme = theme;
-        } catch (e) {}
-      })();
+      ;(function () {
+        function apply() {
+          var theme
+          try {
+            theme = localStorage.getItem("agent-fs:theme")
+          } catch (e) {}
+          if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+          document.documentElement.dataset.theme = theme
+        }
+        apply()
+        // The back button can show a page as it was before the reader chose another mode.
+        addEventListener("pageshow", function (event) {
+          if (event.persisted) apply()
+        })
+      })()
     </script>
 
-    <!-- Open Graph -->
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="agent-fs — A file system built for AI agents" />
-    <meta property="og:description" content="A sharable, searchable, persistent file system that any AI agent can use — via CLI or MCP." />
-    <meta property="og:url" content="https://agent-fs.dev" />
-    <meta property="og:site_name" content="agent-fs" />
-    <meta property="og:image" content="https://agent-fs.dev/og.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
+    <!-- Without JavaScript, these buttons do nothing, and an example has to show all its forms. -->
+    <noscript>
+      <style>
+        .page button:is(.btn, .copy-icon),
+        button.head-icon,
+        .docs .docs-search-button,
+        .docs-home .search-field,
+        .docs-for-agents button,
+        .page-actions li:has(button),
+        .prose .code-copy,
+        .prose .code.tabs figcaption {
+          display: none;
+        }
+        @layer base {
+          [role="tabpanel"][hidden] {
+            display: block !important;
+          }
+        }
+        .prose pre[role="tabpanel"]::before {
+          content: attr(data-tab) "\A";
+          color: var(--soft);
+        }
+      </style>
+    </noscript>
 
-    <!-- Twitter Card -->
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="agent-fs — A file system built for AI agents" />
-    <meta name="twitter:description" content="A sharable, searchable, persistent file system that any AI agent can use — via CLI or MCP." />
-    <meta name="twitter:image" content="https://agent-fs.dev/og.png" />
+    <!-- The site is static pages, so the next docs page can load on hover. -->
+    <script type="speculationrules">
+      {
+        "prefetch": [
+          {
+            "where": {
+              "and": [
+                { "href_matches": "/docs/*" },
+                { "not": { "href_matches": "/docs/*.md" } },
+                { "not": { "href_matches": "/docs/*.json" } }
+              ]
+            },
+            "eagerness": "moderate"
+          }
+        ]
+      }
+    </script>
 
     <!-- Privacy-friendly analytics by Plausible -->
     <script async src="https://plausible.io/js/pa-gbWloAE6tqt8xxqftMGgF.js"></script>

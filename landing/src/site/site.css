@@ -1,0 +1,307 @@
+/* What every page shares: the type, the colors in light and dark, the width and the header.
+   src/landing/page.css and src/docs/docs.css build on these variables. */
+
+@import "@fontsource/space-grotesk/latin-400.css";
+@import "@fontsource/space-grotesk/latin-500.css";
+@import "@fontsource/space-grotesk/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-700.css";
+
+/* Until Space Grotesk is there, Arial stands in with the same width. Then the lines stay when the font changes. */
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 400;
+  src: local("Arial"), local("Roboto");
+  size-adjust: 109%;
+}
+
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 500;
+  src: local("Arial"), local("Roboto");
+  size-adjust: 107%;
+}
+
+@font-face {
+  font-family: "Space Grotesk stand-in";
+  font-weight: 700;
+  src: local("Arial Bold"), local("Roboto Bold");
+  size-adjust: 102%;
+}
+
+:root {
+  /* The type of the web app and of Agent Swarm. */
+  --font: "Space Grotesk", "Space Grotesk stand-in", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* The header and every page below it end at the same two edges. */
+  --site-w: 1410px;
+  --site-pad: clamp(20px, 2.2vw, 32px);
+  --head-h: 56px;
+
+  --bg: #fff;
+  --ink: #111417;
+  /* Gray that carries words: 5.9:1 on white, 5.4:1 on the wash. */
+  --soft: #5b626c;
+  /* Gray for signs that nobody has to read. */
+  --faint: #a2a8b1;
+  --line: #e1e4e8;
+  --wash: #f3f4f6;
+}
+
+/* The dark colors are for the screen. Paper gets the light ones. */
+@media screen {
+  [data-theme="dark"] {
+    color-scheme: dark;
+
+    --bg: #14171b;
+    --ink: #f1f3f5;
+    --soft: #a5acb6;
+    --faint: #646c78;
+    --line: #2d3239;
+    --wash: #1e2228;
+  }
+}
+
+html {
+  /* The browser scrolls to a section, and to what has the focus. The header must not cover it. */
+  scroll-padding-top: calc(var(--head-h) + 8px);
+}
+
+/* The header itself is in that space. Without this, each Tab in it would move the page up. */
+.head :is(a, button):not(dialog *) {
+  scroll-margin-top: calc(-8px - var(--head-h));
+}
+
+body {
+  background: var(--bg);
+}
+
+/* Only for a screen reader */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Header */
+
+.head {
+  position: sticky;
+  z-index: 40;
+  top: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.5 var(--font);
+  view-transition-name: site-head;
+}
+
+.head-in {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: var(--site-w);
+  height: var(--head-h);
+  margin-inline: auto;
+  padding-inline: var(--site-pad);
+}
+
+.head-skip {
+  position: absolute;
+  z-index: 5;
+  top: 10px;
+  left: 12px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 700;
+  line-height: 1.25;
+  text-decoration: none;
+}
+
+.head-skip:not(:focus) {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.head-name {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.head-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  border-radius: 8px;
+  color: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.head-brand svg {
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+
+.head-part {
+  color: var(--soft);
+  font-size: 18px;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.head-part:hover {
+  color: var(--ink);
+}
+
+.head-links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  /* The drawing of the last icon ends where the page ends, not its box. */
+  margin: 0 -9px 0 auto;
+}
+
+.head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.head-link svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+
+.head-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+}
+
+.head-icon svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+
+.head :is(.head-link, .head-icon):hover {
+  background: var(--wash);
+}
+
+.head :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Mermaid diagrams, drawn ahead of time by scripts/diagrams.html. The drawings have shapes and words, the colors are here. */
+
+.diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  font-family: var(--font);
+  font-size: 17px;
+}
+
+.diagram text {
+  fill: var(--ink);
+}
+
+.diagram .node :is(rect, path, polygon, circle) {
+  fill: var(--bg);
+  stroke: var(--ink);
+  stroke-width: 1.6px;
+}
+
+/* The first line of a box is its name. */
+.diagram .node .row:first-child:not(:only-child) {
+  font-weight: 500;
+}
+
+.diagram .flowchart-link {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.6px;
+}
+
+.diagram marker path {
+  fill: var(--ink);
+}
+
+.diagram .edgeLabel text {
+  fill: var(--soft);
+}
+
+/* The box behind a label hides the line below it. */
+.diagram .edgeLabel rect {
+  fill: var(--wash);
+}
+
+.diagram-tall {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .diagram-wide {
+    display: none;
+  }
+
+  .diagram-tall {
+    display: block;
+  }
+}
+
+@media (max-width: 860px) {
+  :root {
+    --site-pad: 16px;
+    --head-h: 54px;
+  }
+
+  .head-in {
+    gap: 10px;
+  }
+
+  .head-links {
+    margin-right: -12px;
+  }
+
+  .head-icon {
+    width: 44px;
+    height: 44px;
+  }
+}

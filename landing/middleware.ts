@@ -7,10 +7,10 @@
 //   3. Return 406 Not Acceptable when no supported representation has q > 0.
 //   4. Parse `Accept` per RFC 9110 — q-values, specificity, q=0 rejection.
 //
-// The landing is a Vite SPA with two negotiated routes:
+// The site is static pages, with two negotiated routes:
 //   `/`          — text/html (default) or text/markdown
 //   `/llms.txt`  — text/markdown only
-// All other paths fall through to the SPA rewrite in `vercel.json`.
+// All other paths are files, or 404.html.
 //
 // Middleware.ts at the project root works for non-Next.js projects on Vercel
 // — see https://vercel.com/docs/routing-middleware/getting-started

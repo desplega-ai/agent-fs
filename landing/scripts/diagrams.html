@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+  Draws the Mermaid diagrams of the docs and the landing page, and saves them in docs-engine/diagrams.json.
+  With `pnpm dev` running, open http://localhost:5173/scripts/diagrams.html. Add ?all to draw all of them again.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Diagrams</title>
+    <link rel="stylesheet" href="/src/site/site.css" />
+    <style>
+      body {
+        display: grid;
+        gap: 24px;
+        width: 792px;
+        margin: 40px auto;
+        color: var(--ink);
+        font-family: var(--font);
+      }
+      .diagram-tall {
+        display: block !important;
+        width: 320px;
+        margin-top: 24px;
+        padding-top: 24px;
+        border-top: 1px solid var(--line);
+      }
+    </style>
+  </head>
+  <body>
+    <p id="status">Drawing...</p>
+    <script type="module">
+      import mermaid from "/node_modules/mermaid/dist/mermaid.esm.min.mjs"
+
+      const FONT = "Space Grotesk"
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: "base",
+        fontFamily: `"${FONT}"`,
+        htmlLabels: false,
+        flowchart: { curve: "basis", nodeSpacing: 28, rankSpacing: 66, padding: 15, htmlLabels: false },
+        themeVariables: { fontSize: "17px" },
+      })
+
+      /** Only the shapes, the words and a few classes stay. The colors come from src/site/site.css, in light and dark. */
+      function clean(source, id, label) {
+        const box = document.createElement("div")
+        box.innerHTML = source
+        document.body.append(box)
+        const svg = box.firstElementChild
+        const all = (selector) => svg.querySelectorAll(selector)
+        // Mermaid draws a pill as a long path.
+        for (const pill of all(".node g.outer-path")) {
+          const { x, y, width, height } = pill.getBBox()
+          const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect")
+          for (const [name, value] of Object.entries({ x, y, width, height, rx: height / 2 })) rect.setAttribute(name, value)
+          pill.replaceWith(rect)
+        }
+        const used = new Set([...source.matchAll(/url\(#([^)]+)\)/g)].map((match) => match[1]))
+        for (const element of all("style, marker")) if (!used.has(element.id)) element.remove()
+        // One line of words is one element.
+        for (const row of all("tspan.row")) {
+          row.textContent = row.textContent.trim()
+          row.setAttribute("class", "row")
+        }
+        for (const label of all(".node text, .edgeLabel text, .cluster-label text")) label.setAttribute("text-anchor", "middle")
+        for (const label of all(".edgeLabel")) if (!label.textContent.trim()) label.remove()
+        // The box behind a label hides the line below it. A little air on both sides.
+        for (const rect of all(".edgeLabel rect[width]")) {
+          rect.setAttribute("x", Number(rect.getAttribute("x")) - 6)
+          rect.setAttribute("width", Number(rect.getAttribute("width")) + 12)
+        }
+        for (const element of all("*")) {
+          const name = element.getAttribute("class")
+          if (name?.includes("flowchart-link")) element.setAttribute("class", "flowchart-link")
+          else if (name?.includes("node")) element.setAttribute("class", "node")
+          else if (/label-container|marker|arrowMarkerPath|background|text-/.test(name ?? "")) element.removeAttribute("class")
+          for (const { name } of [...element.attributes]) if (name === "style" || name.startsWith("data-") || (name === "id" && element.tagName !== "marker")) element.removeAttribute(name)
+        }
+        for (let empty = all("g:empty, defs:empty"); empty.length > 0; empty = all("g:empty, defs:empty")) empty.forEach((element) => element.remove())
+        const [, , width, height] = svg.getAttribute("viewBox").split(" ").map(Number)
+        for (const { name } of [...svg.attributes]) if (name !== "viewBox") svg.removeAttribute(name)
+        for (const [name, value] of Object.entries({ width: Math.ceil(width), height: Math.ceil(height), role: "img", "aria-label": label })) svg.setAttribute(name, value)
+        box.remove()
+        // Shorter numbers in the shapes. The words and the label keep theirs.
+        for (const element of [svg, ...all("*")]) {
+          for (const { name, value } of [...element.attributes]) {
+            if (name !== "aria-label") element.setAttribute(name, value.replace(/-?\d+\.\d{2,}/g, (number) => String(Math.round(number * 10) / 10)))
+          }
+        }
+        return svg.outerHTML
+      }
+
+      /** What a diagram says, for a reader who does not see it: "You to Agent Swarm: give work." */
+      async function describe(code) {
+        const { db } = await mermaid.mermaidAPI.getDiagramFromText(code)
+        const words = (text) => text.replace(/<br\s*\/?>/g, " ").trim()
+        const boxes = db.getVertices()
+        return db
+          .getEdges()
+          .map((edge) => `${words(boxes.get(edge.start).text)} to ${words(boxes.get(edge.end).text)}${edge.text ? `: ${words(edge.text)}` : ""}.`)
+          .join(" ")
+      }
+
+      async function hash(text) {
+        const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))
+        return [...bytes.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+      }
+
+      const status = document.getElementById("status")
+      try {
+        await Promise.all([document.fonts.load(`400 17px "${FONT}"`), document.fonts.load(`700 17px "${FONT}"`)])
+        const { missing, all } = await (await fetch("/__diagrams")).json()
+        const drawings = {}
+        const warnings = []
+        for (const code of location.search.includes("all") ? all : missing) {
+          const id = `g${await hash(code)}`
+          const label = await describe(code).catch((error) => void warnings.push(`Not drawn: "${code.split("\n")[1]?.trim()}...". ${error.message ?? error}`))
+          if (label === undefined) continue
+          const wide = clean((await mermaid.render(`${id}w`, code)).svg, `${id}w`, label)
+          const tall = clean((await mermaid.render(`${id}t`, code.replace(/^(flowchart|graph) (LR|RL)/, "$1 TB"))).svg, `${id}t`, label)
+          drawings[code] = { wide, tall }
+          // The text column of the docs is 680 px wide inside its box, and a phone 330 px. A wider drawing gets smaller words.
+          const [w, t] = [wide, tall].map((drawing) => Number(/width="(\d+)"/.exec(drawing)[1]))
+          if (w > 850 || t > 470) warnings.push(`"${code.split("\n")[1].trim()}..." is ${w} px wide, and ${t} px on a phone. Its words will be small: use fewer boxes side by side.`)
+        }
+        const answer = await fetch("/__diagrams", { method: "POST", body: JSON.stringify(drawings) })
+        if (!answer.ok) throw new Error(await answer.text())
+        for (const { wide, tall } of Object.values(await answer.json())) {
+          const box = document.createElement("div")
+          box.className = "diagram"
+          box.innerHTML = `<div class="diagram-wide">${wide}</div><div class="diagram-tall">${tall}</div>`
+          document.body.append(box)
+        }
+        status.textContent = [`Saved ${Object.keys(drawings).length} of ${all.length} diagrams.`, ...warnings].join(" ")
+      } catch (error) {
+        status.textContent = `Failed: ${error.message ?? error}`
+      }
+      document.body.dataset.done = ""
+    </script>
+  </body>
+</html>

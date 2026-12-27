@@ -16,6 +16,8 @@ dist-ssr
 public/md/
 public/llms.txt
 public/docs/
+public/sitemap.xml
+public/sitemap.md
 
 # Editor directories and files
 .vscode/*

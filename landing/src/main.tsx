@@ -1,33 +1,30 @@
+import { createBrowserRouter } from "react-router-dom"
 import { ViteReactSSG, type RouteRecord } from "vite-react-ssg"
-import "@fontsource/space-grotesk/400.css"
-import "@fontsource/space-grotesk/500.css"
-import "@fontsource/space-grotesk/700.css"
-import "@fontsource/jetbrains-mono/400.css"
-import "./index.css"
-import { AppLayout, DocDetailPage, HomePage } from "./App.tsx"
+
 import { DOC_METADATA } from "@/content/doc-metadata"
-import { DocsIndexPage } from "@/pages/DocsPage"
+import { primeDocs } from "@/docs/doc-data"
+import "./index.css"
+import "./site/site.css"
 
 export const routes: RouteRecord[] = [
-  {
-    path: "/",
-    element: <AppLayout />,
-    children: [
-      { index: true, element: <HomePage /> },
-      { path: "docs", element: <DocsIndexPage /> },
-    ],
-  },
+  { path: "/", lazy: () => import("@/landing") },
+  { path: "/docs", lazy: () => import("@/docs/DocsHome") },
   {
     path: "/docs/:slug",
-    element: <AppLayout wide />,
-    children: [
-      {
-        index: true,
-        element: <DocDetailPage />,
-      },
-    ],
+    lazy: () => import("@/docs/DocPage"),
     getStaticPaths: () => DOC_METADATA.map((doc) => `docs/${doc.slug}`),
   },
+  { path: "/404", lazy: () => import("@/site/NotFound") },
+  { path: "*", lazy: () => import("@/site/NotFound") },
 ]
 
-export const createRoot = ViteReactSSG({ routes, basename: import.meta.env.BASE_URL })
+export const createRoot = ViteReactSSG(
+  {
+    routes,
+    basename: import.meta.env.BASE_URL,
+    // The generator gives every route a loader that fetches a file of its build. No page here has data to load, and after
+    // the next deploy that file is gone: the back button would then show an error.
+    customCreateRouter: (all, options) => createBrowserRouter(all.map((route) => ({ ...route, loader: undefined })), options),
+  },
+  primeDocs,
+)

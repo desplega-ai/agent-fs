@@ -1,472 +1,705 @@
 # Deployment Guide
 
-Four deployment scenarios, from simplest to most complex. New to agent-fs? Start with [Getting started](./getting-started.md).
+Run an agent-fs server for yourself, for a team or for many agents. This page has the steps, and the settings for storage, embedding models and `config.json`.
+
+New to agent-fs? Start with [Getting started](./getting-started.md). Then choose a setup:
+
+| Your case | Where your files are |
+|---|---|
+| [You work alone](#1-single-developer-local) | Local disk |
+| [You work alone, with your own bucket](#2-single-developer-remote-s3) | S3 storage |
+| [People and agents share one server](#3-team-shared-server) | Local disk or S3 storage |
+| [Many agents in different places share one server](#4-multi-agent-hosted) | Local disk or S3 storage |
+
+To run the server in a container, see [Docker](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#docker--ghcr) or [Fly.io](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#flyio-deployment).
+
+Local disk needs nothing else, and always keeps old versions. Choose S3 storage for [signed URLs](./sharing.md#direct-downloads-and-signed-urls), for [files over 100 MiB](./errors-and-limits.md#file-size-limits), or for a server with a small disk.
 
 ## 1. Single Developer, Local
 
-Everything runs on your machine. SQLite for metadata, MinIO (Docker) for file storage.
+Everything runs on your machine: the server, a SQLite database and your files.
 
 ### Prerequisites
 
 - [Bun](https://bun.sh) 1.4.0 or newer
-- [Docker](https://docker.com) (for MinIO). Without Docker, use `agent-fs onboard --filesystem`
+- On a Mac, SQLite from [Homebrew](https://brew.sh): `brew install sqlite`
+- [Docker](https://docker.com), only for MinIO, which is S3 storage on your machine
 
 ### Setup
 
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash
-# Install agent-fs
 bun add -g @desplega.ai/agent-fs
 
-# Initialize (starts MinIO container, creates DB, registers local user)
-agent-fs init --local
+# Make the storage folder, the database and your account
+agent-fs onboard --filesystem -y
 
-# Start the server. init does not start it
-agent-fs daemon start
+# onboard does not start the server
+EMBEDDING_PROVIDER=local agent-fs daemon start
+```
 
-# Verify
-agent-fs config validate
+`EMBEDDING_PROVIDER=local` keeps the text of your files on this machine, [also when a key for OpenAI or Google is set](#embedding-providers). Use it each time you start the server.
+
+Check that it works:
+
+```bash
 agent-fs write /hello.md --content "Hello from agent-fs"
 agent-fs cat /hello.md
 ```
 
-This creates `~/.agent-fs/` with:
-- `agent-fs.db` — SQLite database (metadata, FTS5 index, embeddings)
-- `config.json` — S3 endpoint, credentials, embedding settings
-- `agent-fs.pid` / `agent-fs.log` — daemon PID and logs (when running as daemon)
+```text
+✓ wrote /hello.md (v1, 19 B)
+Hello from agent-fs
+```
+
+Your data is in the folder `~/.agent-fs`:
+
+| File or folder | What it holds |
+|---|---|
+| `storage/` | Your files, with their old versions |
+| `agent-fs.db` | Accounts, history, comments, and the search index with the text of your files |
+| `config.json` | Your keys and the [settings](#configuration-reference) |
+| `agent-fs.log` | The log of the server |
+| `models/` | The local [embedding model](#embedding-providers), which the server downloads |
+
+**MinIO.** For S3 storage on your machine, start a new install with these two commands instead:
+
+```bash
+# Starts the Docker container agent-fs-minio, with the bucket agentfs
+agent-fs onboard -y
+
+# Keeps old versions in the bucket, so that you can go back to them
+EMBEDDING_PROVIDER=local S3_ENABLE_VERSIONING=true agent-fs daemon start
+```
+
+- After a reboot, run `docker start agent-fs-minio` before you start the server.
+- On an existing install, `onboard -y` changes the storage [without your files](#2-single-developer-remote-s3), and resets the embedding settings.
 
 ### Running as a daemon
 
 ```bash
-agent-fs daemon start   # Start background daemon
-agent-fs daemon status  # Check if running
-agent-fs daemon stop    # Stop daemon
+# Start the server in the background
+EMBEDDING_PROVIDER=local agent-fs daemon start
+
+# See if it runs
+agent-fs daemon status
+
+# Stop it
+agent-fs daemon stop
 ```
 
-The daemon serves both the HTTP REST API and the MCP endpoint on `127.0.0.1:7433`. The CLI and the `agent-fs mcp` proxy both need a running server.
+The server listens on `127.0.0.1:7433`, so only programs on your machine can reach it. The CLI and `agent-fs mcp` need it. It also answers [HTTP requests](./api-reference.md), and MCP clients at `/mcp`. After a reboot, start it again.
 
 ## 2. Single Developer, Remote S3
 
-Use Cloudflare R2, AWS S3, Tigris, or any S3-compatible storage instead of local MinIO.
-
-agent-fs talks to every remote store through its S3 client (AWS SDK v3), so a store works only if it offers an S3-compatible API. The local filesystem backend (`agent-fs onboard --filesystem`) is the one exception: it stores files through the [files-sdk](https://github.com/haydenbleasel/files-sdk) `fs` adapter. agent-fs does not use files-sdk's other provider adapters, so stores with only a native API, such as Convex File Storage, are not supported.
+The server runs on your machine and keeps your files in your own bucket. This works with AWS S3, Cloudflare R2 and other storage with an S3-compatible API. Storage without one, such as Convex File Storage, does not work.
 
 ### Setup
 
+agent-fs does not create the bucket, so create it first. Then set up a new install:
+
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
 ```bash
-agent-fs onboard --s3-endpoint "https://<s3-host>" --s3-bucket "agent-fs" \
-  --s3-access-key "<your-access-key>" --s3-secret-key "<your-secret-key>"
-
-# Or change an existing install
-agent-fs config set s3.provider s3
-agent-fs config set s3.endpoint "https://<account-id>.r2.cloudflarestorage.com"
-agent-fs config set s3.bucket "agent-fs"
-agent-fs config set s3.accessKeyId "<your-access-key>"
-agent-fs config set s3.secretAccessKey "<your-secret-key>"
-agent-fs config set s3.region "auto"
-
-# Restart to apply
-agent-fs daemon stop
-agent-fs daemon start
+agent-fs onboard \
+  --s3-endpoint "https://ACCOUNT_ID.r2.cloudflarestorage.com" \
+  --s3-bucket "agentfs" --s3-region "auto" \
+  --s3-access-key "YOUR_ACCESS_KEY" --s3-secret-key "YOUR_SECRET_KEY"
 ```
 
-The bucket must already exist: agent-fs does not create it. An install made with `onboard --filesystem` needs the `s3.provider` line, or files keep going to local disk. Files already stored there are not copied to the bucket.
+`onboard` asks for the email address of your account. [S3 Provider Notes](#s3-provider-notes) has the endpoint and the region of each provider. Then start the server:
+
+```bash
+# To use OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+```
+
+To change an existing install instead:
+
+```bash
+agent-fs config set s3.provider s3
+agent-fs config set s3.endpoint "https://ACCOUNT_ID.r2.cloudflarestorage.com"
+agent-fs config set s3.bucket "agentfs"
+agent-fs config set s3.region "auto"
+agent-fs config set s3.accessKeyId "YOUR_ACCESS_KEY"
+agent-fs config set s3.secretAccessKey "YOUR_SECRET_KEY"
+agent-fs daemon stop
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+```
+
+> [!WARNING]
+> agent-fs does not copy your files to the new storage. `log` and `find` still show them, but `cat` cannot open them. To go back to local disk, set `s3.provider` to `local` and restart the server.
+
+Check the settings and the connection:
+
+```bash
+agent-fs config validate
+```
+
+```text
+...
+  ✓ S3 config: s3 → https://ACCOUNT_ID.r2.cloudflarestorage.com/agentfs
+  ✓ S3 connectivity: Connected
+...
+```
 
 ### AWS without a key pair
 
-With no key pair, agent-fs takes credentials from the AWS SDK's default chain: an IAM role through EKS Pod Identity, IRSA, ECS or EC2, an SSO profile, or temporary credentials in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. When `AWS_SESSION_TOKEN` is set with `AWS_ACCESS_KEY_ID`, agent-fs drops saved and `S3_*` keys and leaves the credentials to that chain, which reads those variables first unless `AWS_PROFILE` is set. The SDK renews role and SSO credentials before they expire. Set up a fresh install without the key flags:
+On AWS, you can leave out the two key flags:
 
 ```bash
-agent-fs onboard --s3-endpoint "https://s3.<region>.amazonaws.com" --s3-bucket "<bucket>" --s3-region "<region>"
+agent-fs onboard --s3-endpoint "https://s3.eu-west-1.amazonaws.com" \
+  --s3-bucket "agentfs" --s3-region "eu-west-1"
 ```
 
-Otherwise a key pair wins over the chain: saved keys (`agent-fs init --local` saves the local MinIO's), or `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` without `AWS_SESSION_TOKEN`, in the environment the server or daemon was started from. Clear both saved keys, unset those variables, and restart the daemon or server, which read both at start:
+The AWS SDK then uses an IAM role (EKS Pod Identity, IRSA, ECS or EC2), an SSO profile, or temporary credentials from the environment. It renews role and SSO credentials before they expire.
+
+**A key pair wins over the SDK.** The server uses the first pair that is set:
+
+1. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, if `AWS_SESSION_TOKEN` is not set
+2. `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`
+3. `s3.accessKeyId` and `s3.secretAccessKey` in `config.json`
+
+With `AWS_ACCESS_KEY_ID` and `AWS_SESSION_TOKEN` set, the server ignores all three. The SDK then reads the `AWS_` variables, or the profile in `AWS_PROFILE` if that is set.
+
+To change from a key pair to a role, unset the variables, clear the saved keys and restart the server:
 
 ```bash
 agent-fs config set s3.accessKeyId ""
 agent-fs config set s3.secretAccessKey ""
 agent-fs daemon stop
-agent-fs daemon start
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+agent-fs config validate
 ```
 
-`agent-fs config validate` then reports the S3 config with "(AWS default credentials)". When the chain gets no credentials, for instance because STS refuses the role, or only expired ones, storage calls fail with `STORAGE_UNAVAILABLE` (503), `/ready` answers 503 and `config validate` shows the reason. A presigned URL stops working when the temporary credentials that signed it expire, so `signed-url` and upload part URLs can live shorter than asked; their `expiresIn` and `expiresAt` give the real lifetime when the credentials carry an expiry. Role, SSO and web identity credentials do, and so does `credential_process` output with an `Expiration`. Temporary keys in `AWS_*` variables do only with `AWS_CREDENTIAL_EXPIRATION` set, and session keys saved in a profile never do. Credentials with less than 5 minutes left are renewed before signing.
+```text
+...
+  ✓ S3 config: s3 → https://s3.eu-west-1.amazonaws.com/agentfs (AWS default credentials)
+...
+```
+
+If the SDK finds no valid credentials, `config validate` shows the reason. File operations fail with `STORAGE_UNAVAILABLE`, and `/ready` answers with status 503.
+
+**Signed URLs can end early.** A signed URL stops working when the credentials that signed it expire. `expiresAt` in the answer shows the real end, if the server knows it. It does not know it for:
+
+- session keys in a profile
+- `AWS_` variables without `AWS_CREDENTIAL_EXPIRATION`
+- the output of a `credential_process` without `Expiration`
 
 ### S3 Provider Notes
 
-| Provider | `endpoint` | `region` |
-|----------|-----------|----------|
-| **MinIO** (local) | `http://localhost:9000` | `us-east-1` |
-| **Cloudflare R2** | `https://<account>.r2.cloudflarestorage.com` | `auto` |
-| **AWS S3** | `https://s3.<region>.amazonaws.com` | your region |
-| **DigitalOcean Spaces** | `https://<region>.digitaloceanspaces.com` | your region |
-| **Tigris** | `https://t3.storage.dev` | `auto` |
-| **Bunny Storage** (S3 API, preview) | `https://<region>-s3.storage.bunnycdn.com` | your region code (e.g. `de`) |
+| Provider | `endpoint` | `region` | Can keep [old versions](#s3-versioning) |
+|---|---|---|---|
+| **MinIO** | `http://localhost:9000` | `us-east-1` | Yes |
+| **AWS S3** | `https://s3.<region>.amazonaws.com` | Your region | Yes |
+| **[DigitalOcean Spaces](https://docs.digitalocean.com/reference/api/spaces/)** | `https://<region>.digitaloceanspaces.com` | Your region | Yes |
+| **[Tigris](https://www.tigrisdata.com/docs/api/s3/)** | `https://t3.storage.dev` | `auto` | Only with [snapshots](https://www.tigrisdata.com/docs/buckets/snapshots-and-forks/) |
+| **[Cloudflare R2](https://developers.cloudflare.com/r2/api/s3/api/)** | `https://<account>.r2.cloudflarestorage.com` | `auto` | No |
+| **[Bunny Storage](https://bunny.net/docs/storage/s3)** | `https://<region>-s3.storage.bunnycdn.com` | Your region, such as `de` | No |
 
-agent-fs always uses path-style URLs (`<endpoint>/<bucket>/<key>`). There is no setting for it.
-
-These rows come from each provider's S3 documentation: [Tigris](https://www.tigrisdata.com/docs/sdks/s3/aws-js-sdk/), [Bunny Storage](https://bunny.net/docs/storage/s3). Bunny Storage enables its S3 API only on a new storage zone and does not support object versioning, so there `revert` returns `UNSUPPORTED_OPERATION` and `diff` falls back to the stored change summary. Tigris is the default storage for the [Fly.io deploy](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md).
+- agent-fs always uses path-style addresses (`<endpoint>/<bucket>/<key>`). No setting changes this.
+- According to [its docs](https://www.tigrisdata.com/docs/buckets/public-bucket/), Tigris does not support these addresses for buckets made since 19 February 2025. Test your bucket with `agent-fs config validate`.
+- The S3 API of Bunny Storage is a preview. You can turn it on only when you create the storage zone.
 
 ### S3 Versioning
 
-Enable S3 versioning on your bucket for full `diff` and `revert` support. Without versioning, `revert` fails with `UNSUPPORTED_OPERATION` and `diff` returns the stored change summary instead of comparing content. With `S3_ENABLE_VERSIONING=true`, the server turns versioning on at start.
+`revert` and `diff` need a bucket that keeps old versions. The server can turn this on when it starts:
+
+```bash
+agent-fs daemon stop
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local S3_ENABLE_VERSIONING=true agent-fs daemon start
+```
+
+The server log then says `storage bucket versioning enabled`. You need the variable only once, because the bucket keeps the setting. Your access key must have the right to change it.
+
+Or turn it on in the storage, then restart the server:
 
 ```bash
 # AWS
-aws s3api put-bucket-versioning --bucket agent-fs --versioning-configuration Status=Enabled
+aws s3api put-bucket-versioning --bucket agentfs \
+  --versioning-configuration Status=Enabled
 
-# MinIO
-mc version enable myminio/agent-fs
+# MinIO, with your own alias for the server
+mc version enable myminio/agentfs
 ```
+
+- On Tigris, turn on snapshots for the bucket in its dashboard instead.
+- The bucket grows, because it keeps every old version. Versions from before the change cannot come back.
+- The server checks the setting only when it starts. If the storage was down then, `revert` fails until you restart the server.
+- Without versioning, `revert` fails with `UNSUPPORTED_OPERATION`, and `diff` [cannot compare](./versions.md#which-storage-keeps-old-content) the content.
 
 ## 3. Team, Shared Server
 
-Deploy the HTTP server so multiple developers or agents can share the same filesystem.
+One server for several people and agents. Each of them has an account, and you invite them to the drives that they share.
 
 ### Setup
 
-```bash
-# On the server
-agent-fs init --local
-SERVER_HOST=0.0.0.0 SERVER_PORT=7433 agent-fs server
+Install [Bun](#prerequisites) and agent-fs on a machine that everyone can reach:
+
+> [!WARNING]
+> Do this only on a machine that does not use agent-fs yet: `onboard` replaces the storage settings of an existing install, and can delete saved keys.
+
+```bash title="On the server"
+bun add -g @desplega.ai/agent-fs
+agent-fs onboard --filesystem -y
 ```
 
-> **Important**: The default bind address is `127.0.0.1` (localhost only). Set `SERVER_HOST=0.0.0.0` to accept external connections. `agent-fs server` takes no flags.
+For files in a bucket, use the `onboard` command from [setup 2](#2-single-developer-remote-s3) instead.
 
-Containers, Fly.io, images and every server variable: [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md).
+By default, the server listens on `127.0.0.1`, which only the same machine can reach. Open it in one of two ways:
+
+- For the internet, put a [proxy with HTTPS](#https-and-open-registration) in front of it.
+- In a private network that you trust, such as a VPN, let other machines connect directly:
+
+  ```bash title="On the server, in a private network"
+  SERVER_HOST=0.0.0.0 SERVER_PORT=7433 agent-fs server
+  ```
+
+If `OPENAI_API_KEY` or `GEMINI_API_KEY` is set on that machine, the server sends the text of all files to OpenAI or Google. [Choose the provider yourself](#embedding-providers).
+
+`agent-fs server` takes no flags and stays in the foreground, so a service manager such as systemd can run it. GitHub has the list of [all variables of the server](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+
+The server sends [anonymous usage data](./telemetry.md), unless you turn that off.
+
+### HTTPS and open registration
+
+> [!WARNING]
+> Anyone who can reach this server can make an account, and over `http://`, API keys travel without encryption. On the internet, add HTTPS and limit who can register.
+
+agent-fs has no TLS of its own. Run a reverse proxy such as Caddy or nginx on the same machine, and start the server like this:
+
+```bash title="On the server, behind the proxy"
+AGENT_FS_PUBLIC_URL=https://agent-fs.example.com \
+AGENT_FS_REGISTER_ALLOWED_DOMAINS=example.com,agents.example \
+  agent-fs server
+```
+
+- Without `SERVER_HOST`, only programs on this machine can reach the server. So nobody can go around the proxy.
+- `AGENT_FS_PUBLIC_URL` is the start of each [share link](./sharing.md).
+- `AGENT_FS_REGISTER_ALLOWED_DOMAINS` refuses all other email domains. It does not check who owns an address.
+- By default, agent-fs takes uploads of up to 100 MiB, but nginx stops at 1 MB. Raise `client_max_body_size` there.
+- Behind a proxy, all visitors without a key count as one IP address. Check the [rate limits](./errors-and-limits.md#rate-limits).
+- Make [backups](#database).
 
 ### Register users
 
-```bash
-# Each team member gets their own identity
-curl -X POST http://your-server:7433/auth/register \
+> [!WARNING]
+> `auth register` replaces the key that `onboard` or an earlier `auth register` saved on this machine, without a question. If you still need that key, first copy it with `agent-fs config get auth.apiKey`. Nobody can show it to you again.
+
+Each person and each agent makes an account:
+
+```bash tab="CLI"
+agent-fs config set apiUrl https://agent-fs.example.com
+agent-fs auth register alice@example.com
+```
+
+```bash tab="HTTP"
+curl -X POST https://agent-fs.example.com/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email": "alice@example.com"}'
-# Returns: { "apiKey": "...", "userId": "...", "orgId": "...", "driveId": "..." }
 ```
+
+- The answer over HTTP has `apiKey`, `userId` and `orgId`.
+- The server shows the key only once. The CLI also saves it.
+- A new account has one empty drive of its own, and sees no other files. For shared files, make a [team org](./concepts.md#personal-orgs-and-team-orgs), and [invite](./members.md) the others.
 
 ### Client configuration
 
-Each team member configures their CLI or MCP client:
+If you already have a key, save it with the address of the server:
 
 ```bash
-agent-fs config set apiUrl "http://your-server:7433"
-agent-fs config set apiKey "<their-api-key>"
+agent-fs config set apiUrl "https://agent-fs.example.com"
+agent-fs config set apiKey "YOUR_API_KEY"
+agent-fs ls /
 ```
 
-Or via environment variables:
+Or set two environment variables, which win over the saved settings:
 
 ```bash
-export AGENT_FS_API_URL="http://your-server:7433"
-export AGENT_FS_API_KEY="<their-api-key>"
+export AGENT_FS_API_URL="https://agent-fs.example.com"
+export AGENT_FS_API_KEY="YOUR_API_KEY"
 ```
+
+`agent-fs mcp` uses the same settings. See [MCP setup](./mcp-setup.md).
 
 ### RBAC
 
-Users have roles per-organization and per-drive:
+An account has one role in the org, and another on each drive that it can open. For files, only the role on the drive counts:
 
-| Role | Permissions |
-|------|-------------|
-| `viewer` | Read files, search, list |
-| `editor` | Read + write, edit, delete files |
-| `admin` | Full access + manage users, drives, orgs |
+| Role on a drive | What it allows |
+|---|---|
+| `viewer` | Read and search files, run SQL, see history and comments, make share links |
+| `editor` | Also write, move, delete and restore files, and comment |
+| `admin` | Also manage the drive's members, webhooks and all its share links, and run `reindex` |
 
-Key rules:
+- Only an org admin can make drives, invite people to the org, change their role in it and remove them.
+- An org admin can also manage the members of every drive in the org, but needs a role on a drive to open its files.
+- Everyone on a drive can see its members with `agent-fs members`. Only admins see the roles.
+- Without a role on a drive, file operations answer `404`, as if the drive did not exist.
+- No account is an admin of the whole server.
 
-- **Drive membership is explicit.** A drive is only visible and usable for users with a drive membership row. New drives grant the creator admin membership automatically; invite other users per drive (or rely on org-invite's default-drive grant).
-- **Member management is admin-only.** Inviting, listing, updating, and removing org members requires org `admin`. Managing drive members requires drive `admin` or admin of the owning org. Creating drives in an org requires org `admin`.
-- **Drive member listing is viewer-level.** Every drive member can list drive member emails and display names with `drive-members`. Roles stay admin-only.
-- **Write paths all enforce editor-or-better** — the JSON ops route, the binary `PUT /raw` route, and FUSE mounts share the same check. Viewers can read everywhere they're a member but cannot write through any surface.
-- **Org/drive IDs are bound.** A request that addresses a drive under the wrong org — or any org/drive the caller has no membership in — returns `404`, indistinguishable from a nonexistent ID.
+[Orgs, drives and roles](./concepts.md) has all the rules.
 
 ## 4. Multi-Agent, Hosted
 
-Deploy agent-fs as shared infrastructure for autonomous agents.
+One server for agents that run in different places, for example on laptops, in CI jobs and in sandboxes.
 
 ### Architecture
 
-```
-Agent A (Claude Code) ──┐
-Agent B (Cursor)     ───┤──→ agent-fs server ──→ SQLite or Postgres + S3
-Agent C (custom)     ───┘        :7433
+```mermaid
+flowchart LR
+  agents[Your agents<br/>CLI, HTTP API or<br/>mounted folder] --> server[agent-fs server]
+  server --> db[(database<br/>SQLite or Postgres)]
+  server --> files[(file storage<br/>local disk or S3)]
 ```
 
 ### Setup
 
-1. Deploy server with remote S3 (see scenario 2 for S3 config)
-2. Register each agent as a user with its own API key
-3. Create shared drives and assign access via RBAC
-4. Configure each agent's MCP client with its API key
+1. Run a [shared server](#3-team-shared-server) with HTTPS.
+2. Make an account for each agent. The history then shows which agent saved each version. The email address needs no mailbox:
 
-```bash
-# Register agents
-curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/json" -d '{"email": "agent-a@agents.local"}'
-curl -X POST http://agent-fs:7433/auth/register -H "Content-Type: application/json" -d '{"email": "agent-b@agents.local"}'
-```
+   ```bash
+   # AGENT_FS_API_URL is the address of the server
+   for name in researcher writer; do
+     curl -sX POST "$AGENT_FS_API_URL/auth/register" \
+       -H "Content-Type: application/json" \
+       -d "{\"email\": \"$name@agents.example\"}"
+     echo
+   done
+   ```
 
-The server keeps its metadata and search index in SQLite. Postgres is also supported, for managed backups or for many agents that write at the same time: set `AGENT_FS_DATABASE_URL`. [Move from SQLite to Postgres](./postgres.md) is the guide for a server that already has data, and [Postgres instead of SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#postgres-instead-of-sqlite) has the differences, upgrades and backup.
+   ```text
+   {"apiKey":"af_...","userId":"92edb922","orgId":"d19d5571"}
+   {"apiKey":"af_...","userId":"f4801eeb","orgId":"c439b636"}
+   ```
 
-Each agent gets its own identity, so file operations are attributed to the agent that performed them. Use `log` to see who wrote what.
+3. Give each agent the address of the server and its own key, as in [Client configuration](#client-configuration).
+4. [Invite each agent](./members.md) to the shared drive, with the role `editor`. Each new agent then runs `agent-fs invite accept` with its invite token, and chooses the drive with `agent-fs drive switch`.
+
+[Two agents, one drive](./share-a-drive.md) shows these steps with their output.
+
+**MCP clients cannot use a shared drive.** Their tools always work on the [default drive of their own account](./concepts.md#which-drive-an-mcp-tool-uses). Give agents that share files the CLI or the HTTP API.
+
+**Who wrote what?** `agent-fs log` names the author of a version by user id. `agent-fs members` lists the email for each id.
 
 ### Multi-tenant isolation model
 
-When mutually distrustful users or agents share one server, understand what the boundary is — and is not:
+Do people or agents who do not trust each other use the same server? Know what keeps their files apart:
 
-- **Isolation is enforced at the application layer** by RBAC: every HTTP, MCP, raw, and FUSE operation proves the caller has an explicit role on the target org/drive before touching data. Cross-tenant org/drive/comment IDs resolve to `404`, so tenants can't probe each other's resources.
-- **Storage is a single shared S3 bucket**, namespaced by `<orgId>/drives/<driveId>/...` key prefixes. There is no per-tenant bucket, credential, or encryption key — anyone holding the *server's* S3 credentials (or access to the server's database) can read all tenants' data. Tenant isolation holds only as long as the server host and its credentials are trusted.
-- **Signed URLs are an intentional escape hatch.** Generation is RBAC-checked (viewer-or-better on the drive), but the resulting presigned S3 URL is an unauthenticated bearer secret until it expires. A tenant who shares a signed URL is sharing read access to that file with anyone who has the URL.
+- **The server checks roles.** Each file operation needs a role on the drive, over HTTP, MCP and mounted folders.
+- **The storage does not separate them.** One bucket or folder holds the files of all orgs, below `<orgId>/drives/<driveId>/`. One database holds their history and a copy of their text. agent-fs encrypts neither. Anyone who can read them sees the files of all tenants.
+- **A link needs no role.** Every member of a drive, viewers included, can make [share links](./sharing.md) and, on S3 storage, signed URLs. Anyone with such a link can open the file until the link ends.
 
-If you need isolation that survives a server-credential leak, run separate agent-fs instances (or buckets) per tenant.
+If one leaked server key must not open the files of all tenants, run one server for each tenant. Give each its own bucket, storage key and database.
+
+## Database
+
+The server keeps accounts, history, comments and the search index in a SQLite file, `~/.agent-fs/agent-fs.db`. This needs no setup.
+
+**Postgres** is the better choice if many agents write at the same time, or if you want managed backups. You need Postgres 17 or 18 with pgvector 0.8 or newer. Set `AGENT_FS_DATABASE_URL` on the server. If the server already has data, follow [Move from SQLite to Postgres](./postgres.md). GitHub lists [what differs from SQLite](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#what-differs-from-sqlite).
+
+**A backup** has four parts:
+
+1. The database. For SQLite, this command works while the server runs:
+
+   ```bash
+   sqlite3 ~/.agent-fs/agent-fs.db ".backup agent-fs-backup.db"
+   ```
+
+2. Your files: the folder `~/.agent-fs/storage`, or your bucket.
+3. The [key for webhook secrets](./webhooks.md#signing-secrets), if you use webhooks: `~/.agent-fs/.secrets-key`.
+4. `~/.agent-fs/config.json`: the settings, and the key of your own account. The database has only a hash of each key. So without this file or another copy of the key, you cannot open your account after a restore. The file has keys in plain text, so keep the backup in a safe place. If you restore local files to another home folder, correct `s3.root` in this file, because it is a full path.
+
+If the database and the files must match exactly, stop the server first. GitHub has the [commands for Postgres](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#back-up).
 
 ## Embedding Providers
 
-Semantic search requires an embedding provider. Configure via environment variable or `config.json`.
+An embedding model lets `search` and `vec-search` find files [by meaning](./search.md#search-by-meaning). By default, the server runs a local model, and your text stays on the server. To use a provider, set its name and a key where you start the server:
 
-| Provider | Env Variable | Cost | Notes |
-|----------|-------------|------|-------|
-| **OpenAI** | `OPENAI_API_KEY` | ~$0.02/1M tokens | Best quality, requires API key |
-| **Google Gemini** | `GEMINI_API_KEY` | Free tier available | Good quality, generous free tier |
-| **OpenRouter** | `EMBEDDING_PROVIDER=openrouter` + `OPENROUTER_API_KEY` | Depends on model | Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
-| **Cheaper Inference** | `EMBEDDING_PROVIDER=cheaperinference` + `CHEAPER_INFERENCE_API_KEY` | Depends on model | OpenAI-compatible gateway. Defaults to `text-embedding-3-small`; requires 768-dimensional text embeddings. |
-| **TrustedRouter** | `EMBEDDING_PROVIDER=trustedrouter` + `TRUSTEDROUTER_API_KEY` | Depends on model | OpenAI-compatible router. Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
-| **Local** | None | Free | Runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Requires a model download. |
+| Provider | `EMBEDDING_PROVIDER` | Variable for the key | Model |
+|---|---|---|---|
+| Local | `local` | None | `nomic-embed-text-v1.5` or `embeddinggemma-2` |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `text-embedding-3-small` |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-embedding-001` |
+| [OpenRouter](#openrouter) | `openrouter` | `OPENROUTER_API_KEY` | Your choice |
+| [Cheaper Inference](#cheaper-inference) | `cheaperinference` | `CHEAPER_INFERENCE_API_KEY` | Your choice |
+| [TrustedRouter](#trustedrouter) | `trustedrouter` | `TRUSTEDROUTER_API_KEY` | Your choice |
 
-Priority: an explicit `EMBEDDING_PROVIDER` (`local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, or `trustedrouter`) > `OPENAI_API_KEY` > `GEMINI_API_KEY` > `config.json` > none (semantic search disabled). An explicit hosted provider takes its key from `EMBEDDING_API_KEY` or `config.json` first, then from its own API key variable. `OPENROUTER_API_KEY` alone does not select a provider; select OpenRouter through `EMBEDDING_PROVIDER` or `config.json`. The same applies to `CHEAPER_INFERENCE_API_KEY` and `TRUSTEDROUTER_API_KEY`.
+The server uses the first of these that applies:
 
-When `EMBEDDING_PROVIDER` names another provider than config.json, agent-fs does not use the model and API key from config.json. `EMBEDDING_MODEL` and `EMBEDDING_API_KEY` still apply.
+1. `EMBEDDING_PROVIDER`
+2. OpenAI, if `OPENAI_API_KEY` is set
+3. Gemini, if `GEMINI_API_KEY` is set
+4. `embedding.provider` in `config.json`, which is `local` by default
+
+> [!WARNING]
+> If you set `OPENAI_API_KEY` or `GEMINI_API_KEY` for another program, the server can find it too. It then sends the text of your files to OpenAI or Google. To keep the text on your server, set `EMBEDDING_PROVIDER=local`.
+
+**The key.** In cases 1 and 4, the server looks in `EMBEDDING_API_KEY`, then in `embedding.apiKey` in `config.json`, then in the variable from the table. It ignores a key and a model that you saved for another provider. Without a key, the server starts, but `search` finds only words.
+
+**After a change** of the provider or the model, restart the server. It tests the model, then embeds all files again in the background, which a provider can charge you for. Until this is done, `search` mixes old and new results. If the test fails, the old index stays, and the server tries again at its next start.
+
+**The local model.** The server downloads it at the first start. Until it is there, `search` and `vec-search` wait, and the CLI gives up after 3 minutes. `fts` works at once.
+
+- `nomic-embed-text-v1.5` is the default with the npm package. The download is about 150 MB.
+- `embeddinggemma-2` is the default in the Docker image, and also finds images. The download is about 340 MB, and later another 200 MB for images. It needs about 2 GB of memory, and does not run on Intel Macs or Alpine Linux.
+- To use `embeddinggemma-2` with the npm package, run `bun add -g @huggingface/transformers@4.3.1`, then `agent-fs config set embedding.model embeddinggemma-2`. For images of PDF pages, also run `bun add -g @napi-rs/canvas@1.0.11`.
+- `onboard` can print `Embeddings: disabled`, but the server uses the local model all the same.
+
+In the [Compose file of Agent Swarm](https://github.com/desplega-ai/agent-swarm/blob/main/docker-compose.example.yml), the variables are `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL` and `AGENT_FS_EMBEDDING_API_KEY`.
 
 ### OpenRouter
 
-Set these variables on the agent-fs server (or local daemon):
+[OpenRouter](https://openrouter.ai) works with agent-fs 0.18.6 or newer. Set two variables where you start the server:
 
 ```bash
-EMBEDDING_PROVIDER=openrouter
-EMBEDDING_MODEL=openai/text-embedding-3-small
-EMBEDDING_API_KEY=<your-openrouter-key>
+export EMBEDDING_PROVIDER=openrouter
+export EMBEDDING_API_KEY="YOUR_OPENROUTER_KEY"
+agent-fs daemon stop
+agent-fs daemon start
 ```
 
-`OPENROUTER_API_KEY` is also accepted when no embedding-specific key is configured.
-The provider uses `https://openrouter.ai/api/v1/embeddings` and requests float vectors with 768 dimensions.
-`EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`. Other text embedding models must support 768-dimensional output; incompatible responses fail validation.
-Restart after changing the provider or model. The existing background migration regenerates stored embeddings after a successful warmup. It may incur API charges; search can mix old and new vectors until the migration finishes.
+The default model is `openai/text-embedding-3-small`. To use another text embedding model, set `EMBEDDING_MODEL`. It must be able to return vectors with 768 dimensions, or the server refuses its answers.
 
-With Agent Swarm's Compose deployment, use `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL`, and `AGENT_FS_EMBEDDING_API_KEY` instead. These configure the agent-fs container, independently of Swarm's memory embeddings. The agent-fs image must include OpenRouter support.
-
-For CLI onboarding, use `agent-fs onboard --embeddings openrouter --openrouter-key <key>`. Configure a different model afterward with `agent-fs config set embedding.model <model>`.
-
-The opt-in live test makes billable requests using `OPENROUTER_API_KEY`:
-
-```bash
-AGENT_FS_TEST_OPENROUTER=1 bun test packages/core/src/__manual_tests__/openrouter.test.ts
-```
+The server calls `https://openrouter.ai/api/v1/embeddings`.
 
 ### Cheaper Inference
 
-[Cheaper Inference](https://cheaperinference.com) is an OpenAI-compatible LLM gateway.
-Set these variables on the agent-fs server (or local daemon):
+[Cheaper Inference](https://cheaperinference.com) is an OpenAI-compatible gateway. It works with agent-fs 0.18.16 or newer:
 
 ```bash
-EMBEDDING_PROVIDER=cheaperinference
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_API_KEY=<your-cheaper-inference-key>
+export EMBEDDING_PROVIDER=cheaperinference
+export EMBEDDING_API_KEY="YOUR_CHEAPER_INFERENCE_KEY"
+agent-fs daemon stop
+agent-fs daemon start
 ```
 
-`CHEAPER_INFERENCE_API_KEY` is also accepted when no embedding-specific key is configured.
-The provider uses `https://api.cheaperinference.com/v1/embeddings` and requests float vectors with 768 dimensions.
-`EMBEDDING_MODEL` defaults to `text-embedding-3-small`. Other text embedding models must support 768-dimensional output; incompatible responses fail validation.
-Restart after changing the provider or model. The existing background migration regenerates stored embeddings after a successful warmup. It may incur API charges; search can mix old and new vectors until the migration finishes.
+The default model is `text-embedding-3-small`. You can set [another one](#openrouter) with `EMBEDDING_MODEL`.
 
-With Agent Swarm's Compose deployment, use `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL`, and `AGENT_FS_EMBEDDING_API_KEY` instead. The agent-fs image must include Cheaper Inference support.
-
-For CLI onboarding, use `agent-fs onboard --embeddings cheaperinference --cheaperinference-key <key>`. Configure a different model afterward with `agent-fs config set embedding.model <model>`.
-
-The opt-in live test makes billable requests using `CHEAPER_INFERENCE_API_KEY`:
-
-```bash
-AGENT_FS_TEST_CHEAPER_INFERENCE=1 bun test packages/core/src/__manual_tests__/cheaperinference.test.ts
-```
+The server calls `https://api.cheaperinference.com/v1/embeddings`.
 
 ### TrustedRouter
 
-[TrustedRouter](https://trustedrouter.com?utm_source=agent-fs) is an OpenAI-compatible LLM router. Create a key in the [console](https://trustedrouter.com/console/api-keys?utm_source=agent-fs).
-Set these variables on the agent-fs server (or local daemon):
+[TrustedRouter](https://trustedrouter.com?utm_source=agent-fs) is an OpenAI-compatible router. It needs a version of agent-fs after 0.18.61. Make a key in its [console](https://trustedrouter.com/console/api-keys?utm_source=agent-fs), then run:
 
 ```bash
-EMBEDDING_PROVIDER=trustedrouter
-EMBEDDING_MODEL=openai/text-embedding-3-small
-EMBEDDING_API_KEY=<your-trustedrouter-key>
+export EMBEDDING_PROVIDER=trustedrouter
+export EMBEDDING_API_KEY="YOUR_TRUSTEDROUTER_KEY"
+agent-fs daemon stop
+agent-fs daemon start
 ```
 
-`TRUSTEDROUTER_API_KEY` is also accepted when no embedding-specific key is configured.
-The provider uses `https://api.trustedrouter.com/v1/embeddings` and requests float vectors with 768 dimensions. Requests carry an `X-Title: agent-fs` header that names the calling app.
-`EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`. You can set any other text embedding model from the [public model list](https://api.trustedrouter.com/v1/models), but it must support 768-dimensional output; incompatible responses fail validation.
-Restart after changing the provider or model. The existing background migration regenerates stored embeddings after a successful warmup. It may incur API charges; search can mix old and new vectors until the migration finishes.
+The default model is `openai/text-embedding-3-small`. You can set [another one](#openrouter) from the [model list](https://api.trustedrouter.com/v1/models) with `EMBEDDING_MODEL`.
 
-With Agent Swarm's Compose deployment, use `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL`, and `AGENT_FS_EMBEDDING_API_KEY` instead. The agent-fs image must include TrustedRouter support.
-
-For CLI onboarding, use `agent-fs onboard --embeddings trustedrouter --trustedrouter-key <key>`. Configure a different model afterward with `agent-fs config set embedding.model <model>`.
-
-The opt-in live test makes billable requests using `TRUSTEDROUTER_API_KEY`:
-
-```bash
-AGENT_FS_TEST_TRUSTEDROUTER=1 bun test packages/core/src/__manual_tests__/trustedrouter.test.ts
-```
+The server calls `https://api.trustedrouter.com/v1/embeddings`. The header `X-Title: agent-fs` tells TrustedRouter which app calls.
 
 ### Text embedding size cap
 
-| Environment variable | Default | Description |
-|----------------------|---------|-------------|
-| `AGENT_FS_EMBEDDING_MAX_BYTES` | No cap | Positive integer limit for text embeddings, in UTF-8 bytes after base64 stripping (except PDF text). Unset or invalid means no cap. Restart after changes. |
-| `AGENT_FS_EMBEDDING_EXCLUDE_DRIVES` | No exclusion | Comma-separated drive IDs. The parser trims IDs and ignores empty entries. Excluded drives keep FTS and lose text and image vectors. Text reports `skipped`. Restart after changes. |
+Two variables of the server leave files out of the search by meaning. The search for words still finds them.
 
-The cap measures text after base64 stripping.
-PDF text keeps base64 to preserve page offsets.
-Text over the cap keeps its full-text search index.
-The indexer deletes its text chunks and vectors and reports `embeddingStatus: "skipped"`.
-Image and PDF-page embeddings stay unchanged.
-At boot, a changed cap queues skipped files and indexed files larger than the new cap.
-This check uses original FTS bytes and can queue extra files that contain base64.
-`reindex` skips files with `skipped` status, as it skips files with `indexed` status.
-`stat`, CLI, MCP, and the live file metadata show `skipped`.
+| Variable | Default | What it leaves out |
+|---|---|---|
+| `AGENT_FS_EMBEDDING_MAX_BYTES` | No limit | Files with more text than this, in bytes. It does not affect images |
+| `AGENT_FS_EMBEDDING_EXCLUDE_DRIVES` | None | All files of these drives, images too. Write drive ids with commas between them |
+
+- Restart the server after a change. It then updates the index in the background.
+- `agent-fs stat` shows `Embedding: skipped` for a text file that is left out. `reindex` does not change this.
+- The server counts the UTF-8 text without embedded base64 data. In a PDF, base64 counts too.
+- Text over 2,000,000 characters is always left out.
 
 ### Configuring in config.json
 
-```json
+You can save the provider instead of setting variables. Set the provider first, because a new provider removes the saved model and key:
+
+```bash
+agent-fs config set embedding.provider openai
+agent-fs config set embedding.apiKey "YOUR_OPENAI_KEY"
+agent-fs daemon stop
+agent-fs daemon start
+```
+
+```json title="The result in config.json"
 {
   "embedding": {
     "provider": "openai",
-    "model": "text-embedding-3-small",
-    "apiKey": "sk-..."
+    "model": "",
+    "apiKey": "YOUR_OPENAI_KEY"
   }
 }
 ```
+
+- `embedding.model` counts for the local model and the three routers. OpenAI and Gemini ignore it.
+- `agent-fs config validate` shows if a key is set. It does not test the key.
 
 ## Configuration Reference
 
-The config file lives at `~/.agent-fs/config.json` (or `$AGENT_FS_HOME/config.json`).
+The server and the CLI read `~/.agent-fs/config.json`. If `AGENT_FS_HOME` is set, the file is in that folder. A setting that is not in the file has its default. This example is for a server with a bucket on AWS:
 
-```json
+```json title="config.json"
 {
   "s3": {
-    "endpoint": "http://localhost:9000",
+    "provider": "s3",
+    "endpoint": "https://s3.eu-west-1.amazonaws.com",
     "bucket": "agentfs",
-    "region": "us-east-1",
-    "accessKeyId": "minioadmin",
-    "secretAccessKey": "minioadmin"
-  },
-  "embedding": {
-    "provider": "openai",
-    "model": "text-embedding-3-small",
-    "apiKey": "sk-..."
+    "region": "eu-west-1",
+    "accessKeyId": "YOUR_ACCESS_KEY",
+    "secretAccessKey": "YOUR_SECRET_KEY"
   },
   "server": {
-    "host": "127.0.0.1",
-    "port": 7433
+    "port": 7434
   }
 }
 ```
 
-`agent-fs config set <key> <value>` writes one key, with the dot names below. A value that parses as JSON is stored as that type, so `config set server.cors.origins '["https://app.example.com"]'` works. `config set` does not check the key name. A key under a section that the defaults do not have (`server.shareRateLimit`, `server.siteRateLimit`, `server.presenceRateLimit`, `server.registerRateLimit`) needs the whole object, for example `config set server.shareRateLimit '{"requestsPerMinute":300}'`.
+To read or change one setting, use its name with dots:
 
-| Key | Default | Meaning |
-|-----|---------|---------|
-| `s3.provider` | `minio` | `local` stores files on disk. Any other value uses the S3 API |
-| `s3.root` | `<home>/storage` | Folder for the `local` provider |
-| `s3.endpoint`, `s3.bucket`, `s3.region` | `http://localhost:9000`, `agentfs`, `us-east-1` | S3 location |
-| `s3.publicEndpoint` | `s3.endpoint` | Endpoint that clients reach, used in presigned URLs |
-| `s3.accessKeyId`, `s3.secretAccessKey` | empty | Empty uses the AWS default credential chain |
+```bash
+agent-fs config get server.port
+agent-fs config set server.port 7434
+```
+
+- After you change a setting of the server, restart it.
+- `config set` does not check names, so a setting with a typing error has no effect.
+- A value in JSON form keeps its type: `agent-fs config set server.cors.origins '["https://app.example.com"]'`.
+- `agent-fs config list` prints all settings, with your keys in plain text.
+
+**Settings of the server**
+
+| Name | Default | Meaning |
+|---|---|---|
+| `s3.provider` | `minio` | `local` keeps files on local disk. Any other value means S3 storage |
+| `s3.root` | `~/.agent-fs/storage` | The folder for files on local disk |
+| `s3.endpoint` | `http://localhost:9000` | The address of the S3 storage |
+| `s3.bucket`, `s3.region` | `agentfs`, `us-east-1` | The bucket and its region |
+| `s3.publicEndpoint` | `s3.endpoint` | The address of the S3 storage for clients, in signed URLs |
+| `s3.accessKeyId`, `s3.secretAccessKey` | Empty | The key pair. If both are empty, the [AWS SDK](#aws-without-a-key-pair) finds credentials |
 | `embedding.provider`, `embedding.model`, `embedding.apiKey` | `local`, empty, empty | See [Embedding Providers](#embedding-providers) |
 | `server.host`, `server.port` | `127.0.0.1`, `7433` | Where the server listens |
-| `server.publicUrl` | from the request | Public address for share links |
-| `server.cors.origins` | `["*"]` | Allowed browser origins |
-| `server.rateLimit.requestsPerMinute` | `3000` | Per API key. `0` turns it off |
-| `server.presenceRateLimit.requestsPerMinute`, `server.shareRateLimit.requestsPerMinute`, `server.siteRateLimit.requestsPerMinute`, `server.registerRateLimit.requestsPerMinute` | `1200`, `120`, `600`, `120` | Limits for single route groups |
-| `auth.apiKey` | empty | Key that `onboard` and `auth register` save for the CLI |
-| `apiUrl`, `apiKey`, `apiHeaders` | unset | Remote server the CLI and `agent-fs mcp` talk to. `apiKey` wins over `auth.apiKey`. An empty `apiUrl` is not "unset": remove the line |
-| `defaultOrg`, `defaultDrive` | unset | Saved by `org switch` and `drive switch` |
-| `appUrl` | unset | Web app address for `appUrl` fields and links |
+| `server.publicUrl` | From the request | The public address of the server, for share links |
+| `server.cors.origins` | `["*"]` | The web addresses whose pages can call the server |
+| `appUrl` | Not set | The address of the [web app](./web-app.md#connect-to-your-server), for links to files. Most files on local disk open there only if it is set |
+| `server.rateLimit.requestsPerMinute` | `3000` | Requests of each API key |
+| `server.presenceRateLimit.requestsPerMinute` | `1200` | Presence requests of each API key. The web app uses them to show who is on a file |
+| `server.shareRateLimit.requestsPerMinute` | `120` | Requests of each IP address to share links |
+| `server.siteRateLimit.requestsPerMinute` | `600` | Requests of each IP address to sites |
+| `server.registerRateLimit.requestsPerMinute` | `120` | Registrations from each IP address |
 
-Environment variables win over this file, except `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID`, which apply only when `defaultOrg` and `defaultDrive` are unset. The full list is in [DEPLOYMENT.md](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference).
+The five limits count per minute, and `0` turns one off. Change the first with its name, for example `agent-fs config set server.rateLimit.requestsPerMinute 6000`. For the other four, set the whole object: `agent-fs config set server.shareRateLimit '{"requestsPerMinute":300}'`.
+
+**Settings of the CLI and `agent-fs mcp`**
+
+| Name | Default | Meaning |
+|---|---|---|
+| `apiUrl` | Not set | The address of the server. Without it, `server.host` and `server.port` count |
+| `apiKey` | Not set | Your key. It wins over `auth.apiKey` |
+| `auth.apiKey` | Empty | The key that `onboard` and `auth register` save |
+| `apiHeaders` | Not set | [Extra request headers](./api-reference.md#extra-api-request-headers-in-the-cli) |
+| `defaultOrg`, `defaultDrive` | Not set | What `org switch` and `drive switch` save |
+
+To use your own server again after a remote one, clear what you saved for the remote one:
+
+```bash
+agent-fs config set apiUrl null
+agent-fs config set apiKey null
+agent-fs config set defaultOrg null
+agent-fs config set defaultDrive null
+```
+
+For `apiUrl` and `apiKey`, an empty value does not work. If you ran `auth register` or `auth reset-key` on the remote server, it replaced your own key. Put that key back with `agent-fs config set auth.apiKey YOUR_OWN_KEY`.
+
+**Environment variables** win over the file. The main exceptions:
+
+- A saved org or drive wins over `AGENT_FS_DEFAULT_ORG_ID` and `AGENT_FS_DEFAULT_DRIVE_ID`. Most commands [ignore the drive variable](./concepts.md#which-drive-a-command-uses).
+- If `s3.provider` in the file is `local`, the server ignores all `S3_` and `AWS_` variables, without a message. To use them, also set `AGENT_FS_STORAGE_PROVIDER=s3`.
+- A saved `embedding.apiKey` can win over the key variable of its provider. [Embedding Providers](#embedding-providers) has the order.
+
+Variables in a `.env` file count too, if you run `agent-fs` in its folder. Run it only in folders that you trust.
+
+GitHub has the list of [all variables of the server](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#environment-variables-reference). The CLI reference has [those of the CLI](../skills/agent-fs/SKILL.md#client-environment-variables).
 
 ## Upgrading
 
+Make a [backup](#database). Then install the newest version and restart the server:
+
+```bash
+agent-fs update
+agent-fs daemon stop
+
+# If your server uses OpenAI or another provider, leave out EMBEDDING_PROVIDER=local
+EMBEDDING_PROVIDER=local agent-fs daemon start
+```
+
+- `agent-fs update --check` only shows if there is a newer version.
+- A new version updates the database when the server starts. Until this is done, `/health` does not answer, so give your health check enough time.
+- Some versions also index your files again in the background. GitHub has [notes for single versions](https://github.com/desplega-ai/agent-fs/blob/main/DEPLOYMENT.md#upgrading-to-0131-search-index-migration).
+
 ### Automatic file path normalization
 
-Versions up to 0.15.x could store a path without its leading slash. For example, `notes.md` and `/notes.md` could exist as two different files. The server now changes every path to the `/` form before it uses it. When the daemon starts, it also rewrites the old bare paths in the database. You do not have to do anything.
+This matters only if you upgrade from a version before 0.15.1, which could save `notes.md` and `/notes.md` as two files.
 
-What the daemon does at startup, before it accepts requests:
+When the new server starts, it puts a `/` before each such path. If both files exist, it merges them into one history, in the order of time. The log then has one line:
 
-- It finds paths without a leading `/` in files, versions, comments, shares, search chunks, and full-text rows.
-- It renames each bare path to its `/` form.
-- If both forms have history, it merges them into one file. It orders the versions by time and numbers them again. The comments move to the merged file.
-- It keeps the search rows of the newest form. A text file without search rows goes back to `pending`, so the indexer builds them again.
-- It skips a path that has no safe `/` form (a trailing `/` or a `//`). It logs the count and up to 10 examples.
-
-All changes occur in one transaction. On a 1 GB database with about 1,800 bare paths, it took about 4 seconds on a laptop SSD. A slower disk takes longer. The server does not answer `/health` until the migration ends, so give your health check a grace period. After the first run, the check at each start takes milliseconds.
-
-When there is nothing to change, the daemon logs nothing. When it changes data, it logs one line:
-
-```
+```text
 file path migration: 62 renamed, 24 merged, 180 versions renumbered, 3 comments remapped, 0 skipped
 ```
 
-Before you upgrade:
-
-- Make a backup of `agent-fs.db`. For example: `sqlite3 ~/.agent-fs/agent-fs.db ".backup agent-fs-backup.db"`.
-- To see how many rows have a bare path, run this read-only query:
-
-  ```bash
-  sqlite3 ~/.agent-fs/agent-fs.db "SELECT
-    (SELECT COUNT(*) FROM files WHERE path NOT LIKE '/%') AS files,
-    (SELECT COUNT(*) FROM file_versions WHERE path NOT LIKE '/%') AS versions,
-    (SELECT COUNT(*) FROM comments WHERE path NOT LIKE '/%') AS comments"
-  ```
-
-  If all three counts are `0`, the migration has almost certainly nothing to do.
-
-If the migration fails, the transaction rolls back and the daemon logs `file path migration failed (will retry on next start)`. The daemon then starts normally. Files that are only in the bare form stay hidden until a start completes the migration. The daemon tries again at each start.
-
-If you go back to an older version, it reads the migrated data correctly. If the older version writes new bare paths, the next start of a new version migrates them.
-
-Only the server runs this migration: the local daemon, or the server process in a hosted deployment. `agent-fs init` and the other CLI commands do not change existing paths.
+- For about 1,800 paths in a 1 GB database, this took about 4 seconds on a laptop.
+- The server skips a path that ends in `/` or contains `//`.
+- If the change fails, the database stays as it was, and the server tries again at each start. Until it works, files that have only the old form stay hidden.
 
 ## Troubleshooting
 
 ### "SQLITE_ERROR: no such module: fts5"
 
-On macOS, Apple's bundled SQLite doesn't support extensions. Install via Homebrew:
+On a Mac, the current version prints this message instead:
+
+```text
+error: This build of sqlite3 does not support dynamic extension loading
+```
+
+The SQLite of macOS cannot load the extension that agent-fs needs. Install SQLite from Homebrew, then repeat the command that failed:
 
 ```bash
 brew install sqlite
 ```
 
-Bun will use the Homebrew version automatically.
+agent-fs finds it without a setting.
 
 ### MinIO container won't start
 
-Check if port 9000 is already in use:
-
-```bash
-lsof -i :9000
-```
-
-The MinIO container is named `agent-fs-minio`. Check its status:
+Look at the state of the container and its log, and see which programs use its ports:
 
 ```bash
 docker ps -a --filter name=agent-fs-minio
 docker logs agent-fs-minio
+lsof -i :9000 -i :9001
 ```
+
+MinIO needs the ports 9000 and 9001. If another program uses one of them, stop that program. Then run `docker start agent-fs-minio`. But if `agent-fs onboard -y` stopped with `Failed to set up MinIO`, run `agent-fs onboard -y` again instead: it starts the container, saves the storage key and makes your account.
 
 ### Daemon won't start
 
-Check for stale PID file:
+`daemon start` prints `Daemon started` even if the server stops right after that. The log has the reason:
 
 ```bash
-cat ~/.agent-fs/agent-fs.pid
-kill -0 $(cat ~/.agent-fs/agent-fs.pid) 2>/dev/null && echo "running" || echo "stale"
+agent-fs daemon status
+tail -n 20 ~/.agent-fs/agent-fs.log
 ```
 
-If stale, remove the PID file and restart:
+| What you see | What to do |
+|---|---|
+| `Failed to start server. Is port 7433 in use?` | Stop the other program, or choose another port with `agent-fs config set server.port 7434` |
+| `This build of sqlite3 does not support dynamic extension loading` | [Install SQLite from Homebrew](#sqlite_error-no-such-module-fts5) |
+| `config.json must be valid JSON` | Correct the file in an editor |
+| `Daemon already running`, but the CLI cannot connect | Delete `~/.agent-fs/agent-fs.pid`, then start the server again. Do not run `daemon stop`: it can stop another program that has the same process ID |
 
-```bash
-rm ~/.agent-fs/agent-fs.pid
-agent-fs daemon start
-```
+After a crash, you do not have to delete this file. `daemon start` does it.

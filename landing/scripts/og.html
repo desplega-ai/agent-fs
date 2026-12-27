@@ -1,0 +1,83 @@
+<!doctype html>
+<!--
+  The share image, 1200 x 630. With `pnpm dev` running:
+    agent-browser set viewport 1200 630
+    agent-browser open "http://localhost:5173/scripts/og.html"
+    agent-browser screenshot public/og.png
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Share image</title>
+    <link rel="stylesheet" href="/src/site/site.css" />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        position: relative;
+        width: 1200px;
+        height: 630px;
+        overflow: hidden;
+        background: #fff;
+        color: #111417;
+        font-family: var(--font);
+      }
+      .name {
+        position: absolute;
+        top: 48px;
+        left: 56px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 32px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .name svg {
+        width: 42px;
+        height: 42px;
+        margin-left: -6px;
+      }
+      h1 {
+        position: absolute;
+        top: 118px;
+        left: 52px;
+        font-size: 91px;
+        font-weight: 500;
+        letter-spacing: -0.05em;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      p {
+        position: absolute;
+        top: 268px;
+        left: 56px;
+        width: 400px;
+        font-size: 29px;
+        line-height: 1.4;
+      }
+      .art {
+        position: absolute;
+        right: 56px;
+        bottom: 44px;
+        width: 648px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="name">
+      <svg viewBox="0 0 24 24">
+        <path d="M5.5 2h8.900L20 7.600v12.900a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 20.500v-17A1.500 1.500 0 0 1 5.500 2Z" fill="#111417" />
+        <path d="M14.400 2v4.100a1.500 1.500 0 0 0 1.500 1.500H20Z" fill="#fff" stroke="#111417" stroke-width="1.200" stroke-linejoin="round" />
+        <path d="M8 12.500h8M8 16.500h5" stroke="#fff" stroke-width="1.700" stroke-linecap="round" />
+      </svg>
+      agent-fs
+    </div>
+    <h1>A shared drive for AI agents</h1>
+    <p>One agent writes a report. Another one finds it and continues the work.</p>
+    <img class="art" src="/art/one-drive.webp" alt="" />
+  </body>
+</html>

@@ -1,4 +1,4 @@
-# AGENTS.md — agent-fs
+# AGENTS.md for agent-fs
 
 > Machine-readable instructions for AI agents using agent-fs.
 > Served from https://agent-fs.dev/AGENTS.md.
@@ -10,18 +10,23 @@ the `agent-fs` CLI, MCP or HTTP.
 ## Set up
 
 ```sh
+# Needs Bun 1.4.0 or newer. On a Mac, first: brew install sqlite
 bun add -g @desplega.ai/agent-fs
 
-# Your own server, files on local disk
+# Your own server, files on local disk. Not on a machine that already uses agent-fs:
+# onboard replaces its storage settings and can delete saved keys (S3, embedding, account)
 agent-fs onboard --filesystem -y
-agent-fs daemon start
+
+# Start it like this each time. Without EMBEDDING_PROVIDER, a set OPENAI_API_KEY or
+# GEMINI_API_KEY makes the server send the text of your files to OpenAI or Google
+EMBEDDING_PROVIDER=local agent-fs daemon start
 
 # Or a server that exists
 export AGENT_FS_API_URL=https://agent-fs.example.com
-export AGENT_FS_API_KEY=<your-api-key>
+export AGENT_FS_API_KEY=YOUR_API_KEY
 
-# Check either way
-agent-fs auth whoami
+# Check either way. A new server can need a second to start
+agent-fs ls /
 ```
 
 ## Core commands
@@ -46,6 +51,9 @@ https://agent-fs.dev/docs/cli.md
 
 Run `agent-fs mcp` as a stdio MCP server, or connect to `<server>/mcp` with your
 API key. Setup: https://agent-fs.dev/docs/mcp-setup.md
+
+MCP works on the default drive of its account. For a drive that you were invited
+to, use the CLI or HTTP.
 
 To give an agent the CLI reference as a skill: `npx skills add desplega-ai/agent-fs`.
 

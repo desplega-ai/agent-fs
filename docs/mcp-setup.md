@@ -1,50 +1,79 @@
 # MCP Setup Guide
 
-Connect agent-fs to any MCP-compatible AI assistant (Claude Code, Cursor, Windsurf, etc.).
+Give your agent the tools to save, read and search files on an agent-fs server. This works in Claude Code, Codex, Cursor and other MCP clients.
+
+First [install the CLI, and start or join a server](./getting-started.md). This command must work:
+
+```bash
+agent-fs ls /
+```
+
+Your client then needs one command, `agent-fs mcp`. It uses the server address and the key that the CLI saved.
+
+> [!WARNING]
+> The tools reach only your own drive `default`, not a drive that someone shares with you. See [Which files the tools reach](#which-files-the-tools-reach).
 
 ## Claude Code
 
-Add to your `.mcp.json` (project-level or `~/.claude/.mcp.json` for global):
+```bash
+claude mcp add --scope user agent-fs -- agent-fs mcp
+claude mcp list
+# agent-fs: agent-fs mcp - ✔ Connected
+```
 
-```json
+This adds the tools to all your projects. Claude Code saves the setting in `~/.claude.json`. If `claude mcp list` says `Not checked`, Claude Code does not trust this folder yet. Run the command in your home folder instead.
+
+To add them for everyone who works on a repository, save this as `.mcp.json` in its root instead. Each person uses their own saved key:
+
+```json title=".mcp.json"
 {
   "mcpServers": {
     "agent-fs": {
       "command": "agent-fs",
-      "args": ["mcp"],
-      "env": {
-        "AGENT_FS_API_URL": "http://localhost:7433",
-        "AGENT_FS_API_KEY": "your-api-key"
-      }
+      "args": ["mcp"]
     }
   }
 }
 ```
 
-**Prerequisites**: an agent-fs server must be running: the local daemon (`agent-fs daemon start`) or a remote one. The `agent-fs mcp` command is a stdio-to-HTTP proxy to the server's `/mcp` endpoint. Without the `env` block it uses `apiUrl` and `apiKey` from `~/.agent-fs/config.json`.
+Claude Code asks each person before it uses the file.
 
-The server speaks MCP over Streamable HTTP too, so a client with HTTP support can connect to `<server>/mcp` with an `Authorization: Bearer <api-key>` header and needs no local install.
+## Codex
 
-### With embeddings
+```bash
+codex mcp add agent-fs -- agent-fs mcp
+# Added global MCP server 'agent-fs'.
+```
 
-To enable semantic search, configure an embedding provider on the daemon (via `~/.agent-fs/config.json` or environment variables). The daemon initializes embeddings at startup and makes them available to both REST and MCP clients.
+This writes to `~/.codex/config.toml`. The Codex CLI, its IDE extension and the ChatGPT desktop app share that file:
 
-Supported providers: `OPENAI_API_KEY` (OpenAI), `GEMINI_API_KEY` (Google Gemini), or local (configured in `~/.agent-fs/config.json`). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Set `EMBEDDING_PROVIDER` to pick one explicitly. It takes priority over the API key variables.
+```toml title="~/.codex/config.toml"
+[mcp_servers.agent-fs]
+command = "agent-fs"
+args = ["mcp"]
+```
+
+To see if the server is connected, type `/mcp` in Codex.
+
+- For one project only, put these lines in its `.codex/config.toml`. Codex reads that file only if you trust the project.
+- Codex does not pass on `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` from your shell. If you use them instead of saved settings, add `env_vars = ["AGENT_FS_API_URL", "AGENT_FS_API_KEY"]`.
+- The Codex sandbox blocks the network for shell commands. The MCP tools work, but the CLI cannot reach your server. In the sandbox mode `workspace-write`, these lines open the network for every command:
+
+  ```toml
+  [sandbox_workspace_write]
+  network_access = true
+  ```
 
 ## Cursor
 
-Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
+Save this as `~/.cursor/mcp.json`, or as `.cursor/mcp.json` in one project:
 
-```json
+```json title="~/.cursor/mcp.json"
 {
   "mcpServers": {
     "agent-fs": {
       "command": "agent-fs",
-      "args": ["mcp"],
-      "env": {
-        "AGENT_FS_API_URL": "http://localhost:7433",
-        "AGENT_FS_API_KEY": "your-api-key"
-      }
+      "args": ["mcp"]
     }
   }
 }
@@ -52,169 +81,228 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 
 ## Generic MCP Client (stdio transport)
 
-agent-fs uses **stdio transport**. Spawn the process and communicate via JSON-RPC over stdin/stdout:
+Many clients take the same JSON as Cursor, in a file of their own. If yours has a form instead, enter the command `agent-fs` and the argument `mcp`.
+
+`agent-fs mcp` speaks JSON-RPC over stdin and stdout. It passes each request on to your server.
+
+## Connect over HTTP, without an install
+
+The server also speaks MCP over Streamable HTTP, at `/mcp`. The client then needs only the server address and a key.
+
+For Claude Code:
 
 ```bash
-agent-fs mcp
+claude mcp add --scope user --transport http agent-fs \
+  https://agent-fs.example.com/mcp \
+  --header "Authorization: Bearer YOUR_API_KEY"
 ```
 
-The server advertises tools via the standard MCP `tools/list` method.
+For Codex, which reads the key from this variable each time it starts:
+
+```bash
+export AGENT_FS_API_KEY=YOUR_API_KEY
+codex mcp add agent-fs --url https://agent-fs.example.com/mcp \
+  --bearer-token-env-var AGENT_FS_API_KEY
+```
+
+For Cursor and other clients with JSON settings (this file has your key, so do not commit it):
+
+```json
+{
+  "mcpServers": {
+    "agent-fs": {
+      "type": "http",
+      "url": "https://agent-fs.example.com/mcp",
+      "headers": { "Authorization": "Bearer YOUR_API_KEY" }
+    }
+  }
+}
+```
+
+For your own code, see [the `/mcp` endpoint](./api-reference.md#all-mcp).
+
+## Check the connection
+
+Ask your agent to call the agent-fs tools `health` and `whoami`. `health` answers:
+
+```json
+{
+  "version": "0.18.61",
+  "database": { "ok": true, "rootEntries": 1 },
+  "s3": { "ok": true },
+  "embeddings": { "configured": false }
+}
+```
+
+- `s3` is the file storage, also on local disk.
+- `"configured": false` means that the server has no [embedding model](#with-embeddings).
+- `whoami` shows your account and your drives. The tools use the drive in `activeDrive`.
+
+## Which files the tools reach
+
+Always one drive: `default`, in the [personal org](./concepts.md#personal-orgs-and-team-orgs) of the account that the key belongs to. `drive switch`, `--drive` and `AGENT_FS_DEFAULT_DRIVE_ID` do not change this.
+
+Your agent can accept an invite to another drive, and `whoami` then lists it. But its file tools stay on its own drive.
+
+> [!WARNING]
+> A file tool ignores a `driveId`, without an error. `write` reports success, and the file is in the agent's own drive.
+
+To work on a shared drive, your agent needs the CLI or the [HTTP API](./api-reference.md). This command adds a skill to your project that teaches your agent the CLI:
+
+```bash
+npx skills add desplega-ai/agent-fs
+```
+
+For an agent that has only MCP, there are [other ways to share files](./concepts.md#share-files-with-an-agent-that-has-only-mcp).
 
 ## Available Tools
 
+Each operation of agent-fs is a tool with the same name. [Operations](https://agent-fs.dev/docs/operations) lists them all, with parameters and examples. Below are the groups, and what to know when you use them over MCP.
+
 ### Content Operations
 
-| Tool | Description |
-|------|-------------|
-| `write` | Write or overwrite a file. Creates a new version. Use `expectedVersion` for optimistic concurrency. |
-| `cat` | Read file content with optional pagination via `offset`/`limit`. |
-| `edit` | Replace a specific string in a file (surgical find-and-replace). |
-| `append` | Append content to the end of an existing file. |
-| `tail` | Read the last N lines of a file. |
+`write`, `edit`, `append`, `cat` and `tail` change and read text files. Each change makes a new version.
+
+- `cat` returns the first 200 lines unless you set `limit`. If `truncated` is true in the answer, read on with `offset`.
+- `write` takes up to 10 MiB of text. For an image or another binary file, use the CLI.
+- If others change the same file, send [`expectedVersion`](./versions.md#stop-two-writers-from-overwriting-each-other), so that you do not overwrite their work.
 
 ### Navigation
 
-| Tool | Description |
-|------|-------------|
-| `ls` | List immediate children of a directory. Path defaults to `/` (root). |
-| `stat` | Get file metadata without reading content. |
-| `tree` | Recursively list all files and directories. Path defaults to `/` (root). Use `depth` to limit: folders at the limit are listed with empty `children`. |
-| `glob` | Find files by pattern. `*.md` matches root only; `**/*.md` matches recursively. Case-sensitive. |
-| `find` | Find files by approximate name. Ignores case and accents and takes words in any order. When no file has every word as typed, letters can be skipped. Best match first. |
-| `reveal` | The listing of every ancestor folder of a file, plus its `stat`. |
+`ls`, `tree`, `stat`, `glob`, `find` and `reveal` show which files there are. In `glob`, `*.md` finds files in the top folder only, and `**/*.md` in every folder. `glob` is case-sensitive, and `find` is not.
 
 ### File Management
 
-| Tool | Description |
-|------|-------------|
-| `rm` | Delete a file. Removes from S3, cleans up FTS5 and embeddings. |
-| `mv` | Move or rename a file. Preserves version history. |
-| `cp` | Copy a file using server-side S3 copy. |
+`rm`, `mv` and `cp` work on one file, not on a folder.
+
+After `mv`, the new path starts at version 1. The old versions and the comments [stay under the old path](./versions.md#what-a-move-does-to-the-history).
 
 ### Version Control
 
-| Tool | Description |
-|------|-------------|
-| `log` | Show version history for a file. |
-| `diff` | Show the diff between two versions of a file. |
-| `revert` | Revert a file to a previous version. Creates a new version with the old content. |
+`log` shows the history, `diff` compares two versions, and `revert` goes back to one. `diff` and `revert` need [storage that keeps old content](./versions.md#which-storage-keeps-old-content): local disk, or S3 storage with bucket versioning.
 
 ### Search
 
-| Tool | Description |
-|------|-------------|
-| `grep` | Regex search in the indexed content of a file or folder. |
-| `fts` | Full-text keyword search across all files. |
-| `search` | Hybrid search: meaning and keywords. Keyword only without an embedding provider. |
-| `vec-search` | Search by meaning only (needs an embedding provider). |
+`search`, `fts`, `grep` and `vec-search` look inside your files. `fts` takes a `pattern`, not a `query`. `grep` needs a `path`: use `/` for the whole drive.
 
 ### SQL and large files
 
-| Tool | Description |
-|------|-------------|
-| `sql` | DuckDB SQL over stored CSV, Parquet, Excel, JSON and SQLite files. See [SQL queries](./sql.md). |
-| `upload-start`, `upload-part-url`, `upload-finish`, `upload-abort` | Upload a file up to 5 GiB straight to S3. Not available on local storage. |
+`sql` runs [DuckDB SQL](./sql.md) over CSV, Parquet, Excel, JSON and SQLite files.
+
+The `upload-` tools let a program upload a file of up to 5 GiB in parts. They need S3 storage.
 
 ### Sharing
 
-| Tool | Description |
-|------|-------------|
-| `signed-url` | A temporary download URL. |
-| `share-create` | A public link to a file, or an HTML site from a folder. |
-| `share-revoke` | Turn off share links. |
-| `share-list` | List share links, without the links themselves. |
+`share-create`, `share-list` and `share-revoke` manage [share links](./sharing.md) to a file, or to a folder as a website. `share-list` does not show the links again.
+
+`signed-url` makes a signed URL, a temporary download link. It needs S3 storage. On local disk it fails, or gives a web app link that needs a sign-in.
 
 ### Maintenance
 
-| Tool | Description |
-|------|-------------|
-| `recent` | Show recent activity. Filter by path prefix and time window. |
-| `reindex` | Re-index files with failed or missing FTS5/embedding entries. |
+`recent` lists the latest changes. `reindex` repairs the search index for files that failed.
 
 ### Comments
 
-| Tool | Description |
-|------|-------------|
-| `comment-add` | Add a comment to a file. Supports line ranges and threading. |
-| `comment-list` | List comments on a file with inline replies. Filter by path, `pathPrefix`, resolved state, or parent. |
-| `comment-get` | Get a single comment by ID with all replies. |
-| `comment-update` | Update a comment's body (author only). |
-| `comment-delete` | Soft-delete a comment (author only). |
-| `comment-resolve` | Resolve or reopen a root comment. |
-| `comment-notification-list` | List your comment and mention notifications. |
-| `comment-notification-read` | Mark notifications as read. |
-| `drive-members` | List the active drive's member emails and display names. |
+The `comment-` tools write, answer and resolve [comments](./comments.md). `comment-notification-list` is your inbox, and `drive-members` lists the people you can mention. Only the author can change or delete a comment.
+
+`comment-list` shows the open comments. With `resolved: true`, you get the resolved ones too, not only them.
 
 ### Webhooks
 
-`webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries` and `webhook-redeliver` manage signed HTTP callbacks. They need drive or org `admin`. See [Webhooks](./webhooks.md).
+The `webhook-` tools manage signed HTTP calls to your URL. The server sends them only if webhook delivery is on: see [Webhooks](./webhooks.md).
 
 ### Favorites
 
-Favorites are per user: the tools act on the authenticated user's own stars in the active drive.
-
-| Tool | Description |
-|------|-------------|
-| `favorite-add` | Star a file or folder. |
-| `favorite-remove` | Remove your star from a file or folder. |
-| `favorite-list` | List your favorites in the active drive. |
+`favorite-add`, `favorite-remove` and `favorite-list` manage your own stars. Nobody else sees them.
 
 ### Identity & Member Management
 
-| Tool | Description |
-|------|-------------|
-| `whoami` | Get current user identity, org memberships, and drive roles. Lists only drives you're an explicit member of. |
-| `health` | Check the database, storage, embeddings and version. |
-| `profile-get`, `profile-set` | Read your profile or set your display name. |
-| `member-list` | List members of the current org, or of a drive in the current org via `driveId`. |
-| `member-invite` | Invite someone to the current org by email. Optional `drives: [{ driveId, role }]` grants exactly those drives; omitted, the user gets the default drive with the org role. A person not yet in the org gets a pending invite (`status: "pending"` with a `token`) and joins when they accept it. |
-| `member-invites` | List pending invites, or revoke one with `revokeId`. |
-| `invite-accept` | Accept an invite sent to your email. |
-| `member-add` | Add an existing org member to a drive in the current org (`email`, `driveId`, `role`). Raise-only: a role they already hold is never lowered, and the result carries the role they end up with. To lower it, use `member-update-role`. |
-| `member-update-role` | Update a member's org role, or drive role via `driveId`. |
-| `member-remove` | Remove a member from the current org (cascades to drives), or from one drive via `driveId`. |
+These tools are not on the Operations page. The member tools work only on your personal org and its drives, and you need the `admin` role there. For a team org, use the CLI or HTTP: see [Invite people and agents](./members.md).
 
-Member tools are admin-gated, mirroring the HTTP member routes: org-scoped calls require org `admin`; drive-scoped calls require drive `admin` or admin of the owning org. A `driveId` must belong to your active org — drive IDs from other orgs return "not found", and authorization runs before any email lookup, so non-admins can't probe whether an account or drive exists.
+| Tool | What it does |
+|---|---|
+| `health` | Checks the database and the file storage, and shows if the server has an embedding model |
+| `whoami` | Shows your account, your roles, and the drive that the tools use |
+| `profile-get`, `profile-set` | Show or change your display name |
+| `member-list` | Lists the members of the org, or of one drive if you send its `driveId` |
+| `member-invite` | Invites an email address to your drive `default`, or to the `drives` that you list. Send the token or link from the answer yourself, because agent-fs sends no email |
+| `member-invites` | Lists the open invites, or cancels one with `revokeId` |
+| `invite-accept` | Accepts an invite to your email address |
+| `member-add` | Adds a member of the org to a drive. It can raise a role, but never lowers it |
+| `member-update-role` | Changes a role in the org, or on one drive if you send its `driveId` |
+| `member-remove` | Removes someone from the drive in `driveId`. Without `driveId` it fails, because nobody can be removed from a personal org |
 
 ## Which Search Tool Should I Use?
 
-agent-fs has four search tools for different use cases:
+If you are not sure, start with `search`. [Find files](./search.md#which-command-to-use) compares all the ways to search, with an example of each.
 
-| Tool | Use When | Example |
-|------|----------|---------|
-| `grep` | You know the exact text or pattern | `grep --pattern "TODO"` |
-| `fts` | You know keywords but not exact text | `fts --query "authentication middleware"` |
-| `search` | You want to find by meaning/concept | `search --query "how does auth work?"` |
-| `vec-search` | You want conceptual matches only | `vec-search --query "session handling"` |
+### With embeddings
 
-**`grep`** is fastest — it uses regex against the FTS5 index. Use for exact strings, patterns, variable names.
+With an embedding model on the server, `search` also finds files by meaning. `vec-search` works only with one. By default, a server uses a local model.
 
-**`fts`** is keyword-based full-text search. Use when you know relevant terms but not the exact phrasing. Supports FTS5 query syntax (AND, OR, NOT, phrases).
-
-**`search`** is hybrid search. Use it when you want to find files by meaning, not only keywords. Meaning needs an embedding provider (OpenAI, Gemini, OpenRouter, Cheaper Inference, TrustedRouter, or local). Local runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Best for questions like "files related to user authentication" where keyword matching would miss relevant results.
+To use OpenAI or Gemini, set its key on the server, not in the MCP client. For another provider, also set `EMBEDDING_PROVIDER` there. [Embedding providers](./deployment.md#embedding-providers) lists them all.
 
 ## Environment Variables
 
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `AGENT_FS_API_URL` | Server URL (e.g., `http://localhost:7433`). Needs `AGENT_FS_API_KEY` too; the key saved in config only goes to the saved `apiUrl` or the configured `server.host`/`server.port` | For remote mode |
-| `AGENT_FS_API_KEY` | API key for authentication | For remote mode |
-| `AGENT_FS_API_HEADERS` | Extra request headers as a JSON object, for example for a gateway in front of the server. A nonblank value replaces the `apiHeaders` map saved in config. The saved map, like the saved key, does not go to an `AGENT_FS_API_URL`: set this variable too | No |
-| `AGENT_FS_SOURCE` | Label on the writes in [`file.changed` webhooks](./webhooks.md#filechanged-payload), for example `task:1234` | No |
-| `AGENT_FS_HOME` | Config directory (default: `~/.agent-fs`) | No |
+To use another server or account than your CLI, set the address and the key in the client:
 
-These go in the client's `env` block. The header rules are the same as for the CLI: see [extra API request headers](https://github.com/desplega-ai/agent-fs/blob/main/README.md#extra-api-request-headers). With extra headers set, the proxy stops at redirects, and an HTTP error shows only the status. Embedding keys such as `OPENAI_API_KEY` and `GEMINI_API_KEY` belong to the server, not to the MCP client: see [Deployment](./deployment.md#embedding-providers).
+```json
+{
+  "mcpServers": {
+    "agent-fs": {
+      "command": "agent-fs",
+      "args": ["mcp"],
+      "env": {
+        "AGENT_FS_API_URL": "https://agent-fs.example.com",
+        "AGENT_FS_API_KEY": "YOUR_API_KEY"
+      }
+    }
+  }
+}
+```
+
+In `claude mcp add` and `codex mcp add`, put `--env NAME=value` after the name `agent-fs` and before `--`, once for each variable.
+
+| Variable | What it does |
+|---|---|
+| `AGENT_FS_API_URL` | The address of the server. Always set `AGENT_FS_API_KEY` too, because a saved key does not go to this address |
+| `AGENT_FS_API_KEY` | Your API key. It wins over a saved key |
+| `AGENT_FS_API_HEADERS` | Extra request headers as a JSON object, for example for a gateway. They replace the saved `apiHeaders`, which do not go to an `AGENT_FS_API_URL` |
+| `AGENT_FS_SOURCE` | A label for your changes in [`file.changed` webhooks](./webhooks.md#filechanged-payload), for example `task:1234` |
+| `AGENT_FS_HOME` | The folder with the saved address and key. The default is `~/.agent-fs` |
+
+With extra headers, `agent-fs mcp` stops at redirects, and an HTTP error shows only its status. The CLI has [the same rules](./api-reference.md#extra-api-request-headers-in-the-cli).
 
 ## Troubleshooting
 
 ### "No embedding provider configured"
 
-Semantic search needs an embedding provider on the server. Set `OPENAI_API_KEY` or `GEMINI_API_KEY` in the server's environment, or configure a provider in its `config.json`, then restart it.
+A search result has this hint when the server has no embedding model. The usual cause is a provider without an API key. On the server, set [the key](./deployment.md#embedding-providers) or `EMBEDDING_PROVIDER=local`, and restart it.
 
 ### "Cannot connect to agent-fs"
 
-The daemon must be running. Start it with `agent-fs daemon start`, or point to a remote server with `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` (or `agent-fs config set apiUrl <url>`). Default port is 7433.
+`agent-fs mcp` stops with this message when the server does not answer, and also when it refuses your key. Your client may show only `Connection closed`. To find the reason, run:
+
+```bash
+agent-fs org list
+```
+
+| `org list` says | What to do |
+|---|---|
+| `Cannot connect to agent-fs daemon` | Start your own server with `EMBEDDING_PROVIDER=local agent-fs daemon start` (if it uses OpenAI or another provider, leave out `EMBEDDING_PROVIDER=local`), or save the right address with `agent-fs config set apiUrl`. The default is `http://127.0.0.1:7433` |
+| `Invalid API key` | Save the right key with `agent-fs config set apiKey` |
+| `This API key is limited to one org` | An org admin made this key. It does not work over MCP: use a key that you made yourself |
+| Your orgs | Your saved settings work. Restart the client, and check its `env` block |
 
 ### Tools not appearing
 
-Restart your MCP client after updating the config. Check that `agent-fs` is in your PATH (`which agent-fs`).
+1. Run `agent-fs mcp` in a terminal. It prints `MCP proxy connected`, or the reason why it stops. End it with Ctrl+C.
+2. Restart the client if you changed its settings, or if the server was not running when the client started.
+3. If the client says `ENOENT` or `not found`, it does not find `agent-fs` or Bun. This can happen in an app that you do not start from a terminal. Enter the full paths that `which bun` and `which agent-fs` print:
+
+   ```json
+   {
+     "command": "/Users/you/.bun/bin/bun",
+     "args": ["/Users/you/.bun/bin/agent-fs", "mcp"]
+   }
+   ```

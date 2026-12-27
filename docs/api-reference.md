@@ -1,270 +1,736 @@
 # API Reference
 
-agent-fs exposes a single HTTP API. All file operations go through one dispatch endpoint.
+Call the agent-fs HTTP API from your own code: get a key, read and write files, share them, and manage orgs, drives and people.
 
-## Extra API request headers in the CLI
-
-Set `AGENT_FS_API_HEADERS` to a JSON object such as `{"X-Example-Header":"example-value"}`, or add an `apiHeaders` object to your private config file. A nonblank environment value replaces the saved map. Each value must be a string. See the [CLI header settings](../README.md#extra-api-request-headers) for reserved names and mount support.
-
-The CLI uses these headers on JSON API calls, event streams, and raw transfers. With extra headers enabled, the CLI stops at redirects, keeps recognized API error codes and HTTP status, and suppresses proxy text. Presigned upload parts still go directly to storage using their signed URLs.
+Most file operations go through one endpoint, [`POST /orgs/{orgId}/ops`](#post-orgsorgidops). To upload or download a file byte for byte, use [raw file bytes](#raw-file-bytes).
 
 ## Base URL
 
-```
+A server on your own machine listens on this address:
+
+```text
 http://localhost:7433
+```
+
+For another server, ask the person who runs it. The examples on this page read the address from a variable:
+
+```bash
+export AGENT_FS_API_URL=http://localhost:7433
 ```
 
 ## Authentication
 
-All endpoints (except `/health`, `/ready` and `/auth/register`) require a Bearer token:
+Send an API key as a Bearer token with each request:
 
-```
+```http
 Authorization: Bearer <api-key>
 ```
 
-Get an API key by registering:
+To get a key, register an email address:
 
 ```bash
-curl -X POST http://localhost:7433/auth/register \
+curl -X POST "$AGENT_FS_API_URL/auth/register" \
   -H "Content-Type: application/json" \
   -d '{"email": "you@example.com"}'
 ```
 
+```json
+{"apiKey":"af_8e71e1...","userId":"80352d87","orgId":"26849031"}
+```
+
+Save the key now: the server shows it only once. This page cuts keys and ids, but your requests need them in full.
+
+Then send a first request with the key. This one saves a file:
+
+```bash
+export AGENT_FS_API_KEY=af_8e71e1...
+export ORG_ID=26849031
+
+curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "op": "write",
+    "path": "/launch/announcement.md",
+    "content": "# Announcing the Team plan\n"
+  }'
+```
+
+```json
+{
+  "version": 1,
+  "path": "/launch/announcement.md",
+  "size": 27,
+  "contentHash": "1e26d8fd...",
+  "deduped": false
+}
+```
+
+The CLI reads `AGENT_FS_API_URL` and `AGENT_FS_API_KEY` too. They win over its saved settings.
+
+These routes need no key:
+
+- `/health` and `/ready`
+- `POST /auth/register`
+- `GET /invites/{token}` and `GET /orgs/{orgId}/public`
+- `/share/...` and `/site/...`, where the token in the address is the credential
+
+Without a valid key, every other address answers `401`, also one that does not exist.
+
 ## Endpoints
+
+An error has a status, and in most cases a JSON body with a code. [Errors and limits](./errors-and-limits.md) lists the codes, the [rate limits](./errors-and-limits.md#rate-limits) and the [size limits](./errors-and-limits.md#file-size-limits).
 
 ### `GET /health`
 
-Health check. No auth required.
+Check that the server runs. No key needed.
 
 ```bash
-curl http://localhost:7433/health
-# {"ok":true,"version":"<version>","maxUploadBytes":104857600,"features":["share-links", ...]}
+curl "$AGENT_FS_API_URL/health"
 ```
+
+```json
+{"ok":true,"version":"0.18.64","maxUploadBytes":104857600,
+ "features":["share-links", ...]}
+```
+
+`maxUploadBytes` is the size limit for [raw file bytes](#raw-file-bytes). `features` lists what this server supports. Check it before you depend on one of these, because an older server can lack it:
+
+| Feature | What the server supports |
+|---|---|
+| `share-links`, `share-list` | [Share links](#share-links-are-bearer-secrets), and a list of them |
+| `share-no-expiry` | Share links that never expire |
+| `share-passwords` | Share links with a password |
+| `html-sites`, `html-comments` | Folders shared as a site, and comments on HTML pages |
+| `comment-path-prefix`, `comment-mentions` | `pathPrefix` in `comment-list`, and `mentions` in a comment |
+| `drive-members`, `favorites`, `webhooks` | The [operations](#operations) with these names |
+| `drive-invites`, `pending-invites` | Invites to chosen drives, and invites that the person must accept |
+| `change-stream`, `presence` | The [event stream and presence](#orgs-drives-and-members) of a drive |
+| `org-swarm-url` | The [org swarm URL](#org-swarm-url) |
 
 ### `GET /ready`
 
-Readiness check. No auth required. Like `/health`, and also checks that the storage backend answers (cached for 5 s). `200 {"ok":true,"storage":"ok"}`, or `503 {"ok":false,"storage":"unavailable"}` while storage is down. Use `/health` for liveness and `/ready` to decide whether to route traffic.
+Check that the server and its storage answer. No key needed. In Kubernetes, use `/health` as the liveness probe and `/ready` as the readiness probe. The readiness probe decides if the server gets traffic.
 
-When storage is unreachable or does not answer within 15 s (plus 1 s per MiB of body, plus up to 30 s in which the server itself was too busy to read the answer), a request fails with `503 {"error":"STORAGE_UNAVAILABLE","retryable":true}` and a `Retry-After` header, never a bare `500`. A write that got this error is not cancelled: it may still be applied, and the server then records it as usual.
+| Storage | Status | Body |
+|---|---|---|
+| Works | `200` | `{"ok":true,"storage":"ok"}` |
+| Does not answer | `503` | `{"ok":false,"storage":"unavailable"}` |
+
+The server keeps this result for 5 seconds.
+
+While the storage is down, requests that need it fail with status `503`, the code `STORAGE_UNAVAILABLE` and a `Retry-After` header. The server waits 15 seconds for the storage, plus 1 second for each MiB of content. If the server itself was busy in that time, it waits up to 30 seconds longer.
+
+> [!WARNING]
+> The server does not cancel a change that fails like this. The change can still be saved, so [check before you send it again](./errors-and-limits.md#after-storage_unavailable-or-a-timeout).
 
 ### `POST /auth/register`
 
-Register a new user. Returns user ID, org ID, drive ID, and API key. The key is shown only once — it isn't stored anywhere but the user's own `config.json`.
+Make an account for a person or an agent. [Authentication](#authentication) has an example. The answer has three fields:
 
-```bash
-curl -X POST http://localhost:7433/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"email": "agent@example.com"}'
-```
+| Field | Meaning |
+|---|---|
+| `apiKey` | The primary [key](#api-keys) of the account, shown only this once |
+| `userId` | The id of the account |
+| `orgId` | The id of its personal org. For the id of the drive in it, call [`GET /auth/me`](#get-authme) |
 
-Set `AGENT_FS_REGISTER_ALLOWED_DOMAINS` (comma-separated, e.g. `acme.com,acme.io`) to restrict sign-ups by email domain. The domain after the last `@` must exactly match an entry, case-insensitive. Other domains get `403 {"error":"REGISTRATION_DOMAIN_NOT_ALLOWED"}`; an email with no domain gets `400 {"error":"VALIDATION_ERROR"}`. Unset means open registration.
+| Status | Code | When |
+|---|---|---|
+| `400` | `VALIDATION_ERROR` | The body has no email |
+| `403` | `REGISTRATION_DOMAIN_NOT_ALLOWED` | The server does not accept this email domain |
+| `409` | `CONFLICT` | The email already has an account |
 
-`agent-fs auth reset-key` rotates your own key while you still hold the current one — it calls `/auth/reset-key`, which sits behind the same auth middleware as every other endpoint, so it cannot help if the key is genuinely lost. It invalidates the old key immediately. An org admin can run `agent-fs member reset-key <email>` for a locked-out member, but the key that returns is scoped to the admin's org: it gives back access to that org only, never to the member's personal drive or other orgs, and the member's own keys are not touched. Nothing an org admin runs can rotate or replace a member's primary key. Keep a second unscoped key from `POST /auth/keys` as a backup: a user who loses every unscoped key cannot get one back through the API.
+Everyone who can reach the server can register. To allow only some email domains, set `AGENT_FS_REGISTER_ALLOWED_DOMAINS` on the server, for example to `acme.com,acme.io`:
+
+- The part after the last `@` must be one of these domains, in any letter case. A subdomain is another domain.
+- An email without a domain gets `400 VALIDATION_ERROR`.
+
+**If you lose the key.** Nobody can show it to you again.
+
+- With another key that you added, `POST /auth/reset-key` makes a new primary key. So make a second key now, with [`POST /auth/keys`](#api-keys), and keep it in a safe place.
+- An org admin can give you only a key for their org (`agent-fs member reset-key <email>`). It does not open your personal drive or your other orgs.
+- If you lose every key that you made yourself, the API cannot give you a new one for the whole account.
+
+[Invite people and agents](./members.md#if-you-lost-your-api-key) has the steps.
 
 ### API keys
 
-A user can hold several keys at once. The key from register (and from a self `reset-key`) is the **primary** key. Keys the user mints for themselves work everywhere the primary does. Keys an org admin mints for a member are limited to that org (see below). All of them are listed and revoked here. Only a SHA-256 of each key is stored, so the plaintext comes back once, at creation.
+An account can have several keys at once:
 
-| Method | Path | Who | Body | Response |
-|---|---|---|---|---|
-| `POST` | `/auth/keys` | self | `{"label":"dashboard"}` (1–100 chars) | `201 {"id","label","createdAt","apiKey"}` |
-| `GET` | `/auth/keys` | self | — | `{"keys":[{"id","label","createdAt","lastUsedAt","primary","orgId","createdByUserId","current"}]}` |
-| `DELETE` | `/auth/keys/{keyId}` | self | — | `{"ok":true}` |
-| `POST` | `/orgs/{orgId}/members/{userId}/keys` | org admin | `{"label":"agent-swarm"}` | `201 {"id","label","createdAt","apiKey","userId","orgId"}` |
+| Key | Who makes it | Where it works |
+|---|---|---|
+| Primary | You, when you register or reset | Everywhere |
+| Added | You, with `POST /auth/keys` | Everywhere |
+| For one org | An admin of that org | Only in that org |
+
+The server stores only a SHA-256 hash of each key. So it shows a key once, when it is made.
+
+For your own keys:
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /auth/keys` | `{"label":"laptop"}` | `201` with `id`, `label`, `createdAt`, `apiKey` |
+| `GET /auth/keys` | none | `{"keys":[...]}` |
+| `DELETE /auth/keys/{keyId}` | none | `{"ok":true}` |
+| `POST /auth/reset-key` | none | `{"apiKey":"af_..."}` |
+
+For an org admin, to give a member a key for this org:
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /orgs/{orgId}/members/{userId}/keys` | `{"label":"ci"}` | `201` with `id`, `label`, `createdAt`, `apiKey`, `userId`, `orgId` |
+| `POST /orgs/{orgId}/members/{userId}/reset-key` | none | `apiKey`, `userId`, `email`, `keyId`, `orgId` |
+
+A label has 1 to 100 characters:
 
 ```bash
-curl -X POST http://localhost:7433/auth/keys \
-  -H "Authorization: Bearer <api-key>" \
+curl -X POST "$AGENT_FS_API_URL/auth/keys" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"label":"laptop"}'
-# {"id":"...","label":"laptop","createdAt":"2026-11-04T09:00:00.000Z","apiKey":"af_..."}
+  -d '{"label": "laptop"}'
 ```
 
-- `GET /auth/keys` lists active keys, primary first (id `primary`, `createdAt` and `lastUsedAt` null). It never returns hashes or plaintext. `lastUsedAt` is refreshed at most once per minute per key. `orgId` is null for a key that reaches the whole account and set for an org-scoped key; `createdByUserId` says who minted it. `current` is true for the key the request came in with.
-- `DELETE /auth/keys/{keyId}` takes an id from the list, or `primary`. Any key can be revoked, including the one making the request and the last one left. A user with no keys left is locked out of the account: an org admin's `agent-fs member reset-key <email>` gives back a key scoped to that org only. Unknown, foreign or already-revoked ids return 404.
-- `POST /orgs/{orgId}/members/{userId}/keys` uses the same guard as the admin `reset-key`: the caller must be an org admin (else 403) and `userId` must be a member of that org (else 404). The member's existing keys keep working.
-- `POST /orgs/{orgId}/members/{userId}/reset-key` for another member mints a new org-scoped key, created by the admin, and revokes the member's other keys scoped to that org. It returns `{"apiKey","userId","email","keyId","orgId"}`. The member's primary key and their own keys keep working. For the caller's own `userId` it rotates the caller's primary key, like `/auth/reset-key`, and returns `{"apiKey","userId","email"}`.
-- An admin-minted key is **scoped to that org**. It authenticates as the member only on `/orgs/{orgId}` and the routes under it, with the member's current role there. `GET /auth/me` answers it with identity only (see below). Every other path (the rest of `/auth/*`, `/mcp`, `/invites`, other orgs, the org list) returns 403, and the local FUSE daemon refuses it. It is revoked when the member leaves the org, when the admin who minted it leaves the org or stops being an admin there, and when the member runs their own `/auth/reset-key`. An admin `reset-key` of the member replaces it with a new scoped key.
-- A self `/auth/reset-key` rotates the primary key and revokes every org-scoped key of the user. Keys from `POST /auth/keys` keep working.
-- Creating and revoking keys records `api_key_created` / `api_key_revoked` audit events (the self routes use the caller's personal org).
+```json
+{"id":"b78a23a5","label":"laptop",
+ "createdAt":"2026-12-26T00:00:33.000Z","apiKey":"af_..."}
+```
+
+**List keys.** `GET /auth/keys` returns the active keys, the primary key first. It never returns a key itself or its hash.
+
+| Field | Meaning |
+|---|---|
+| `id`, `label` | The primary key has the id `primary` |
+| `createdAt`, `lastUsedAt` | Always `null` for the primary key. `lastUsedAt` changes at most once a minute |
+| `primary` | `true` for the primary key |
+| `orgId` | The org that the key is limited to, or `null` |
+| `createdByUserId` | Who made the key: you, or an org admin |
+| `current` | `true` for the key that you used for this request |
+
+**Revoke a key.** You can revoke any of your keys, also the one that you use for the request. If you revoke the last one, you lock yourself out. An id that is unknown, revoked or not yours gets `404`.
+
+**Reset the primary key.** `POST /auth/reset-key` makes a new primary key, and the old one stops working at once. In the CLI, this is `agent-fs auth reset-key`. It also ends every key that an org admin made for you. Keys that you added keep working.
+
+**Keys for one org.** An org admin can add such a key without a change to the member's other keys. The key acts as the member, with the roles that the member has now.
+
+- It works on `/orgs/{orgId}` and the routes below it. [`GET /auth/me`](#get-authme) answers too, with less.
+- All other routes answer `403`: the rest of `/auth`, `/mcp`, `/invites`, other orgs and the list of orgs. It cannot reset keys, and a [local mount](./mounting/README.md) refuses it.
+- It ends when the member leaves the org or resets their primary key.
+- If another admin made it, it also ends when that admin leaves the org, or is no longer an admin there.
+
+**Reset the key of a member.** An admin's `reset-key` makes a new key for this org, and ends the member's other keys for this org. The member's own keys keep working. With your own `userId`, the route resets your primary key instead, and answers only `apiKey`, `userId` and `email`.
+
+For both admin routes, members who are not admins get `403`. If the `userId` is not a member of the org, you get `404`.
 
 ### `GET /auth/me`
 
-Get current user info with default org/drive context.
+See which account a key belongs to, and its default org and drive:
 
 ```bash
-curl http://localhost:7433/auth/me \
-  -H "Authorization: Bearer <api-key>"
-# {"userId":"...","email":"...","displayName":null,"defaultOrgId":"...","defaultDriveId":"...","scopedOrgId":null}
+curl "$AGENT_FS_API_URL/auth/me" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY"
 ```
 
-For an org-scoped key the answer is identity only, without the personal defaults: `{"userId","email","displayName","scopedOrgId"}`. It is the only `/auth` route such a key may call.
+```json
+{"userId":"80352d87","email":"you@example.com","displayName":null,
+ "defaultOrgId":"26849031","defaultDriveId":"202c0290","scopedOrgId":null}
+```
+
+A [key for one org](#api-keys) gets only `userId`, `email`, `displayName` and `scopedOrgId`, the id of that org. No other `/auth` route accepts such a key.
+
+To read or change the name that others see, use `/auth/profile`:
+
+```bash
+curl -X PATCH "$AGENT_FS_API_URL/auth/profile" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"displayName": "Maya"}'
+```
+
+```json
+{"userId":"80352d87","email":"you@example.com","displayName":"Maya"}
+```
+
+A name has 1 to 100 characters. Send `null` to remove it.
 
 ### Org swarm URL
 
-An org can name the agent-swarm dashboard it trusts for sign-in. When a browser with no key opens a deep link into that org (`/file/~/<orgId>/<driveId>/<path>?apiUrl=<this server>`), the live UI shows "Continue with <swarm host>", which opens `<swarmUrl>/fs/continue?return_to=<the live URL>`. The live URL carries `handoff=<nonce>` in its query: a single-use value the page stores in localStorage for 10 minutes when it shows the link, together with this server, so the return works in a new tab too. The swarm mints a key for the signed-in user and sends the browser back to `return_to`, query unchanged, with `#key=<af_...>&apiUrl=<this server>` in the fragment. The live UI removes the fragment from the address bar before any request. It saves the key and opens the original path only when `handoff` matches a stored nonce and `apiUrl` matches the server stored with it. Otherwise it ignores the key. When the org has no swarm URL (`null`), the live UI offers the hosted swarm, `https://app.agent-swarm.dev`. Org admins can change the URL in the live app, on the Members page. Servers that support this list `org-swarm-url` in the `/health` `features` array.
+An org can name the Agent Swarm dashboard that it trusts for sign-in. Someone without a key who opens a file link can then sign in to the [web app](./web-app.md) with the swarm:
 
-| Method | Path | Who | Body | Response |
-|---|---|---|---|---|
-| `PATCH` | `/orgs/{orgId}` | org admin | `{"swarmUrl":"https://swarm.example.com"}` or `{"swarmUrl":null}` | `{"id","name","isPersonal","swarmUrl"}` |
-| `GET` | `/orgs/{orgId}` | org member | none | `{"id","name","isPersonal","swarmUrl","role"}` (`role` is the caller's role) |
-| `GET` | `/orgs/{orgId}/public` | anyone (no key) | none | `{"swarmUrl"}` |
+1. The link is `/file/~/<orgId>/<driveId>/<path>?apiUrl=<this server>`. The web app shows a **Continue with** link that names the host of the swarm.
+2. It opens `<swarmUrl>/fs/continue?return_to=<address in the web app>`. That address carries `handoff=<nonce>`, a value that works once. The browser stores it for 10 minutes, together with the server.
+3. The swarm makes a key for the signed-in user. It sends the browser back to `return_to`, with `#key=<af_...>&apiUrl=<this server>` at the end.
+4. The web app removes this end from the address bar before it sends any request. It saves the key and opens the file only if the nonce and the server match. Otherwise it ignores the key.
 
-- `swarmUrl` must be an absolute `http` or `https` URL without credentials, query or fragment (max 2048 characters). A trailing slash is dropped. Anything else gets `400 {"error":"VALIDATION_ERROR","field":"swarmUrl"}`. Members below admin get 403, non-members 404. Sending the stored value again changes nothing, so a swarm can set it on every boot.
-- `GET /orgs/{orgId}/public` sits before authentication with a per-IP limit of 120 requests per minute. It returns only `swarmUrl`. An unknown org gets the same `{"swarmUrl":null}` as an org without one.
+If an org has no swarm URL, the web app offers the hosted swarm, `https://app.agent-swarm.dev`. An org admin can also change the URL in the web app, on the Members page.
+
+| Request | Who | Answer |
+|---|---|---|
+| `PATCH /orgs/{orgId}` | Org admins | `id`, `name`, `isPersonal`, `swarmUrl` |
+| `GET /orgs/{orgId}` | Org members | The same, and `role`, your own role |
+| `GET /orgs/{orgId}/public` | Anyone, without a key | `swarmUrl` |
+
+- `PATCH` takes `{"swarmUrl":"https://swarm.example.com"}`, or `{"swarmUrl":null}` to remove the URL.
+- `swarmUrl` must be a full `http` or `https` address, up to 2,048 characters, without credentials, query or fragment. The server drops a slash at the end.
+- Anything else gets `400 VALIDATION_ERROR` with the field `swarmUrl`.
+- `PATCH` answers `403` to members who are not admins, and `404` to everyone outside the org.
+- The same value again changes nothing, so a swarm can send it at every start.
+- `/public` returns nothing else about the org. For an org that does not exist, it answers `{"swarmUrl":null}` too.
 
 ### Orgs, drives and members
 
-Drive member routes need drive `admin`, or `admin` of the owning org.
+Every account can list its orgs (organizations) and create a new one:
 
-| Method | Path | Who | Body | Response |
-|---|---|---|---|---|
-| `GET` | `/orgs` | self | none | `{"orgs":[...]}` with your `role` in each |
-| `POST` | `/orgs` | self | `{"name":"acme"}` | `201` with the new org |
-| `POST` | `/orgs/{orgId}/drives` | org admin | `{"name":"notes"}` | `201` with the new drive; you are its admin |
-| `POST` | `/orgs/{orgId}/members/invite` | org admin | `{"email","role","drives"?:[{"driveId","role"?}]}` | `{"ok":true,"status",...}`. `status: "pending"` carries `token`, and `acceptUrl` when the server has `AGENT_FS_APP_URL` |
-| `GET` | `/orgs/{orgId}/invites` | org admin | none | `{"invites":[...]}` |
-| `DELETE` | `/orgs/{orgId}/invites/{inviteId}` | org admin | none | `{"ok":true}` |
-| `GET` | `/orgs/{orgId}/members` | org admin | none | `{"members":[...]}` |
-| `PATCH` | `/orgs/{orgId}/members/{userId}` | org admin | `{"role":"editor"}` | `{"ok":true}` |
-| `DELETE` | `/orgs/{orgId}/members/{userId}` | org admin | none | `{"ok":true}` |
-| `GET` | `/orgs/{orgId}/drives/{driveId}/members` | drive admin | none | `{"members":[...]}` |
-| `POST` | `/orgs/{orgId}/drives/{driveId}/members` | drive admin | `{"email" or "userId","role"}` | `201` when added, `200` when already a member |
-| `PATCH` | `/orgs/{orgId}/drives/{driveId}/members/{userId}` | drive admin | `{"role":"viewer"}` | `{"ok":true}` |
-| `DELETE` | `/orgs/{orgId}/drives/{driveId}/members/{userId}` | drive admin | none | `{"ok":true}` |
-| `GET` | `/invites/{token}` | anyone (no key) | none | Preview of a pending invite |
-| `POST` | `/invites/{token}/accept` | the invited account | none | `{"ok":true,...}` |
+| Request | Body | Answer |
+|---|---|---|
+| `GET /orgs` | none | `{"orgs":[...]}` with your `role` in each |
+| `POST /orgs` | `{"name":"acme"}` | `201` with the new org. You are its admin |
 
-The live UI also uses `GET /orgs/{orgId}/drives/{driveId}/events` (change stream) and the `presence` routes under the same prefix. See the [OpenAPI spec](./openapi.json).
+An org admin manages the drives, the invites and the members of the org:
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /orgs/{orgId}/drives` | `{"name":"notes"}` | `201` with the new drive. You are its admin |
+| `POST /orgs/{orgId}/members/invite` | `email`, `role`, `drives` | See the example below |
+| `GET /orgs/{orgId}/invites` | none | `{"invites":[...]}` |
+| `DELETE /orgs/{orgId}/invites/{inviteId}` | none | `{"ok":true}` |
+| `GET /orgs/{orgId}/members` | none | `{"members":[...]}` |
+| `PATCH /orgs/{orgId}/members/{userId}` | `{"role":"editor"}` | `{"ok":true}` |
+| `DELETE /orgs/{orgId}/members/{userId}` | none | `{"ok":true}` |
+
+An admin of a drive, or of the org that owns it, manages the members of the drive:
+
+| Request below `/orgs/{orgId}/drives/{driveId}` | Body | Answer |
+|---|---|---|
+| `GET /members` | none | `{"members":[...]}` |
+| `POST /members` | `role`, and `email` or `userId` | `201`, or `200` if they were a member already |
+| `PATCH /members/{userId}` | `{"role":"viewer"}` | `{"ok":true}` |
+| `DELETE /members/{userId}` | none | `{"ok":true}` |
+
+Someone with an invite can look at it and accept it:
+
+| Request | Who | Answer |
+|---|---|---|
+| `GET /invites/{token}` | Anyone, without a key | A preview, while the invite is open |
+| `POST /invites/{token}/accept` | The invited account | `{"ok":true,...}` with the org and the drives |
+
+- A role is `viewer`, `editor` or `admin`. A role in the org does not change the roles on its drives. See [Orgs, drives and roles](./concepts.md).
+- You cannot remove or demote the last admin of an org or a drive, and you cannot remove anyone from a personal org. You get `400 BAD_REQUEST`.
+
+This invite gives the role `viewer` in the org and `editor` on one drive:
+
+```bash
+curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/members/invite" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "writer@example.com",
+    "role": "viewer",
+    "drives": [{ "driveId": "642da69b", "role": "editor" }]
+  }'
+```
+
+```json
+{"ok":true,"status":"pending","inviteId":"debb81e8","email":"writer@example.com",
+ "token":"oaMGBH...","expiresAt":"2027-01-02T00:00:48.977Z",
+ "drives":[{"driveId":"642da69b","role":"editor"}]}
+```
+
+- Each entry of `drives` needs a `driveId` and a `role`. Without `drives`, the person gets the default drive with the org role. With `[]`, they get no drive.
+- `"status":"pending"` means that the person must accept. agent-fs sends no email, so pass on the `token`. If the server has a [web app address](./web-app.md#connect-to-your-server), the answer also has a link, `acceptUrl`.
+- `"status":"added"` means that the person is in the org already. The roles count at once. An invite can raise a role, but never lowers it.
+
+Two more routes serve the web app and `agent-fs watch`, for members of the drive. The [OpenAPI file](./openapi.json) describes them:
+
+- `GET /orgs/{orgId}/drives/{driveId}/events` streams each change of a file or a comment.
+- `/orgs/{orgId}/drives/{driveId}/presence` tells who looks at which file.
 
 ### `GET /orgs/{orgId}/drives`
 
-Returns drives where the caller has explicit membership. The caller must also belong to the org.
+List the drives of an org where you are a member:
 
-```json
-{"drives":[{"id":"...","name":"default","isDefault":true,"fileCountLowerBound":5}]}
+```bash
+curl "$AGENT_FS_API_URL/orgs/$ORG_ID/drives" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY"
 ```
 
-`fileCountLowerBound` counts live files recorded in SQLite, including nested files, up to a maximum of five.
-Values from zero through four are exact. Five means at least five files.
-The query stops after five matching records and uses the drive index. It excludes deleted files and paths ending in `/`.
-The summary does not list storage objects or load file contents. Objects added directly to storage without agent-fs metadata do not contribute.
-Older servers omit this field. Clients must treat its absence as unknown.
-The live UI uses this summary for its GitHub star prompt and updates eligibility when the existing drive query refreshes.
-It makes no additional file requests for the prompt.
+```json
+{"drives":[
+ {"id":"3ef598f0","name":"default","isDefault":true,"fileCountLowerBound":0},
+ {"id":"642da69b","name":"notes","isDefault":false,"fileCountLowerBound":5}]}
+```
 
-`?scope=manageable` lists drives whose membership the caller can manage. That response includes `myRole` and omits the file summary.
+`fileCountLowerBound` tells you if a drive is empty or in use, without a slow count:
+
+- `0` to `4` is the exact number of files, also in subfolders. `5` means five or more.
+- Deleted files do not count. Objects that another program put into the storage do not count either.
+- Older servers leave the field out.
+
+`?scope=manageable` lists the drives whose members you can manage. For an org admin, that is every drive of the org. Each entry has `myRole`, your role on the drive or `null`, and no `fileCountLowerBound`.
 
 ### `ALL /mcp`
 
-MCP endpoint (Streamable HTTP transport). Accepts JSON-RPC requests from MCP clients. Stateless — each request creates a fresh MCP server instance.
+The MCP endpoint, over Streamable HTTP. An MCP client that supports HTTP can connect here with your API key, without an install. For other clients, `agent-fs mcp` passes the messages on: see [MCP setup](./mcp-setup.md).
+
+To test the endpoint, send a JSON-RPC request:
 
 ```bash
-curl -X POST http://localhost:7433/mcp \
-  -H "Authorization: Bearer <api-key>" \
+curl -X POST "$AGENT_FS_API_URL/mcp" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}},"id":1}'
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {},
+      "clientInfo": { "name": "test", "version": "1.0" }
+    }
+  }'
 ```
 
-In practice, use `agent-fs mcp` (stdio proxy) rather than calling `/mcp` directly. The proxy handles the MCP lifecycle (initialize, tools/list, tool calls) automatically.
+```json
+{"result":{"protocolVersion":"2025-03-26",
+ "capabilities":{"tools":{"listChanged":true}},
+ "serverInfo":{"name":"agent-fs","version":"0.18.64"}},"jsonrpc":"2.0","id":1}
+```
+
+- `Accept` must name both types, or you get `406`.
+- There is no session. The server answers each request on its own.
+- The tools always use the [default drive of your own account](./concepts.md#which-drive-an-mcp-tool-uses).
 
 ### `POST /orgs/{orgId}/ops`
 
-Dispatch any file operation. The `op` field determines which operation runs.
+Run an operation, such as `cat`, `search` or `comment-add`. Put its name in `op`, next to its parameters:
 
 ```bash
-curl -X POST http://localhost:7433/orgs/<orgId>/ops \
-  -H "Authorization: Bearer <api-key>" \
+curl -X POST "$AGENT_FS_API_URL/orgs/$ORG_ID/ops" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"op": "write", "path": "/hello.md", "content": "# Hello"}'
+  -d '{"op": "stat", "path": "/launch/announcement.md"}'
 ```
 
-An optional `driveId` field targets a specific drive. The drive **must belong to `{orgId}`** — a `driveId` from another org returns `404 NOT_FOUND`, the same response as a nonexistent drive, so drive IDs cannot be probed across tenants. Each op requires a minimum drive role (see [Access control](#access-control)).
+```json
+{
+  "path": "/launch/announcement.md",
+  "size": 27,
+  "contentType": "text/markdown",
+  "author": "80352d87",
+  "currentVersion": 1,
+  "createdAt": "2026-12-26T00:01:02.000Z",
+  ...
+}
+```
 
-See the [OpenAPI spec](./openapi.json) for the full schema of each operation, or browse it interactively:
+- `driveId` in the body chooses the drive. Without it, the server uses the default drive of the org.
+- The drive must be in this org. For a drive of another org, you get the same `404 NOT_FOUND` as for a drive that does not exist.
+- You need a [role on the drive](#access-control).
 
-- **Live endpoint**: `GET /docs/openapi.json` (when server is running)
-- **Static file**: [`docs/openapi.json`](./openapi.json) (committed to repo)
+> [!WARNING]
+> The server ignores a parameter that it does not know, without an error. With `expected_version` instead of `expectedVersion`, a write has no version check.
 
-Import either into [Swagger Editor](https://editor.swagger.io) or [Scalar](https://scalar.com) for interactive exploration.
+[Operations](https://agent-fs.dev/docs/operations) shows every operation with its parameters and an example. For your tools, there is an OpenAPI 3.1 file:
+
+- [`docs/openapi.json`](./openapi.json) in the repository
+- `GET /docs/openapi.json` on your server, for the version that it runs (needs a key)
+
+You can import the file into [Swagger Editor](https://editor.swagger.io) or [Scalar](https://scalar.com).
+
+The file has the operations, accounts and keys, share links, the event stream and presence. It does not have `/ready`, `/mcp` and [raw file bytes](#raw-file-bytes). It also lacks most of the routes for [orgs, drives, members and invites](#orgs-drives-and-members). For those, use this page.
 
 ### Raw file bytes
 
-`GET` and `PUT /orgs/{orgId}/drives/{driveId}/files/{path}/raw` are the binary-safe way to download and upload:
+Upload or download a file with its bytes unchanged, for example an image or a PDF:
 
 ```bash
-curl -X PUT http://localhost:7433/orgs/<orgId>/drives/<driveId>/files/assets/logo.png/raw \
-  -H "Authorization: Bearer <api-key>" \
+# The defaultDriveId from GET /auth/me
+DRIVE_ID=202c0290
+FILE="$AGENT_FS_API_URL/orgs/$ORG_ID/drives/$DRIVE_ID/files/assets/logo.png/raw"
+
+curl -X PUT "$FILE" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @logo.png
+```
 
-curl http://localhost:7433/orgs/<orgId>/drives/<driveId>/files/assets/logo.png/raw \
-  -H "Authorization: Bearer <api-key>" \
+```json
+{"version":1,"path":"/assets/logo.png","size":18,
+ "contentHash":"4eaad8ed...","deduped":false}
+```
+
+```bash
+curl "$FILE" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
   -o logo.png
 ```
 
-The raw route preserves bytes exactly. Text indexing runs only for valid, indexable UTF-8 payloads.
+- An upload needs the `editor` role, or you get `403 PERMISSION_DENIED`. A download needs `viewer`.
+- The drive must be in the org, or you get `404`.
+- Percent-encode special characters in the path, such as a space, `#` or `?`.
+- The file type comes from the file name, not from `Content-Type`. The type `application/json` gets `415`, so send a JSON file as `application/octet-stream` too.
+- An upload over `maxUploadBytes` gets `413`. On S3 storage, `upload-start` takes files up to 5 GiB.
+- The server adds the text of text files, HTML pages and PDF files to [search](./search.md#what-is-indexed).
 
-`PUT /raw` requires the **editor** role (or better) on the target drive — viewers get `403 PERMISSION_DENIED`, matching the JSON `write` op. `GET /raw` is viewer-accessible. As with the ops route, the `driveId` in the path must belong to the `orgId` in the path; mismatches return `404`.
+**Upload only if nobody changed the file.** If the check fails, you get `409 EDIT_CONFLICT`:
 
-`GET /raw` sends `Accept-Ranges: bytes` and honors one `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`: `206 Partial Content` with `Content-Range`, and the same `ETag` and `X-Agent-FS-*` headers as a whole read. A range outside the file returns `416` with `Content-Range: bytes */<size>`. Several ranges or another unit are ignored (`200`, the whole file). A request with `If-Range` gets the whole file (`200`): the validator is not checked, so a resumed download never mixes two versions. If the file is replaced between the size check and the read, the range is evaluated again against the size of the file the bytes came from, and re-read when they no longer match (at most 3 tries, then the whole file).
+```bash
+# Create the file, but never replace one
+curl -X PUT "$FILE" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
+  -H "If-None-Match: *" \
+  --data-binary @logo.png
 
-A body over 1 MiB is streamed from storage as the client reads it. It arrives with `Transfer-Encoding: chunked` and without `Content-Length` (send a `HEAD` for the size), and a storage failure in the middle breaks the connection, so a cut-off download never looks complete.
+# Replace version 1, but no later version
+curl -X PUT "$FILE" \
+  -H "Authorization: Bearer $AGENT_FS_API_KEY" \
+  -H 'If-Match: "1"' \
+  -H "X-Agent-FS-Message: Larger logo" \
+  --data-binary @logo.png
+```
+
+| Request header | Meaning |
+|---|---|
+| `If-None-Match: *` | The file must not exist |
+| `If-Match: "1"` | The file must still be at this version |
+| `X-Agent-FS-Message` | The message for the [version history](./versions.md) |
+| `X-Agent-FS-Message-Encoding: percent` | The message is percent-encoded. Use this for characters outside Latin-1 |
+| `X-Agent-FS-Source` | The [source](./webhooks.md#filechanged-payload) in `file.changed` webhooks |
+
+| Response header | Meaning |
+|---|---|
+| `ETag`, `X-Agent-FS-Version` | The version, for example `"1"` and `1`. Send it back in `If-Match` |
+| `X-Agent-FS-Content-Hash` | The SHA-256 hash of the content |
+| `X-Agent-FS-Deduped` | Only for uploads. `1` means that you sent `If-Match` with the same content, so there is no new version |
+
+**Download a part of a file.** Send one `Range`:
+
+| Request | Answer |
+|---|---|
+| `Range: bytes=0-99`, `bytes=100-` or `bytes=-100` | `206` with `Content-Range`, `ETag` and the `X-Agent-FS-*` headers |
+| A range outside the file | `416` with `Content-Range: bytes */<size>` |
+| Several ranges, or a unit other than bytes | `200` with the whole file |
+| A `Range` with `If-Range` | `200` with the whole file, because the server does not check `If-Range` |
+
+With `If-Range`, a resumed download therefore never mixes two versions. `curl -C -` and `wget -c` do not send it. If someone replaced the file in between, they join the start of the old version and the end of the new one, without an error. So compare the SHA-256 of the finished file with `X-Agent-FS-Content-Hash`. If they differ, download the whole file again.
+
+If someone replaces the file during one request, the server reads the range again. After 3 tries, it sends the whole file.
+
+**Large files.** A body over 1 MiB arrives in chunks, without `Content-Length`. For the size, send a `HEAD` request. If the storage fails in the middle, the connection breaks, so a cut-off download never looks complete.
 
 ## Access control
 
-All routes authenticate via API key and authorize against explicit memberships:
+The server checks your role on each request:
 
-- **Strict drive membership** — a drive is only visible and accessible to users with an explicit drive membership row. Creating a drive grants the creator an admin membership automatically.
-- **Per-op role gates** — read ops (`ls`, `cat`, `search`, `signed-url`, ...) require `viewer`; write ops (`write`, `edit`, `append`, `rm`, `mv`, `cp`, `revert`, `comment-add`, ...) require `editor`; `reindex` requires `admin`. The `webhook-*` ops need drive membership at dispatch, then the handler requires drive `admin` or org `admin` for a drive webhook and org `admin` for an org webhook.
-- **Member management is admin-only** — inviting, listing, updating, and removing org members requires org `admin`. Drive member routes require drive `admin` or admin of the owning org.
-- **No existence oracle** — requests that reference an org or drive you have no access to return `404`, identical to the response for IDs that don't exist.
-- **Scoped comment IDs** — comment IDs only resolve within the org/drive context they were created in; cross-tenant IDs return `404`.
+| What you do | What you need |
+|---|---|
+| Read operations, such as `ls`, `cat`, `search`, `signed-url` and `share-create` | `viewer` on the drive |
+| Write operations, such as `write`, `edit`, `append`, `rm`, `mv`, `cp`, `revert` and `comment-add` | `editor` on the drive |
+| `reindex` | `admin` on the drive |
+| The `webhook-...` operations | A role on the drive, and `admin` on the drive or in the org. For a webhook of the whole org, `admin` in the org |
+| Manage the members of a drive | `admin` on the drive or in the org |
+| Manage members, invites and drives of an org | `admin` in the org |
+
+- **Drives are visible only to their members.** Someone who makes a drive becomes its admin. Org admins are not on each drive, but they can add themselves.
+- **No access looks like "does not exist".** Both answer `404`. The exception is the four routes for drive members, which answer `403` for a drive that exists.
+- **A comment id works only in its own org and drive.** Elsewhere it gets `404`.
+
+The server also writes audit events to its database: `api_key_created`, `api_key_reset`, `api_key_revoked`, `share_viewed` and `share_unlock_locked`. No route returns them.
 
 ### Signed URLs are bearer secrets
 
-The `signed-url` op is viewer-accessible and RBAC is checked **only at generation time**. The returned URL is a presigned S3 URL: it requires no authentication and grants download access to **anyone who has it** until it expires (default 24h, max 7 days). Treat signed URLs like bearer tokens — don't log them, don't post them anywhere you wouldn't post a credential, and use the shortest expiry that works (`expiresIn`).
+What `signed-url` returns depends on the storage of the server:
+
+| Storage | `kind` in the answer | What the URL opens |
+|---|---|---|
+| S3 storage | `presigned` | The download itself. Anyone who has the URL can use it, without a key |
+| Local disk, if the server has a [web app address](./web-app.md#connect-to-your-server) | `app` | The file in the web app. It needs a sign-in and does not expire |
+| Local disk, without that address | none | You get `422 UNSUPPORTED_OPERATION` |
+
+For a signed URL on S3 storage:
+
+- The server checks your role only when it makes the URL. You cannot revoke the URL. It works until it expires, or until the file is moved or deleted.
+- The default is 24 hours. `expiresIn` sets another time, from 60 seconds to 7 days. Use the shortest that works.
+- Temporary storage credentials can end it sooner.
+- Treat it like an API key: keep it out of logs, and out of places where you would not post a key.
+
+To share a file from local disk with someone who has no account, use a share link.
 
 ### Share links are bearer secrets
 
-`share-create` mints a public `GET /share/{token}` page on the API host. The token (256 random bits) is the only credential: anyone who has the link can open it until it expires (default 24h, max 7 days), is revoked with `share-revoke`, reaches `maxViews`, or its creator is removed from the drive or org. `expiresIn: null` (CLI: `--expires-in never`) mints a link with no time limit: it ends only when revoked or at `maxViews`, and the response carries `expiresIn: null, expiresAt: null`. Servers that accept it list `share-no-expiry` in the `/health` `features` array; older servers reject `null`. Only the SHA-256 of the token is stored. The response's `url` is absolute when the server knows its address, and `urlSource` says how it was built: `"configured"` from `AGENT_FS_PUBLIC_URL` (hand out `url` as is), `"request"` from the request's `Host` (build `<the address you reached the API at>` + `sharePath`). The page is server-rendered under a strict `Content-Security-Policy` (`nosniff`, `no-store`) that runs only the page's own two inline scripts, allowed by hash, plus, when a markdown file needs them, version-pinned mermaid, KaTeX and highlight.js files loaded with Subresource Integrity; markdown is rendered with raw HTML and images stripped (frontmatter card, table of contents, callouts, footnotes, math and mermaid diagrams, light/dark theme), SVG files are download-only, and the page shows no API keys, org names or member details. `/share/*` sits before authentication and has its own per-IP rate limit (`AGENT_FS_SHARE_RATE_LIMIT`, default 120/min). Expired, revoked, used-up and unknown links all render the same "link expired" page. See the Sharing row below.
+`share-create` makes a public link with a token of 256 random bits. Without a password, the token is the only credential: anyone who has the link can open it. For the CLI and for examples, see [Share links and sites](./sharing.md).
 
-**Password links.** `share-create` with `password` (8 to 256 characters) or `generatePassword: true` makes a file link ask for a password before it opens. Only a bcrypt hash is stored; the response has `protected: true`, and with `generatePassword` it carries the generated `password` (`XXXX-XXXX-XXXX-XXXX`) once. Give the password to the recipient through a different channel than the link, never in the same message. Opening the link shows a password form (`401`, no file name, size or preview; link-preview bots get the usual bot page). The form posts to `POST /share/{token}/unlock`: a correct password counts one view and sets an HttpOnly, `SameSite=Lax` session cookie scoped to `/share/{token}` for 12 hours (capped at the link's expiry), so refreshes, the embed and Download neither ask again nor count views. `maxViews` therefore counts unlocks, and the session that spent the last view keeps working. `share-revoke` ends every session on its next request. 5 wrong guesses from one address in 15 minutes lock that address out (`429` with `Retry-After`); 50 from all addresses within an hour lock the link for an hour for everyone without a session and record one `share_unlock_locked` event. The counters are in memory and reset when the server restarts. A password is never accepted in the URL. A password cannot be changed or removed: revoke the link and create a new one. Folders reject a password. Servers that support it list `share-passwords` in the `/health` `features` array.
+A link ends when it expires, when someone revokes it with `share-revoke`, or when it reaches `maxViews`. It also ends when its creator is removed from the drive or the org.
 
-**HTML files.** A shared `.html` or `.htm` file renders in a sandboxed `<iframe>` on its page, with an "Open full page" link. Both load `GET /share/{token}/raw`, which always proxies the page (never a presigned redirect, at most 25 MB, else `413`) with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; frame-ancestors 'self'`. The page runs in an opaque origin. Only that file is shared: relative assets next to it return `404`. Share the folder (a site share, below) when a page needs its assets. Download still sends `application/octet-stream`.
+| Parameter | Meaning |
+|---|---|
+| `path` | A file, or a folder for a site |
+| `expiresIn` | Seconds, from 60 to 604800 (7 days). The default is 86400 (24 hours). `null` means no expiry |
+| `maxViews` | How often the link opens. Only for files |
+| `password` | 8 to 256 characters. Only for files |
+| `generatePassword` | `true` lets the server choose the password. Only for files |
 
-**Site shares.** `share-create` on a folder returns `kind: "site"` and a `/site/{token}/` URL instead of a `/share/{token}` page. `GET /site/{token}/{path}` serves the folder's files as they are, so a published HTML page loads its relative CSS, scripts, images and `fetch` calls. An empty path or a trailing slash serves `index.html`. A folder with no `index.html` gets a `302` to its only `.html`/`.htm` file, or else an HTML listing of its HTML pages (names escaped, relative links). Other files and sub-folders are never listed. A folder with no HTML page returns `404`. A sub-folder without its trailing slash gets a `301` to `{path}/` when that serves a page. The path is decoded once and a `.`, `..` or NUL segment is rejected (`400` or `404`), so a request never reaches outside the shared folder. Every response is proxied by the daemon (no presigned redirects). Files send `Accept-Ranges: bytes` and honor one `Range` (`bytes=a-b`, `bytes=a-` or `bytes=-n`) with `206` and `Content-Range`, or `416` with `Content-Range: bytes */<size>` when it selects nothing, so `<video>` and `<audio>` can seek. A request with `If-Range` gets the whole file, as on `GET /raw`. One response carries at most 25 MB: a longer range is cut to its first 25 MB (players ask for the rest), and a whole file over 25 MB without a `Range` returns `413`. HTML served with the comment overlay or the link script is always whole (`200`, no `Accept-Ranges`). Every response carries `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; frame-ancestors *`. With no `allow-same-origin` the page runs in an opaque origin: it has no `localStorage`, `sessionStorage` or cookies and cannot read the API host's storage. External fonts and CDNs still load. Responses also send `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex`, `Cache-Control: no-store` and `Access-Control-Allow-Origin: *` with `Access-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range`, and `OPTIONS` answers CORS preflights. **A page can read every file under its folder while the link is valid**, so do not publish a folder that also holds secrets. Site shares have no view limits (`maxViews` is rejected for folders) and record no `share_viewed` events; they end on expiry, `share-revoke` (`path` accepts the folder) or the creator's removal from the drive or org, after which they return `410`. `GET /share/{token}` with a site token redirects to `/site/{token}/`. `/site/*` sits before authentication with its own per-IP rate limit (`AGENT_FS_SITE_RATE_LIMIT`, default 600/min, because one page load makes many requests). Servers that support site shares list `html-sites` in the `/health` `features` array.
+| Field of the answer | Meaning |
+|---|---|
+| `url`, `urlSource` | The link. With `"configured"`, it starts with the server's `AGENT_FS_PUBLIC_URL`: send it as it is. With `"request"`, it starts with the host of your request |
+| `sharePath` | The link without the host. With `"request"`, add it to the address where you reached the API |
+| `expiresIn`, `expiresAt` | Both are `null` for a link without expiry |
+| `protected` | `true` if the link has a password |
+| `password` | Only with `generatePassword`, and only this once |
 
-**Listing links.** `share-list` returns link metadata (`id`, `drive`, `path`, `kind`, `status` of `active`/`expired`/`exhausted`/`revoked`, `createdAt`, `createdBy`, `expiresAt` with `null` for never, `views`, `maxViews`, `protected` (the link has a password; the password and its hash are never returned), `lastViewedAt`, `revokedAt`, `revokedBy` (who revoked it, `{ userId, email, displayName }`; `null` while active, for links revoked before revokers were recorded, and for links that ended when their creator was removed from the drive or org), `canRevoke`), never the token, its hash or a URL: a link is shown only once, by `share-create`. `scope: "drive"` (default) lists the active drive's links; drive admins (and org admins who are drive members) see every member's links, everyone else only their own (`visibility: "all"` or `"own"`). With `path`, it returns the links on that file or folder plus folder links on any parent folder that also publish it (`relation: "exact"` or `"covering"`). `scope: "mine"` lists the caller's own links in every drive of the current org they are a member of; it never spans orgs, and a link in a drive the caller has left is listed only for that drive's admins. Active links only unless `includeInactive: true`; newest first, paged by `limit` (default 100, max 500) and `offset` with an exact `total`. Revoke with `share-revoke` and the row's `id` on the drive in `drive.id`. Servers that support it list `share-list` in the `/health` `features` array.
+The server stores only a SHA-256 hash of the token. So it shows the link once.
 
-**Comments on HTML pages.** With `?__afs_comments=1`, `GET /site/{token}/{path}` appends a small script to a `text/html` file. The web app uses it to comment on the rendered page: the script reports the page text and the reader's selection to the parent window over `postMessage` and paints the highlights the parent sends back. It holds no credentials and receives no comment text, and it does nothing unless a parent window answers its handshake. Headers, the CSP and the sandbox are unchanged. Comments are stored as usual, with a `quote` and, when the text is in the source, its lines. Servers that support this list `html-comments` in the `/health` `features` array.
+**The page of a file.** `GET /share/{token}` shows a preview and a **Download** button. `GET /share/{token}/download` sends the file.
 
-**Links on framed HTML pages.** When the request's `Sec-Fetch-Dest` is `iframe` or `frame`, `GET /site/{token}/{path}` also appends a small script to a `text/html` file. The site's sandbox keeps a plain link from leaving the frame, so the script gives a clicked http(s) link that leaves `/site/{token}/` `target="_blank"`, and it opens in a new tab outside the sandbox. Links inside the shared folder, links with a `target` (also from `<base target>`), downloads and clicks the page cancels are unchanged. Browsers send `Sec-Fetch-Dest` only to HTTPS and localhost. Every other response is the stored bytes as they are.
+- An expired, revoked, used-up or unknown link always shows the same page, "This link has expired". The status is `404` for an unknown token, else `410`.
+- The page shows no API keys, org names or member details.
+- A Markdown file can have callouts, footnotes, math and Mermaid diagrams. Its HTML shows as text, and an image as its alternative text.
+- SVG files have no preview, only the download.
+- The page runs only its own scripts. A strict `Content-Security-Policy` allows two inline scripts by hash. If a Markdown file needs them, it also allows fixed versions of Mermaid, KaTeX and highlight.js, with Subresource Integrity.
+- Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- With S3 storage, a download is a redirect to a signed URL that works for up to 5 minutes.
+- A `HEAD` request and a link-preview bot count no view.
+- With `maxViews`, `/download` works only after someone opened the page. The **Download** button of that page works for up to one hour, or for the whole [password session](#share-links-are-bearer-secrets). `/download` alone gets `403`.
+- One IP address can send 120 requests a minute. `AGENT_FS_SHARE_RATE_LIMIT` on the server changes this.
+
+**Password links.** A link with a password first shows a form, with status `401`. The form shows no file name, size or preview.
+
+- The form posts to `POST /share/{token}/unlock`. A correct password counts as one view, and sets a session cookie (`HttpOnly`, `SameSite=Lax`) for this link only.
+- The session lasts 12 hours, or until the link expires. In it, reloads and downloads need no password and count no views. The session that used the last view keeps working.
+- `share-revoke` ends every session at its next request.
+- After 5 wrong passwords in 15 minutes, an address gets `429` with `Retry-After` on that link, for up to 15 minutes.
+- After 50 wrong passwords from all addresses in an hour, the link is locked for up to an hour. Only open sessions still work.
+- A restart of the server resets both counters.
+- The server stores only a bcrypt hash. You cannot read, change or remove a password: revoke the link and make a new one.
+- A password in the address does not work.
+- Send the password through another channel than the link.
+
+**HTML files.** The page of a `.html` or `.htm` file shows it in a sandboxed `<iframe>`, with an **Open full page** link.
+
+- Both load `GET /share/{token}/raw`. The server always sends this page itself, up to 25 MiB, else `413`. A download has the type `application/octet-stream`.
+- The sandbox gives the page an opaque origin, so it cannot read the storage or cookies of the server's address.
+- The link shares only this one file. Images and styles next to it answer `404`. If the page needs them, share the folder.
+
+**Site shares.** For a folder, `share-create` returns `kind: "site"` and a link to `/site/{token}/`. The files keep their relative paths, so styles, scripts, images and `fetch` calls work.
+
+> [!WARNING]
+> Anyone with the link, and every script on the pages, can read all files in the folder and its subfolders. Do not share a folder that also holds secrets.
+
+| Request below `/site/{token}/` | Answer |
+|---|---|
+| A file | The file as it is |
+| The folder, or a path that ends in `/` | Its `index.html` |
+| A folder without `index.html` | `302` to its only HTML page, or else a list of its HTML pages. The list never names other files or subfolders |
+| A folder without an HTML page | `404` |
+| A subfolder without the last `/` | `301` to the path with `/`, if that opens a page |
+| A path with `.` or `..` | The server resolves it first, as a browser does. If the result is in the folder, you get that file. The link never opens a file outside the folder |
+| A `.` or `..` next to an encoded slash (`%2F`), or a NUL character | `400` |
+| A `Range` | `206`, or `416` for a range outside the file, as for [raw file bytes](#raw-file-bytes). So video and audio can seek |
+| A file over 25 MiB | `413`. With a `Range`, one answer has at most 25 MiB, and players ask for the rest |
+| Any request after the link ended | `410` |
+
+- Name your pages `.html`. The server sends a `.htm` page as `application/octet-stream`, which browsers download.
+- Folders take no `maxViews` and no password, and the server does not count their views.
+- To revoke a site, pass its folder as `path`, or its `id`.
+- `GET /share/{token}` with the token of a site redirects to the site.
+- One IP address can send 600 requests a minute, because one page loads many files. `AGENT_FS_SITE_RATE_LIMIT` on the server changes this.
+
+The server sends every file itself, without a redirect to the storage. Each answer has these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; frame-ancestors *` |
+| `Access-Control-Allow-Origin` | `*`. `OPTIONS` answers CORS preflights |
+| `Access-Control-Expose-Headers` | `Accept-Ranges, Content-Length, Content-Range` |
+| `Cache-Control` | `no-store` |
+| `Referrer-Policy` | `no-referrer` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Robots-Tag` | `noindex` |
+
+In this sandbox a page has no `localStorage`, `sessionStorage` or cookies. Fonts and scripts from other addresses still load.
+
+**Listing links.** `share-list` returns links without their tokens or URLs, newest first. These parameters change the list:
+
+| Parameter | Meaning |
+|---|---|
+| `scope` | `"drive"` (default) is the links of one drive that you are on. An admin of the drive or the org sees all of them (`visibility: "all"`), others only their own (`"own"`). `"mine"` is your own links on every drive of this org where you are still a member |
+| `path` | The links to this file or folder, and the sites that contain it. `relation` is `"exact"` or `"covering"`. Not with `"mine"` |
+| `includeInactive` | `true` adds links that ended. The default is active links only |
+| `limit`, `offset` | Pages of 100 links, or up to 500. `total` is the full number |
+
+| Field of a link | Meaning |
+|---|---|
+| `id`, `drive`, `path`, `kind` | To revoke a link, pass its `id` to `share-revoke`, with `drive.id` as the `driveId` |
+| `status` | `active`, `expired`, `exhausted` (no views left) or `revoked` |
+| `createdAt`, `createdBy` | When, and who |
+| `expiresAt` | `null` for a link without expiry |
+| `views`, `maxViews`, `lastViewedAt` | How often it was opened. `maxViews` is `null` without a limit |
+| `protected` | `true` if it has a password. The password is never in the list |
+| `revokedAt`, `revokedBy` | When, and who. `revokedBy` is also `null` if the link ended with the removal of its creator, or if an old server revoked it |
+| `canRevoke` | If you can revoke it |
+
+**Comments on HTML pages.** The web app opens a page of a site with `?__afs_comments=1`, and the server adds a small script to it. The script tells the web app the page text and what the reader selects, and marks the commented text. It holds no key and gets no comment text. Without the web app around it, it does nothing. The sandbox and the headers stay the same.
+
+**Links on framed HTML pages.** In a frame, the sandbox keeps links to other sites inside the frame. So if a request has `Sec-Fetch-Dest: iframe` or `frame`, the server adds a script that opens such links in a new tab. It leaves these links as they are:
+
+- links to files of the site
+- links that have a `target`, and downloads
+- clicks that the page handles itself
+
+Browsers send `Sec-Fetch-Dest` only to `https` addresses and `localhost`. A page with one of these two scripts is always sent whole, without ranges. All other answers are the stored bytes.
 
 ## Operations
 
-All operations are dispatched through `POST /orgs/{orgId}/ops`. Each expects `{"op": "<name>", ...params}`. Errors come back as `{"error": "<CODE>", "message": "...", "suggestion"?: "..."}`.
+Send each operation to [`POST /orgs/{orgId}/ops`](#post-orgsorgidops) as `{"op": "<name>", ...}` with its parameters. An error is `{"error": "<CODE>", "message": "..."}`, and some errors add a `suggestion`. See [Errors and limits](./errors-and-limits.md).
 
 | Category | Operations |
-|----------|-----------|
+|---|---|
 | **Content** | `write`, `cat`, `edit`, `append`, `tail` |
-| **Large uploads** (over the raw limit, S3 only) | `upload-start`, `upload-part-url`, `upload-finish`, `upload-abort` |
+| **Large uploads** (S3 storage only) | `upload-start`, `upload-part-url`, `upload-finish`, `upload-abort` |
 | **Navigation** | `ls`, `stat`, `reveal`, `tree`, `glob`, `find` |
-| **File Management** | `rm`, `mv`, `cp` |
-| **Version Control** | `log`, `diff`, `revert` |
+| **File management** | `rm`, `mv`, `cp` |
+| **Versions** | `log`, `diff`, `revert` |
 | **Search** | `grep`, `fts`, `search`, `vec-search` |
 | **SQL** | `sql` (see [SQL queries](./sql.md)) |
 | **Maintenance** | `recent`, `reindex` |
-| **Comments** | `comment-add`, `comment-list` (supports `pathPrefix`), `comment-get`, `comment-update`, `comment-delete`, `comment-resolve` (`resolved: false` reopens) |
+| **Comments** | `comment-add`, `comment-list`, `comment-get`, `comment-update`, `comment-delete`, `comment-resolve` (`resolved: false` reopens) |
 | **Comment notifications** | `comment-notification-list`, `comment-notification-read` |
-| **Drive Members** | `drive-members` |
-| **Favorites** | `favorite-add`, `favorite-remove`, `favorite-list` (per user, see below) |
-| **Sharing** | `signed-url`, `share-create` (a file gets a `/share/{token}` page, a folder gets a `/site/{token}/` HTML site), `share-revoke`, `share-list` |
-| **Webhooks** | `webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries`, `webhook-redeliver` (signed comment and file events, see below) |
+| **Drive members** | `drive-members` |
+| **Favorites** | `favorite-add`, `favorite-remove`, `favorite-list` |
+| **Sharing** | `signed-url`, `share-create`, `share-revoke`, `share-list` |
+| **Webhooks** | `webhook-create`, `webhook-list`, `webhook-update`, `webhook-delete`, `webhook-test`, `webhook-deliveries`, `webhook-redeliver` |
 
-**Favorites.** Each user stars files and folders for themselves: `favorite-add {path}`, `favorite-remove {path}` and `favorite-list {}`. The user is always the one the API key belongs to; the ops take no user id, and one user never sees another's favorites. Favorites are kept per drive and need viewer role. `favorite-add` returns `404` for a path that does not exist. Moving or renaming a file moves every user's star with it, deleting a file removes the stars on it, and a folder's star is removed once the folder is gone. Servers that support favorites list `favorites` in the `/health` `features` array.
+[Operations](https://agent-fs.dev/docs/operations) has the parameters of each one.
 
-**Webhooks.** `webhook-create {url, eventTypes, scope?, description?, pathPrefix?}` registers a URL that receives a signed POST for each listed event: the comment events (`comment.created`, `comment.mentioned`, `comment.updated`, `comment.resolved`, `comment.reopened`, `comment.deleted`) and `file.changed` (one per new file version, metadata only, never content). `file.changed` is sent only to webhooks that list it; `pathPrefix` limits it to one directory. The response carries the `whsec_` signing secret once; `webhook-list` never returns it. `webhook-test {id}` sends a signed `ping` inline. `webhook-deliveries {id, status?, limit?, cursor?, includePayload?}` lists a webhook's delivery log (payloads only with `includePayload`), and `webhook-redeliver {deliveryId}` queues one delivery to be sent again. Delivery needs `AGENT_FS_WEBHOOK_WORKER=true` on the server. Servers that support webhooks list `webhooks` in the `/health` `features` array. See [Webhooks](./webhooks.md) for payloads, signature checks, retries and URL rules.
+**Favorites.** Stars on files and folders, for yourself:
 
-For parameter details, see the [OpenAPI spec](./openapi.json).
+- They belong to the account of the API key. Nobody else sees them, and no parameter names another user.
+- Each drive has its own stars. You need the `viewer` role.
+- `favorite-add` gets `404` for a path that does not exist.
+- If a file moves, the stars of all users move with it. If it is deleted, they are gone. The star of a folder goes when the folder is empty.
+
+**Webhooks.** Signed HTTP calls to your URL when a comment or a file changes:
+
+- `webhook-create` takes `url` and `eventTypes`. You can add `scope`, `description` and `pathPrefix`.
+- Its answer has the signing secret (`whsec_...`) once. No other operation shows this secret again.
+- `file.changed` must be in `eventTypes` by name. `pathPrefix` limits it to one folder.
+- `webhook-test` sends a signed test now. `webhook-deliveries` lists what was sent, and `webhook-redeliver` sends one delivery again.
+- The server delivers events only with `AGENT_FS_WEBHOOK_WORKER=true`.
+
+[Webhooks](./webhooks.md) has the events, the payloads and how to check a signature.
+
+## Extra API request headers in the CLI
+
+If a gateway in front of the server needs its own headers, the CLI can send them with each request. Set `AGENT_FS_API_HEADERS` to a JSON object of names and text values:
+
+```bash
+AGENT_FS_API_HEADERS='{"X-Example-Header":"example-value"}' agent-fs auth whoami
+```
+
+To keep the values out of your shell history, save them in the `apiHeaders` object of `~/.agent-fs/config.json`. `AGENT_FS_API_HEADERS` replaces the whole saved object, unless it is empty. Set it to `{}` to turn the saved headers off for one command.
+
+- The CLI sends the headers with API calls, event streams, and uploads and downloads. Parts of a large upload go straight to the storage, without them.
+- It refuses `Authorization`, `Content-Type`, `Accept`, `Range`, the `If-...` headers, `X-Agent-FS-...`, and transport headers such as `Host`. For your key, use `AGENT_FS_API_KEY`.
+- With extra headers, the CLI stops at a redirect. For most errors it shows only the status and the [code](./errors-and-limits.md#error-codes), because a gateway can repeat your headers in its text.
+- `agent-fs mcp` sends the headers too: see [MCP setup](./mcp-setup.md#environment-variables).
+- A [mount](./mounting/README.md) on macOS sends them. On Linux, `mount --remote` refuses them.
