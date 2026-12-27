@@ -7,6 +7,7 @@ import { setDriveMember } from "../../identity/drives.js";
 import { dispatchOp, getOpDefinition } from "../index.js";
 import {
   consumeShareView,
+  endSharesOfDeletedFiles,
   authorizeShareBytes,
   capUrlTtlSeconds,
   extractShareToken,
@@ -674,5 +675,95 @@ describe("password links", () => {
     expect(await unlockShare(t.db, token, now)).toBeNull();
     expect(await authorizeShareBytes(t.db, token, opened.grant!.token, new Date(opened.grant!.expiresAt.getTime() + 1)))
       .toMatchObject({ ok: false });
+  });
+});
+
+describe("file links end with their file", () => {
+  const PATH = "/docs/hello.md";
+  const row = async (id: string) => (await t.db.select().from(schema.shares).where(eq(schema.shares.id, id)).get())!;
+  const stateOf = async (id: string) => getShareState(await row(id) as any);
+
+  for (const [name, op, params] of [
+    ["rm", "rm", { path: PATH }],
+    ["mv", "mv", { from: PATH, to: "/docs/moved.md" }],
+  ] as const) {
+    test(`${name} revokes the links of that file only`, async () => {
+      await dispatchOp(ctx, "write", { path: "/docs/other.md", content: "other" });
+      const file = await create({ expiresIn: null });
+      const other = await create({ path: "/docs/other.md" });
+      const folder = await create({ path: "/docs" });
+
+      await dispatchOp(ctx, op, params);
+
+      expect(await stateOf(file.id)).toBe("revoked");
+      expect((await row(file.id)).revokedBy).toBe(ctx.userId);
+      expect(await stateOf(other.id)).toBe("active");
+      expect(await stateOf(folder.id)).toBe("active");
+    });
+  }
+
+  test("a move onto a shared file replaces its content and keeps the link", async () => {
+    const link = await create();
+    await dispatchOp(ctx, "write", { path: "/docs/draft.md", content: "next" });
+    await dispatchOp(ctx, "mv", { from: "/docs/draft.md", to: PATH });
+    expect(await stateOf(link.id)).toBe("active");
+  });
+
+  test("the links end before the object goes, so a delete that fails after storage applied it leaves none", async () => {
+    const link = await create({ expiresIn: null });
+    const original = ctx.s3.deleteObject.bind(ctx.s3);
+    ctx.s3.deleteObject = async (key: string) => {
+      await original(key);
+      throw new Error("timed out");
+    };
+    try {
+      await expect(dispatchOp(ctx, "rm", { path: PATH })).rejects.toThrow("timed out");
+    } finally {
+      ctx.s3.deleteObject = original;
+    }
+    await dispatchOp(ctx, "write", { path: PATH, content: "a later file" });
+    expect(await stateOf(link.id)).toBe("revoked");
+  });
+
+  test("a link asked for while the file is being deleted is refused", async () => {
+    const original = ctx.s3.deleteObject.bind(ctx.s3);
+    let deleting!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { deleting = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.s3.deleteObject = async (key: string) => {
+      deleting();
+      await gate;
+      await original(key);
+    };
+    try {
+      const removed = dispatchOp(ctx, "rm", { path: PATH });
+      await started;
+      const link = create().then(() => "created", (err) => err.code);
+      // Time for a share-create that does not wait to store its link.
+      await Bun.sleep(20);
+      release();
+      await removed;
+      expect(await link).toBe("NOT_FOUND");
+      expect(await t.db.select().from(schema.shares).all()).toHaveLength(0);
+    } finally {
+      ctx.s3.deleteObject = original;
+    }
+  });
+
+  test("startup ends the links that an older release left on a deleted file", async () => {
+    await dispatchOp(ctx, "write", { path: "/docs/gone.md", content: "gone" });
+    const live = await create();
+    const folder = await create({ path: "/docs" });
+    const gone = await create({ path: "/docs/gone.md", expiresIn: null });
+    await dispatchOp(ctx, "rm", { path: "/docs/gone.md" });
+    // As the older release left it.
+    await t.db.update(schema.shares).set({ revokedAt: null, revokedBy: null }).where(eq(schema.shares.id, gone.id)).run();
+
+    expect(await endSharesOfDeletedFiles(t.db)).toBe(1);
+    expect(await stateOf(gone.id)).toBe("revoked");
+    expect(await stateOf(live.id)).toBe("active");
+    expect(await stateOf(folder.id)).toBe("active");
+    expect(await endSharesOfDeletedFiles(t.db)).toBe(0);
   });
 });

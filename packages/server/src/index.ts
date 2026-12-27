@@ -19,6 +19,7 @@ import {
   stopWebhookWorker,
   countEnabledWebhookSubscriptions,
   reconcileStorageIntents,
+  endSharesOfDeletedFiles,
   drainStorageIntents,
   bootStep,
   embeddingQueueDepth,
@@ -142,6 +143,9 @@ await bootStep("interrupted writes", () => Promise.race([
   reconcileStorageIntents({ db, s3, embeddingProvider }, { log: logIntent }),
   Bun.sleep(5_000),
 ]));
+// After the step above, which records deletes that a crash cut off.
+const endedShares = await bootStep("links of deleted files", () => endSharesOfDeletedFiles(db));
+if (endedShares > 0) console.log(`Revoked ${endedShares} share links whose file was deleted or moved`);
 // Ops that failed mid-way (a storage timeout that may still have landed) leave
 // their intent behind; settle those once they are a minute old.
 setInterval(() => {

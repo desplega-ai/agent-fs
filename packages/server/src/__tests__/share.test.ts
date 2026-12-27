@@ -450,13 +450,13 @@ describe("GET /share/:token — page", () => {
     expect(loc.searchParams.get("ct")).toBe("application/octet-stream");
   });
 
-  test("a deleted file shows 'unavailable' and does not spend a view", async () => {
+  test("a deleted file ends its link and does not spend a view", async () => {
     await write(h, "/notes/gone.txt", "bye");
     const s = await share(h, "/notes/gone.txt", { maxViews: 1 });
     await op(h, { op: "rm", path: "/notes/gone.txt" });
     const res = await get(h, s.sharePath);
-    expect(res.status).toBe(404);
-    expect(await res.text()).toContain("no longer available");
+    expect(res.status).toBe(410);
+    expect(await res.text()).toContain("its file was deleted or moved");
     expect((await shareRow(h, s.id)).views).toBe(0);
   });
 });

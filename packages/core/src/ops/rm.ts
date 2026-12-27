@@ -12,6 +12,7 @@ import { normalizePath } from "./paths.js";
 import { favoritesAfterRemove } from "./favorite.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
+import { endFileShares } from "./share.js";
 import { NotFoundError } from "../errors.js";
 
 /** True when a live file sits at `path`: a non-deleted row or a stored object. */
@@ -64,6 +65,8 @@ export async function rm(
     }
 
     return withStorageIntent(ctx, [{ path, op: "rm" }], async () => {
+      await endFileShares(ctx, path);
+
       // 1. Delete from S3 (creates delete marker if versioning enabled)
       await ctx.s3.deleteObject(s3Key);
 

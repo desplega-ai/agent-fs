@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { OpContext } from "./types.js";
@@ -7,6 +7,7 @@ import type { StorageAdapter } from "../storage/adapter.js";
 import { getS3Key } from "./versioning.js";
 import { assertPathInsideDrive, normalizePath, normalizePrefix } from "./paths.js";
 import { resolvePathKind } from "./path-kind.js";
+import { withPathLock } from "./path-lock.js";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../errors.js";
 import { getUserDriveRole, getUserOrgRole } from "../identity/rbac.js";
 
@@ -76,7 +77,7 @@ export interface ShareRecord {
   kind: ShareKind;
   /** {@link SHARE_NEVER_EXPIRES_AT} when `neverExpires`. */
   expiresAt: Date;
-  /** The link ends only when revoked, when its file is gone, or at `maxViews`. */
+  /** The link ends only when revoked, when its file is deleted or moved, or at `maxViews`. */
   neverExpires: boolean;
   maxViews: number | null;
   views: number;
@@ -529,6 +530,16 @@ export async function shareCreate(
   // Before storage is touched and before anything is stored: a public link must
   // not be able to name a file outside the drive the caller is authorized for.
   assertPathInsideDrive(normalizedPath);
+  // Under the lock that rm and mv hold, so the file cannot go away between the
+  // check that it exists and the insert of its link.
+  return withPathLock(ctx.driveId, [normalizedPath], () => createShare(ctx, params, normalizedPath));
+}
+
+async function createShare(
+  ctx: OpContext,
+  params: ShareCreateParams,
+  normalizedPath: string
+): Promise<ShareCreateResult> {
   // Only mint links for files or folders that exist right now.
   const pathKind = await resolvePathKind(ctx, normalizedPath);
   if (!pathKind) {
@@ -606,6 +617,56 @@ export async function shareCreate(
     protected: passwordHash !== null,
     ...(params.generatePassword && { password }),
   };
+}
+
+// --- End of a file's links with the file ---
+
+/**
+ * Revoke every link to the file at `path`. rm and mv call it under the path
+ * lock, before the object goes away: a link is for one file, so a file that is
+ * later stored at the same path starts without links. If the storage delete
+ * then fails, the file stays and its links have to be made again. Folder links
+ * stay: they publish whatever the folder holds.
+ */
+export async function endFileShares(ctx: OpContext, path: string): Promise<void> {
+  await ctx.db
+    .update(schema.shares)
+    .set({ revokedAt: new Date(), revokedBy: ctx.userId })
+    .where(
+      and(
+        eq(schema.shares.driveId, ctx.driveId),
+        eq(schema.shares.path, path),
+        eq(schema.shares.kind, "file"),
+        isNull(schema.shares.revokedAt)
+      )
+    )
+    .run();
+}
+
+/**
+ * Releases before {@link endFileShares} left the links of a deleted or moved
+ * file active. Run at startup: revokes those whose path holds no file now.
+ * Idempotent, and a link that opens a file today is left alone.
+ */
+export async function endSharesOfDeletedFiles(db: DB): Promise<number> {
+  const { files, shares } = schema;
+  const ended = await db
+    .update(shares)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(shares.kind, "file"),
+        isNull(shares.revokedAt),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(files)
+            .where(and(eq(files.driveId, shares.driveId), eq(files.path, shares.path), eq(files.isDeleted, true)))
+        )
+      )
+    )
+    .returning({ id: shares.id });
+  return ended.length;
 }
 
 // --- share-revoke ---
