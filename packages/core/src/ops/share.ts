@@ -3,7 +3,6 @@ import { and, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { OpContext } from "./types.js";
-import type { StorageAdapter } from "../storage/adapter.js";
 import { getS3Key } from "./versioning.js";
 import { assertPathInsideDrive, normalizePath, normalizePrefix } from "./paths.js";
 import { resolvePathKind } from "./path-kind.js";
@@ -16,10 +15,9 @@ export const SHARE_DEFAULT_TTL_SECONDS = 86_400;
 export const SHARE_MAX_TTL_SECONDS = 604_800;
 /**
  * What `expires_at` holds for a link that never expires. The column is NOT
- * NULL and every guard compares it (`consumeShareView`, the view grant, the
- * presigned-URL cap), so a far-future date keeps them all working unchanged;
- * `never_expires` is the flag that callers read, and the API reports
- * `expiresAt: null` for such links.
+ * NULL and every guard compares it (`consumeShareView`, the view grant), so a
+ * far-future date keeps them all working unchanged; `never_expires` is the
+ * flag that callers read, and the API reports `expiresAt: null` for such links.
  */
 export const SHARE_NEVER_EXPIRES_AT = new Date(Date.UTC(2999, 0, 1));
 /**
@@ -293,24 +291,6 @@ export async function authorizeShareBytes(
 }
 
 /**
- * How many seconds a presigned URL for this share may live: `capSeconds`, or
- * what is left of the share, whichever is shorter. No floor above the
- * remaining time, so a URL never outlives the link it was issued for. Returns
- * null once less than a second is left: nothing should be issued then.
- *
- * `at` must be the moment of issuing, not a timestamp taken before an await.
- */
-export function capUrlTtlSeconds(
-  share: ShareRecord,
-  capSeconds: number,
-  at: Date = new Date()
-): number | null {
-  const remaining = Math.floor((share.expiresAt.getTime() - at.getTime()) / 1000);
-  const ttl = Math.min(capSeconds, remaining);
-  return ttl >= 1 ? ttl : null;
-}
-
-/**
  * The lifetime a SigV4 presigned URL was signed for and when it stops working
  * (the signing time plus that lifetime), both read off its query. Null when the
  * URL carries either in a form that cannot be read, so they cannot be proven.
@@ -330,11 +310,6 @@ export function presignedUrlExpiry(url: string): { expiresIn: number; expiresAt:
   return { expiresIn, expiresAt: new Date(Date.UTC(year, month - 1, day, hour, minute, second) + expiresIn * 1000) };
 }
 
-/** When a SigV4 presigned URL stops working; null when that cannot be proven (see `presignedUrlExpiry`). */
-export function presignedUrlDeadline(url: string): Date | null {
-  return presignedUrlExpiry(url)?.expiresAt ?? null;
-}
-
 /**
  * The lifetime to report for a presigned URL: its own, since storage may sign
  * for less than asked (AgentS3Client caps a URL at its credentials' expiry),
@@ -345,35 +320,6 @@ export function presignedUrlLifetime(url: string, askedSeconds: number): { expir
   return own
     ? { expiresIn: own.expiresIn, expiresAt: own.expiresAt.toISOString() }
     : { expiresIn: askedSeconds, expiresAt: new Date(Date.now() + askedSeconds * 1000).toISOString() };
-}
-
-/**
- * Presign a share's file so the URL cannot outlive the share. Signing is
- * asynchronous and a signer stamps the URL with the time it gets to it, so a
- * TTL sized from the clock before the await can run past the share by however
- * long signing took. One reading of the clock therefore fixes both the TTL and
- * the signing timestamp handed to the signer: the URL then dies at
- * `signedAt + ttl <= expiresAt`, whatever the latency.
- *
- * The deadline is then read back off the URL and the URL is withheld unless it
- * is provably within the share's expiry, so a signer that ignores the pinned
- * timestamp fails closed. Null means nothing may be released: no time left, or
- * no proof. The caller still has to authorize again after this returns, since
- * a revoke can land while signing.
- */
-export async function presignShareUrl(
-  storage: StorageAdapter,
-  share: ShareRecord,
-  key: string,
-  opts: { capSeconds: number; contentType?: string; disposition?: string }
-): Promise<string | null> {
-  const signedAt = new Date();
-  const ttl = capUrlTtlSeconds(share, opts.capSeconds, signedAt);
-  if (ttl === null) return null;
-  const url = await storage.getPresignedUrl(key, ttl, opts.contentType, opts.disposition, signedAt);
-  const deadline = presignedUrlDeadline(url);
-  if (!deadline || deadline.getTime() > share.expiresAt.getTime()) return null;
-  return url;
 }
 
 /**

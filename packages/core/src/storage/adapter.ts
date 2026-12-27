@@ -157,8 +157,10 @@ export interface StorageAdapter {
    * ends the storage read. A stream that cannot deliver every byte errors, it
    * never just ends early. An op that reads the stream itself passes `prompt`:
    * then downloads to slow clients cannot use up its storage connections.
+   * `publicLink` marks a download without a sign-in: those use up their own
+   * connections, not the ones of members.
    */
-  getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult>;
+  getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean; publicLink?: boolean }): Promise<GetObjectStreamResult>;
 
   deleteObject(key: string): Promise<void>;
 

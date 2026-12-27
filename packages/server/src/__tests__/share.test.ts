@@ -2,7 +2,6 @@ import { describe, test, expect, beforeAll, afterAll, setSystemTime } from "bun:
 import { createTestDb, MockS3Client, rawDb } from "../../../core/src/test-utils.js";
 import { createUser, setDriveMember } from "../../../core/src/index.js";
 import { generateShareToken, hashShareToken } from "../../../core/src/ops/share.js";
-import { AgentS3Client } from "../../../core/src/s3/client.js";
 import { createApp } from "../app.js";
 import { PAGE_SCRIPT, THEME_INIT_SCRIPT } from "../share/client.js";
 import { SHARE_HTML_MAX_BYTES } from "../share/render.js";
@@ -100,7 +99,6 @@ const grantOf = (page: string) => /\/download\?g=([A-Za-z0-9_-]{43})"/.exec(page
 const withGrant = (path: string, grant: string | null) => (grant ? `${path}?g=${grant}` : path);
 const grantCount = async (h: Harness, shareId: string) =>
   (await rawDb(h.db).prepare("SELECT COUNT(*) AS n FROM share_view_grants WHERE share_id = ?").get(shareId) as { n: number }).n;
-const urlTtl = (location: string) => Number(new URL(location).searchParams.get("e"));
 
 /**
  * Make one storage call slow: `jumpTo` runs inside it, so the clock has moved
@@ -383,7 +381,7 @@ describe("GET /share/:token — page", () => {
     expect((await get(big, `${s.sharePath}/raw`)).status).toBe(413);
   });
 
-  test("images, PDFs and video embed /raw, which redirects to a short-lived inline URL", async () => {
+  test("images, PDFs and video embed /raw, which serves them inline", async () => {
     const cases: Array<[string, string]> = [
       ["/notes/pic.png", "img"],
       ["/notes/doc.pdf", "iframe"],
@@ -394,17 +392,12 @@ describe("GET /share/:token — page", () => {
       const res = await get(h, s.sharePath);
       const body = await res.text();
       expect(body).toContain(`<${tag} class="media" src="/share/${s.token}/raw"`);
-      // The embed loads from this host, then follows the redirect to storage.
       const csp = res.headers.get("content-security-policy")!;
-      expect(csp).toContain("img-src 'self' https://mock.local");
-      expect(csp).toContain("media-src 'self' https://mock.local");
-      expect(csp).toContain("frame-src 'self' https://mock.local");
+      expect(csp).toContain("img-src 'self'; media-src 'self'; frame-src 'self'");
       expect(body).not.toContain("https://mock.local");
       const raw = await get(h, `${s.sharePath}/raw`);
-      expect(raw.status).toBe(302);
-      const u = new URL(raw.headers.get("location")!);
-      expect(Number(u.searchParams.get("e"))).toBeLessThanOrEqual(300);
-      expect(u.searchParams.get("cd")).toMatch(/^inline;/);
+      expect(raw.status).toBe(200);
+      expect(raw.headers.get("content-disposition")).toMatch(/^inline;/);
     }
   });
 
@@ -413,11 +406,10 @@ describe("GET /share/:token — page", () => {
     const page = await (await get(h, s.sharePath)).text();
     const src = /src="([^"]+)"/.exec(page.slice(page.indexOf("<main>")))![1];
     expect(src).toBe(`/share/${s.token}/raw`);
-    expect((await get(h, src)).status).toBe(302);
+    expect((await get(h, src)).status).toBe(200);
     await op(h, { op: "share-revoke", id: s.id });
     const after = await get(h, src);
     expect(after.status).toBe(410);
-    expect(after.headers.get("location")).toBeNull();
   });
 
   test("a view-limited link's embed carries the view's grant and leaks no storage URL", async () => {
@@ -427,27 +419,26 @@ describe("GET /share/:token — page", () => {
     expect(grant).toBeTruthy();
     expect(page).toContain(`<img class="media" src="/share/${s.token}/raw?g=${grant}"`);
     expect(page).not.toContain("https://mock.local");
-    // The bare link is spent; the embed's own grant still reaches storage.
+    // The bare link is spent; the embed's own grant still gets the file.
     expect((await get(h, `${s.sharePath}/raw`)).status).toBe(410);
     const raw = await get(h, withGrant(`${s.sharePath}/raw`, grant));
-    expect(raw.status).toBe(302);
-    expect(raw.headers.get("location")).toContain("https://mock.local/");
+    expect(raw.status).toBe(200);
+    expect(await raw.text()).toBe("fake-png-bytes");
   });
 
-  test("download is a redirect to a short-lived attachment URL", async () => {
+  test("download serves the file as an attachment", async () => {
     const s = await share(h, "/notes/plain.txt");
     const res = await get(h, `${s.sharePath}/download`);
-    expect(res.status).toBe(302);
-    const loc = new URL(res.headers.get("location")!);
-    expect(loc.searchParams.get("cd")).toMatch(/^attachment;/);
-    expect(Number(loc.searchParams.get("e"))).toBeLessThanOrEqual(300);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''plain.txt");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.text()).toContain("line one");
   });
 
   test("download of HTML forces an opaque content type", async () => {
     const s = await share(h, "/notes/page.html");
-    const loc = new URL((await get(h, `${s.sharePath}/download`)).headers.get("location")!);
-    expect(loc.searchParams.get("ct")).toBe("application/octet-stream");
+    const res = await get(h, `${s.sharePath}/download`);
+    expect(res.headers.get("content-type")).toBe("application/octet-stream");
   });
 
   test("a deleted file shows 'unavailable' and does not spend a view", async () => {
@@ -502,7 +493,7 @@ describe("expiry, one-off, revoke", () => {
   test("revoked links stop working immediately, including bytes", async () => {
     const s = await share(h, "/notes/plain.txt");
     expect((await get(h, s.sharePath)).status).toBe(200);
-    expect((await get(h, `${s.sharePath}/download`)).status).toBe(302);
+    expect((await get(h, `${s.sharePath}/download`)).status).toBe(200);
 
     const rev = await op(h, { op: "share-revoke", id: s.id });
     expect(rev.status).toBe(200);
@@ -548,8 +539,8 @@ describe("byte routes are bound to the counted page view", () => {
     expect((await shareRow(h, s.id)).views).toBe(1);
 
     // The page that spent the view can still load its file.
-    expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(302);
-    expect((await get(h, withGrant(`${s.sharePath}/raw`, grant))).status).toBe(302);
+    expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(200);
+    expect((await get(h, withGrant(`${s.sharePath}/raw`, grant))).status).toBe(200);
   });
 
   test("a grant opens only its own share, and a made-up one opens nothing", async () => {
@@ -559,7 +550,7 @@ describe("byte routes are bound to the counted page view", () => {
     await get(h, b.sharePath);
 
     expect((await get(h, withGrant(`${b.sharePath}/download`, grantA))).status).toBe(410);
-    expect((await get(h, withGrant(`${a.sharePath}/download`, grantA))).status).toBe(302);
+    expect((await get(h, withGrant(`${a.sharePath}/download`, grantA))).status).toBe(200);
 
     for (const bad of [generateShareToken(), "short", "' OR 1=1 --", a.token, grantA.slice(0, 42), "%00"]) {
       expect((await get(h, withGrant(`${a.sharePath}/download`, bad))).status).toBe(410);
@@ -569,7 +560,7 @@ describe("byte routes are bound to the counted page view", () => {
   test("a grant stops at its own expiry and when the link is revoked", async () => {
     const s = await share(h, "/notes/plain.txt", { maxViews: 3 });
     const grant = grantOf(await (await get(h, s.sharePath)).text())!;
-    expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(302);
+    expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(200);
 
     await rawDb(h.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
       .run(Math.floor(Date.now() / 1000) - 5, s.id);
@@ -577,7 +568,7 @@ describe("byte routes are bound to the counted page view", () => {
     expect((await get(h, withGrant(`${s.sharePath}/download`, grant))).status).toBe(403);
 
     const fresh = grantOf(await (await get(h, s.sharePath)).text())!;
-    expect((await get(h, withGrant(`${s.sharePath}/download`, fresh))).status).toBe(302);
+    expect((await get(h, withGrant(`${s.sharePath}/download`, fresh))).status).toBe(200);
     await op(h, { op: "share-revoke", id: s.id });
     expect((await get(h, withGrant(`${s.sharePath}/download`, fresh))).status).toBe(410);
     expect((await get(h, withGrant(`${s.sharePath}/raw`, fresh))).status).toBe(410);
@@ -618,7 +609,7 @@ describe("byte routes are bound to the counted page view", () => {
         get(h, withGrant(`${s.sharePath}/download`, grant)),
       ]).flat()
     );
-    expect(owned.map((r) => r.status)).toEqual(Array(16).fill(302));
+    expect(owned.map((r) => r.status)).toEqual(Array(16).fill(200));
     expect((await shareRow(h, s.id)).views).toBe(1);
   });
 
@@ -628,8 +619,8 @@ describe("byte routes are bound to the counted page view", () => {
     expect(grantOf(page)).toBeNull();
     expect(page).toContain(`href="/share/${s.token}/download"`);
     expect(await grantCount(h, s.id)).toBe(0);
-    expect((await get(h, `${s.sharePath}/download`)).status).toBe(302);
-    expect((await get(h, `${s.sharePath}/raw`)).status).toBe(302);
+    expect((await get(h, `${s.sharePath}/download`)).status).toBe(200);
+    expect((await get(h, `${s.sharePath}/raw`)).status).toBe(200);
   });
 
   test("the grant is never echoed in logs and never leaves in a Referer", async () => {
@@ -768,7 +759,7 @@ describe("a small file is read without asking storage for its size first", () =>
   });
 });
 
-describe("time is read fresh at every authorization and presign point", () => {
+describe("time is read fresh at every authorization point", () => {
   let t: Harness;
   beforeAll(async () => {
     t = await setup();
@@ -779,25 +770,6 @@ describe("time is read fresh at every authorization and presign point", () => {
   afterAll(() => setSystemTime());
 
   const expiresAtMs = async (id: string) => (await shareRow(t, id)).expires_at * 1000;
-
-  test("every URL is capped to what is left of the link (no 60 / 300 second floor)", async () => {
-    const s = await share(t, "/pic.png", { expiresIn: 60 });
-    await setShare(t, s.id, "expires_at", new Date(Math.floor(Date.now() / 1000) * 1000 + 6000));
-
-    const raw = (await get(t, `${s.sharePath}/raw`)).headers.get("location")!;
-    const download = (await get(t, `${s.sharePath}/download`)).headers.get("location")!;
-
-    for (const ttl of [urlTtl(raw), urlTtl(download)]) {
-      expect(ttl).toBeGreaterThanOrEqual(1);
-      expect(ttl).toBeLessThanOrEqual(6);
-    }
-  });
-
-  test("far from expiry the fixed ceilings still apply", async () => {
-    const s = await share(t, "/pic.png");
-    expect(urlTtl((await get(t, `${s.sharePath}/raw`)).headers.get("location")!)).toBe(300);
-    expect(urlTtl((await get(t, `${s.sharePath}/download`)).headers.get("location")!)).toBe(300);
-  });
 
   test("a page whose storage call outlasts the link is refused and spends no view", async () => {
     // A small text file is read at once, an image page asks for the size.
@@ -844,27 +816,27 @@ describe("time is read fresh at every authorization and presign point", () => {
     }
   });
 
-  test("download: a storage call that outlasts the link issues no URL", async () => {
+  test("download: a storage call that outlasts the link releases no bytes", async () => {
     const s = await share(t, "/notes.txt");
-    const undo = slowStorage(t, "headObject", jumpClockTo(new Date(await expiresAtMs(s.id) + 1000)));
+    const undo = slowStorage(t, "getObject", jumpClockTo(new Date(await expiresAtMs(s.id) + 1000)));
     try {
       const res = await get(t, `${s.sharePath}/download`);
       expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).not.toContain("some text");
     } finally {
       undo();
     }
   });
 
-  test("download: a revoke that lands during the storage call issues no URL", async () => {
+  test("download: a revoke that lands during the storage call releases no bytes", async () => {
     const s = await share(t, "/notes.txt");
-    const undo = slowStorage(t, "headObject", async () => {
+    const undo = slowStorage(t, "getObject", async () => {
       await op(t, { op: "share-revoke", id: s.id });
     });
     try {
       const res = await get(t, `${s.sharePath}/download`);
       expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).not.toContain("some text");
     } finally {
       undo();
     }
@@ -873,14 +845,14 @@ describe("time is read fresh at every authorization and presign point", () => {
   test("a view-limited download re-checks its grant after the storage call too", async () => {
     const s = await share(t, "/notes.txt", { maxViews: 1 });
     const grant = grantOf(await (await get(t, s.sharePath)).text())!;
-    const undo = slowStorage(t, "headObject", async () => {
+    const undo = slowStorage(t, "getObject", async () => {
       await rawDb(t.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
         .run(Math.floor(Date.now() / 1000) - 1, s.id);
     });
     try {
       const res = await get(t, withGrant(`${s.sharePath}/download`, grant));
       expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
+      expect(await res.text()).not.toContain("some text");
     } finally {
       undo();
     }
@@ -928,170 +900,6 @@ describe("time is read fresh at every authorization and presign point", () => {
   });
 });
 
-describe("a slow presigner cannot extend a link past its expiry", () => {
-  // The real signer (dummy credentials, nothing leaves the process), behind a
-  // wrapper that lets the clock move, or a revoke land, before it signs.
-  const signer = new AgentS3Client({
-    provider: "minio",
-    bucket: "test-bucket",
-    region: "us-east-1",
-    endpoint: "https://s3.example.test",
-    accessKeyId: "test-access-key",
-    secretAccessKey: "test-secret-key",
-  });
-
-  type Surface = "page" | "raw" | "download";
-  const surfaces: Surface[] = ["page", "raw", "download"];
-  // The page signs (to learn the storage origin) but never releases a URL.
-  const issuers: Surface[] = ["raw", "download"];
-  const OK: Record<Surface, number> = { page: 200, raw: 302, download: 302 };
-
-  let p: Harness;
-  beforeAll(async () => {
-    p = await setup();
-    await write(p, "/pic.png", "fake-png-bytes");
-  });
-  afterAll(() => setSystemTime());
-
-  /** Route every presign through the real signer, after `during` has run. */
-  function slowSigner(
-    during: () => void | Promise<void>,
-    call: (...args: Parameters<AgentS3Client["getPresignedUrl"]>) => Promise<string> = (...args) =>
-      signer.getPresignedUrl(...args)
-  ) {
-    const s3 = p.s3 as any;
-    const original = s3.getPresignedUrl;
-    s3.getPresignedUrl = async (...args: Parameters<AgentS3Client["getPresignedUrl"]>) => {
-      await during();
-      return call(...args);
-    };
-    return () => {
-      s3.getPresignedUrl = original;
-      setSystemTime();
-    };
-  }
-
-  /** Independent of the code under test: SigV4 signing time + lifetime, in ms. */
-  function signedAtMs(url: string): number {
-    const d = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(new URL(url).searchParams.get("X-Amz-Date")!)!;
-    return Date.UTC(+d[1], +d[2] - 1, +d[3], +d[4], +d[5], +d[6]);
-  }
-  const deadlineMs = (url: string) => signedAtMs(url) + Number(new URL(url).searchParams.get("X-Amz-Expires")) * 1000;
-
-  /** Ask for a URL through one of the three issuance paths. */
-  async function issue(surface: Surface, sharePath: string, grant: string | null = null) {
-    const res = await get(p, withGrant(surface === "page" ? sharePath : `${sharePath}/${surface}`, grant));
-    if (surface !== "page") return { res, url: res.headers.get("location") };
-    const page = await res.text();
-    const main = page.indexOf("<main>");
-    const src = main < 0 ? null : /src="([^"]+)"/.exec(page.slice(main))?.[1];
-    return { res, url: src ? src.replace(/&amp;/g, "&") : null };
-  }
-
-  /** A link that ends six seconds after `t0`, on a whole second. */
-  async function shortLink(opts: Record<string, unknown> = {}) {
-    const t0 = Math.floor(Date.now() / 1000) * 1000;
-    const s = await share(p, "/pic.png", { expiresIn: 60, ...opts });
-    await setShare(p, s.id, "expires_at", new Date(t0 + 6000));
-    return { s, t0, expiresAt: t0 + 6000 };
-  }
-
-  test.each(issuers)("%s: signing that lands inside the link still dies with it", async (surface) => {
-    const { s, t0, expiresAt } = await shortLink();
-    const undo = slowSigner(() => {
-      setSystemTime(new Date(t0 + 2000));
-    });
-    try {
-      const { res, url } = await issue(surface, s.sharePath);
-      expect(res.status).toBe(OK[surface]);
-      expect(url).toBeTruthy();
-      expect(deadlineMs(url!)).toBeLessThanOrEqual(expiresAt);
-      // Signed when it was asked for, not when the signer got round to it.
-      expect(signedAtMs(url!)).toBeLessThan(t0 + 2000);
-    } finally {
-      undo();
-    }
-  });
-
-  test.each(surfaces)("%s: signing that ends after the link is refused, with no URL", async (surface) => {
-    const { s, t0 } = await shortLink();
-    const undo = slowSigner(() => {
-      setSystemTime(new Date(t0 + 7000));
-    });
-    try {
-      const { res, url } = await issue(surface, s.sharePath);
-      expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
-      expect(url).toBeNull();
-    } finally {
-      undo();
-    }
-  });
-
-  test.each(surfaces)("%s: a revoke that lands while signing releases no URL", async (surface) => {
-    const s = await share(p, "/pic.png");
-    const undo = slowSigner(async () => {
-      await op(p, { op: "share-revoke", id: s.id });
-    });
-    try {
-      const { res, url } = await issue(surface, s.sharePath);
-      expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
-      expect(url).toBeNull();
-    } finally {
-      undo();
-    }
-  });
-
-  test.each(["raw", "download"] as const)("%s: a view grant that lapses while signing releases no URL", async (surface) => {
-    const s = await share(p, "/pic.png", { maxViews: 1 });
-    // The counted page view is what earns the grant for the byte routes.
-    const page = await (await get(p, s.sharePath)).text();
-    const grant = grantOf(page);
-    expect(grant).not.toBeNull();
-    const undo = slowSigner(async () => {
-      await rawDb(p.db).prepare("UPDATE share_view_grants SET expires_at = ? WHERE share_id = ?")
-        .run(Math.floor(Date.now() / 1000) - 1, s.id);
-    });
-    try {
-      const { res, url } = await issue(surface, s.sharePath, grant);
-      expect(res.status).toBe(410);
-      expect(url).toBeNull();
-    } finally {
-      undo();
-    }
-  });
-
-  test.each(surfaces)("%s: a signer that ignores the pinned timestamp is refused, not trusted", async (surface) => {
-    const { s, t0 } = await shortLink();
-    // Same signer, but the timestamp it was given is dropped: the shape of the
-    // original overshoot, where the URL is stamped whenever signing happens.
-    const undo = slowSigner(
-      () => {
-        // Three seconds: the request may start in the second after t0.
-        setSystemTime(new Date(t0 + 3000));
-      },
-      (key, ttl, ct, cd) => signer.getPresignedUrl(key, ttl, ct, cd)
-    );
-    try {
-      const { res, url } = await issue(surface, s.sharePath);
-      expect(res.status).toBe(410);
-      expect(res.headers.get("location")).toBeNull();
-      expect(url).toBeNull();
-    } finally {
-      undo();
-    }
-  });
-
-  test.each(issuers)("%s: with no delay the URL is unchanged: the ceiling, minus nothing", async (surface) => {
-    const s = await share(p, "/pic.png");
-    const { res, url } = await issue(surface, s.sharePath);
-    expect(res.status).toBe(OK[surface]);
-    const ttl = Number(new URL(url!).searchParams.get("X-Amz-Expires"));
-    expect(ttl).toBe(300);
-  });
-});
-
 describe("every share response carries the security baseline", () => {
   const BASELINE = ["cache-control", "x-content-type-options", "referrer-policy", "x-robots-tag", "x-frame-options"];
 
@@ -1109,7 +917,7 @@ describe("every share response carries the security baseline", () => {
     expect(res.headers.get("x-content-type-options"), what).toBe("nosniff");
   }
 
-  test("success, redirect, 403, 404 and 410 across every route", async () => {
+  test("success, 403, 404 and 410 across every route", async () => {
     const open = await share(h, "/notes/pic.png");
     const limited = await share(h, "/notes/pic.png", { maxViews: 1 });
     await get(h, limited.sharePath); // spend it
@@ -1122,8 +930,7 @@ describe("every share response carries the security baseline", () => {
       ["page 200", 200, await get(h, open.sharePath)],
       ["HEAD 200", 200, await h.app.request(open.sharePath, { method: "HEAD" })],
       ["crawler 200", 200, await get(h, open.sharePath, { "User-Agent": "Slackbot 1.0" })],
-      ["raw 302", 302, await get(h, `${open.sharePath}/raw`)],
-      ["download 302", 302, await get(h, `${open.sharePath}/download`)],
+      ["download 200", 200, await get(h, `${open.sharePath}/download`)],
       ["page 404 unknown", 404, await get(h, unknown)],
       ["page 404 malformed", 404, await get(h, "/share/short")],
       ["raw 404 unknown", 404, await get(h, `${unknown}/raw`)],
@@ -1146,7 +953,7 @@ describe("every share response carries the security baseline", () => {
   test("the preview page keeps its own CSP and the PDF route its deliberate override", async () => {
     const png = await get(h, (await share(h, "/notes/pic.png")).sharePath);
     const csp = png.headers.get("content-security-policy")!;
-    expect(csp).toContain("img-src 'self' https://mock.local");
+    expect(csp).toContain("img-src 'self'");
     expect(csp).not.toContain("sandbox"); // the page itself is not sandboxed
 
     const local = await setup({ presigned: false });

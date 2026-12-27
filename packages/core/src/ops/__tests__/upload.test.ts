@@ -8,7 +8,7 @@ import { getS3Key } from "../versioning.js";
 import { MAX_MULTIPART_UPLOAD_BYTES } from "../upload.js";
 import { schema } from "../../db/index.js";
 import { reconcileStorageIntents } from "../storage-intent.js";
-import { presignedUrlDeadline } from "../share.js";
+import { presignedUrlExpiry } from "../share.js";
 
 const MiB = 1024 * 1024;
 
@@ -264,7 +264,7 @@ describe("multipart upload ops", () => {
     const presign = spyOn(s3, "getPresignedUploadPartUrl").mockImplementation((key, id, part) => sign(key, id, part, 300));
     try {
       const url = (await dispatchOp(ctx, "upload-part-url", { path: "/short.bin", uploadId, partNumber: 1 })) as { url: string };
-      expect(url).toMatchObject({ expiresIn: 300, expiresAt: presignedUrlDeadline(url.url)!.toISOString() });
+      expect(url).toMatchObject({ expiresIn: 300, expiresAt: presignedUrlExpiry(url.url)!.expiresAt.toISOString() });
     } finally {
       presign.mockRestore();
     }

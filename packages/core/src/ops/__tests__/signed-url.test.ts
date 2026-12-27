@@ -2,7 +2,7 @@ import { describe, test, expect, spyOn } from "bun:test";
 import { getOpDefinition, dispatchOp } from "../index.js";
 import { createTestContext } from "../../test-utils.js";
 import { getS3Key } from "../versioning.js";
-import { presignedUrlDeadline } from "../share.js";
+import { presignedUrlExpiry } from "../share.js";
 
 describe("signed-url op", () => {
   const opDef = getOpDefinition("signed-url")!;
@@ -35,7 +35,7 @@ describe("signed-url op", () => {
     const presign = spyOn(ctx.s3, "getPresignedUrl").mockImplementation((key, _expiresIn, ...rest) => sign(key, 600, ...rest));
     try {
       const result = (await dispatchOp(ctx, "signed-url", { path: "/short.txt" })) as { url: string };
-      expect(result).toMatchObject({ expiresIn: 600, expiresAt: presignedUrlDeadline(result.url)!.toISOString() });
+      expect(result).toMatchObject({ expiresIn: 600, expiresAt: presignedUrlExpiry(result.url)!.expiresAt.toISOString() });
     } finally {
       presign.mockRestore();
       await db.close();

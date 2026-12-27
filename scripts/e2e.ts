@@ -2589,10 +2589,13 @@ async function runStandardTests(daemonUrl: string) {
 
   await test("share download serves the file as an attachment", async () => {
     const r = runJson("share-create /share-e2e.md");
-    const res = await fetch(`${r.url}/download`); // follows the presigned redirect on MinIO
+    const res = await fetch(`${r.url}/download`, { redirect: "manual" }); // never a redirect to storage, on any backend
     assert(res.status, 200);
     assert((res.headers.get("content-disposition") ?? "").startsWith("attachment;"), true, "Expected an attachment disposition");
     assertIncludes(await res.text(), "Shared heading");
+    const part = await fetch(`${r.url}/download`, { headers: { Range: "bytes=2-7" }, redirect: "manual" });
+    assert(part.status, 206);
+    assert(await part.text(), "Shared");
   });
 
   await test("share-create --one-off: first view works, second is expired", async () => {
@@ -2622,7 +2625,7 @@ async function runStandardTests(daemonUrl: string) {
     assertIncludes(await own.text(), "Shared heading");
   });
 
-  await test("every share response carries a CSP, redirects and errors included", async () => {
+  await test("every share response carries a CSP, errors included", async () => {
     const r = runJson("share-create /share-e2e.md");
     for (const [what, url] of [
       ["page", r.url],
