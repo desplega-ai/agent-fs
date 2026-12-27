@@ -1,9 +1,9 @@
-// The landing page is a file in agent-fs, /landing.md. This script reads it, with its versions, its comments and its
-// pictures, and writes what the site needs: src/landing/history.json, content/landing.ts and public/art/. So to change the page, change the
-// file in agent-fs, then run:
+// The landing page is a file in agent-fs: /landing.md on the drive agent-fs.dev. This script reads it, with its
+// versions, its comments and its pictures, and writes what the site needs: src/landing/history.json, content/landing.ts
+// and public/art/. So to change the page, change the file in agent-fs, then run:
 //
 //   pnpm history
-//   AGENT_FS="agent-fs --drive agent-fs.dev" pnpm history    # another drive, or another command
+//   AGENT_FS="agent-fs --drive other" pnpm history    # another drive, or another command
 //
 // After a change to a Mermaid diagram, also open scripts/diagrams.html (see docs-engine/diagrams.ts).
 
@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url"
 
 const FILE = "/landing.md"
 const landing = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const [command, ...options] = (process.env.AGENT_FS ?? "agent-fs").split(" ")
+const historyFile = path.join(landing, "src/landing/history.json")
+const [command, ...options] = (process.env.AGENT_FS ?? "agent-fs --drive agent-fs.dev").split(" ")
 
 const run = (...args: string[]) => execFileSync(command, [...options, ...args], { encoding: "utf8", maxBuffer: 1 << 26 })
 const json = <T>(...args: string[]) => JSON.parse(run("--json", ...args)) as T
@@ -23,10 +24,24 @@ type Member = { userId: string; displayName: string | null; email: string }
 type Entry = { version: number; author: string; createdAt: string; message: string | null }
 type Reply = { author: string; body: string; createdAt: string }
 type Comment = Reply & { id: string; lineStart: number | null; resolvedBy: string | null; resolvedAt: string | null; replies?: Reply[] }
+type History = {
+  authors: Record<string, string>
+  versions: { version: number; author: string; message: string; createdAt: string; text: string }[]
+  comments: (Reply & { id: string; line: number | null; answeredIn: number | null; replies: Reply[] })[]
+}
 
+/**
+ * The file moved to this drive with version 29, which is version 1 here. The versions up to 29 and their comments are
+ * only in history.json, so this script keeps them.
+ */
+const MOVED = 29
+const before = JSON.parse(readFileSync(historyFile, "utf8")) as History
+
+/** The page is public. A person shows as "Owner", never with their name. The accounts of agents end with @swarm.local. */
+const nameOf = ({ email, displayName }: Member) => (email.endsWith("@swarm.local") ? (displayName ?? "Agent") : "Owner")
+const names = new Map(json<{ members: Member[] }>("members").members.map((member) => [member.userId, nameOf(member)]))
 // "Fact checker" is `checker` in the CSS and in the names of the portraits.
-const names = new Map(json<{ members: Member[] }>("members").members.map((member) => [member.userId, member.displayName ?? member.email]))
-const idOf = (user: string) => (names.get(user) ?? user).toLowerCase().split(" ").at(-1)!
+const idOf = (user: string) => (names.get(user) ?? "Agent").toLowerCase().split(" ").at(-1)!
 
 const log = json<{ versions: Entry[] }>("log", FILE, "--limit", "500").versions.sort((a, b) => a.version - b.version)
 const newest = run("cat", "--raw", FILE)
@@ -52,18 +67,27 @@ function textOf(version: number) {
   return [...then, ...now.slice(next)].join("\n")
 }
 
-const versions = log.map(({ version, author, createdAt, message }) => ({ version, author: idOf(author), message: message ?? "", createdAt, text: `${textOf(version).trimEnd()}\n` }))
+const versions = [
+  ...before.versions.filter(({ version }) => version <= MOVED),
+  ...log
+    .filter(({ version }) => version > 1)
+    .map(({ version, author, createdAt, message }) => ({ version: version + MOVED - 1, author: idOf(author), message: message ?? "", createdAt, text: `${textOf(version).trimEnd()}\n` })),
+]
 
 /** A comment belongs to the version that answered it: the last one that its resolver saved before resolving it. */
 function answeredIn({ resolvedBy, resolvedAt }: Comment) {
   if (!resolvedBy || !resolvedAt) return null
-  return log.findLast((entry) => entry.author === resolvedBy && entry.createdAt <= resolvedAt)?.version ?? null
+  const version = log.findLast((entry) => entry.author === resolvedBy && entry.createdAt <= resolvedAt)?.version ?? 1
+  return version > 1 ? version + MOVED - 1 : null
 }
 
 const said = ({ author, body, createdAt }: Reply) => ({ author: idOf(author), body, createdAt })
-const comments = json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "200")
-  .comments.sort((a, b) => (a.lineStart ?? 0) - (b.lineStart ?? 0) || a.createdAt.localeCompare(b.createdAt))
-  .map((comment) => ({ id: comment.id.slice(0, 8), line: comment.lineStart, ...said(comment), answeredIn: answeredIn(comment), replies: (comment.replies ?? []).map(said) }))
+const comments = [
+  ...before.comments.filter((comment) => comment.answeredIn !== null && comment.answeredIn <= MOVED),
+  ...json<{ comments: Comment[] }>("comment", "list", FILE, "--resolved", "--limit", "200")
+    .comments.sort((a, b) => (a.lineStart ?? 0) - (b.lineStart ?? 0) || a.createdAt.localeCompare(b.createdAt))
+    .map((comment) => ({ id: comment.id.slice(0, 8), line: comment.lineStart, ...said(comment), answeredIn: answeredIn(comment), replies: (comment.replies ?? []).map(said) })),
+]
 
 /** Width and height, from the header of a WebP file. */
 function sizeOf(file: string) {
@@ -91,9 +115,9 @@ const pictures = Object.fromEntries(
 )
 
 const people = [...versions, ...comments, ...comments.flatMap((comment) => comment.replies)].map((item) => item.author)
-const authors = Object.fromEntries([...names].flatMap(([user, name]) => (people.includes(idOf(user)) ? [[idOf(user), name]] : [])))
+const authors = { ...before.authors, ...Object.fromEntries([...names].flatMap(([user, name]) => (people.includes(idOf(user)) ? [[idOf(user), name]] : []))) }
 
-writeFileSync(path.join(landing, "src/landing/history.json"), `${JSON.stringify({ authors, pictures, versions, comments }, null, 1)}\n`)
+writeFileSync(historyFile, `${JSON.stringify({ authors, pictures, versions, comments }, null, 1)}\n`)
 // The newest text again as a module, because middleware.ts can not read JSON on Vercel.
 writeFileSync(
   path.join(landing, "content/landing.ts"),

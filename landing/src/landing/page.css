@@ -553,6 +553,13 @@
     0 0 0 4px var(--who);
 }
 
+/* An author without a portrait shows the first letter. */
+.page .face:not(:has(img)) {
+  display: grid;
+  place-items: center;
+  font-weight: 500;
+}
+
 .page .face img {
   width: 132%;
   max-width: none;

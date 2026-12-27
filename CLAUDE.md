@@ -77,7 +77,7 @@ Releases are automatic: a version change that lands on `main` triggers the tag a
 `landing/` notes ([landing/README.md](./landing/README.md) has the details):
 
 - Static pages: Vite with `vite-react-ssg`. Routes are in `landing/src/main.tsx`. Nothing in a component may differ between the build and the first render in the browser.
-- **The landing page** is a file in agent-fs, `/landing.md`, and the site shows its real versions and comments. Change the file there, then run `pnpm history`. Never edit `landing/src/landing/history.json` by hand.
+- **The landing page** is a file in agent-fs, `/landing.md` on the drive `agent-fs.dev`, and the site shows its real versions and comments. Change the file there, then run `pnpm history`. Never edit `landing/src/landing/history.json` by hand.
 - **One look.** Colors, type, page width (`--site-w`) and the header are in `landing/src/site/`, for the landing and the docs. Check changes at 390, 1440 and 2560 px, in light and dark.
 - **Plain.** As few words and parts as the reader needs, each fact once: the rules are in `landing/README.md` under "Keep it plain".
 - **Docs.** The pages are Markdown in the top-level `docs/` (and `skills/agent-fs/SKILL.md` for the CLI page). `landing/docs-engine/` compiles them at build time (remark, Shiki) and fails the build on a link to a page or heading that does not exist. The operations page is generated from `docs/openapi.json`: a new op also needs an entry in `landing/docs-engine/operations.ts` (group, summary, CLI form, example).

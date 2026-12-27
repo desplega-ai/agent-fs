@@ -19,7 +19,9 @@ function Reasons({ comments }: { comments: Comment[] }) {
             const author = authorOf(entry.author)
             return (
               <div className="said" data-who={author.id} key={entry.createdAt}>
-                <span className="face">{author.portrait && <img src={author.portrait} alt="" width={240} height={240} />}</span>
+                <span className="face" aria-hidden="true">
+                  {author.portrait ? <img src={author.portrait} alt="" width={240} height={240} /> : author.name[0]}
+                </span>
                 <b>{author.name}</b>
                 <Prose text={entry.body} />
               </div>

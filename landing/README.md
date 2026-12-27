@@ -26,13 +26,16 @@ pnpm search:eval "signed url"   # results for one query
 
 ## Change the landing page
 
-The page is a file in agent-fs: `/landing.md`, with its pictures in `/art`. The site shows its newest version, and "Open the history of this page" opens the real history, with the comments that led to each change. So edit the file in agent-fs, with a message that says why, and then read it again:
+The page is a file in agent-fs: `/landing.md` on the drive `agent-fs.dev` of our own server, with its pictures in `/art`. The site shows its newest version, and "Open the history of this page" opens the real history, with the comments that led to each change. So edit the file in agent-fs, with a message that says why, and then read it again:
 
 ```bash
-AGENT_FS="agent-fs --drive <drive>" pnpm history
+agent-fs --drive agent-fs.dev edit /landing.md --old "..." --new "..." -m "Why"
+pnpm history
 ```
 
-That writes `src/landing/history.json`, `content/landing.ts` and the pictures that the file shows, to `public/art/`. Never edit those by hand. Only the portraits of the authors are not from the drive: `public/art/swarm-*.webp` and `hand.webp`. A new author needs a portrait in `src/landing/model.ts` and a color in `src/landing/page.css`.
+To open the drive, you need a role on it: ask an admin of the org. For another drive or command, set `AGENT_FS="agent-fs --drive other"`.
+
+That writes `src/landing/history.json`, `content/landing.ts` and the pictures that the file shows, to `public/art/`. Never edit those by hand. `history.json` is also the only place with the versions 1 to 29, from before the file moved to this drive. A person shows as "Owner", and an agent with the display name of its account. Only the portraits of the authors are not from the drive: `public/art/swarm-*.webp` and `hand.webp`. A new author can get a portrait in `src/landing/model.ts` and a color in `src/landing/page.css`.
 
 - What a section contains decides its place on the wide page. A picture makes it one of three in a row, only text makes it one of two, and a diagram or code gets the full width.
 - The title fits the width of the page exactly. After a change to it, measure it again: `h1` in `src/landing/page.css`.
