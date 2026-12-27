@@ -238,13 +238,72 @@ describe("UnlockLimiter", () => {
     for (let i = 0; i < 4; i++) limiter.begin("s", "ip");
     limiter.begin("s", "ip");
     limiter.succeed("s", "ip");
-    expect(limiter.begin("s", "ip")).toMatchObject({ locked: false });
+    for (let i = 0; i < 5; i++) expect(limiter.begin("s", "ip")).toMatchObject({ locked: false });
+    expect(limiter.begin("s", "ip")).toMatchObject({ locked: true });
   });
 
-  test("tracked keys stay bounded", () => {
-    const limiter = new UnlockLimiter({ maxKeys: 10 });
+  test("a success takes back only its own attempt from the link's count", () => {
+    const limiter = new UnlockLimiter({ perShare: 3 });
+    limiter.begin("s", "ip");
+    limiter.begin("s", "ip");
+    limiter.succeed("s", "ip");
+    expect(limiter.begin("s", "b")).toMatchObject({ locked: false, tripped: false });
+    expect(limiter.begin("s", "c")).toMatchObject({ locked: false, tripped: true });
+    expect(limiter.begin("s", "d")).toMatchObject({ locked: true });
+  });
+
+  test("two right passwords at once from one address leave no failure behind", () => {
+    const limiter = new UnlockLimiter({ perShare: 2 });
+    limiter.begin("s", "ip");
+    limiter.begin("s", "ip");
+    limiter.succeed("s", "ip");
+    limiter.succeed("s", "ip");
+    expect(limiter.begin("s", "a")).toMatchObject({ locked: false, tripped: false });
+  });
+
+  describe("attempts on other links", () => {
+    /** One attempt on each of 10,000 other links, from as many addresses. */
+    function useOtherLinks(limiter: UnlockLimiter): void {
+      for (let i = 0; i < 10_000; i++) limiter.begin(`other${i}`, `ip${i}`);
+    }
+
+    test("do not end a link's lockout", () => {
+      const limiter = new UnlockLimiter({ perShare: 3, now: () => 1_000_000 });
+      for (const ip of ["a", "b", "c"]) expect(limiter.begin("s", ip)).toMatchObject({ locked: false });
+      expect(limiter.begin("s", "d")).toMatchObject({ locked: true });
+      useOtherLinks(limiter);
+      expect(limiter.begin("s", "d")).toMatchObject({ locked: true });
+    });
+
+    test("do not lower a link's count before it locks", () => {
+      const limiter = new UnlockLimiter({ perShare: 3, now: () => 1_000_000 });
+      limiter.begin("s", "a");
+      limiter.begin("s", "b");
+      useOtherLinks(limiter);
+      expect(limiter.begin("s", "c")).toMatchObject({ locked: false, tripped: true });
+      expect(limiter.begin("s", "d")).toMatchObject({ locked: true });
+    });
+
+    test("do not end one address's lockout", () => {
+      const limiter = new UnlockLimiter({ now: () => 1_000_000 });
+      for (let i = 0; i < 5; i++) expect(limiter.begin("s", "a")).toMatchObject({ locked: false });
+      useOtherLinks(limiter);
+      expect(limiter.begin("s", "a")).toMatchObject({ locked: true });
+      expect(limiter.begin("s", "b")).toMatchObject({ locked: false });
+    });
+  });
+
+  test("a link is forgotten once its window ends, and no earlier", () => {
+    let now = 1_000_000;
+    const limiter = new UnlockLimiter({ now: () => now });
+    const tracked = () => (limiter as any).failures.size;
     for (let i = 0; i < 100; i++) limiter.begin(`s${i}`, "ip");
-    expect((limiter as any).failures.size).toBeLessThanOrEqual(10);
+    now += 60 * 60_000 - 1;
+    limiter.begin("s0", "ip");
+    expect(tracked()).toBe(100);
+    now += 1;
+    limiter.begin("new", "ip");
+    expect(tracked()).toBe(2); // "s0" and "new"
   });
 });
 
