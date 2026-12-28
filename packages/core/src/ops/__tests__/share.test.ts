@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { schema } from "../../db/index.js";
 import { createTestContext } from "../../test-utils.js";
 import { createUser } from "../../identity/users.js";
@@ -8,6 +8,7 @@ import { dispatchOp, getOpDefinition } from "../index.js";
 import {
   consumeShareView,
   endSharesOfDeletedFiles,
+  endSharesOfFormerMembers,
   authorizeShareBytes,
   extractShareToken,
   findShareByToken,
@@ -693,5 +694,28 @@ describe("file links end with their file", () => {
     expect(await stateOf(live.id)).toBe("active");
     expect(await stateOf(folder.id)).toBe("active");
     expect(await endSharesOfDeletedFiles(t.db)).toBe(0);
+  });
+});
+
+describe("links of a former member", () => {
+  test("startup ends the links that an older release left active", async () => {
+    const guest = await createUser(t.db, { email: "guest@example.com" });
+    await setDriveMember(t.db, { driveId: ctx.driveId, userId: guest.user.id, role: "viewer" });
+    const asGuest = { ...ctx, userId: guest.user.id };
+    await create({ expiresIn: null }, asGuest);
+    await create({ path: "/docs" }, asGuest);
+    const other = await create();
+    expect(await endSharesOfFormerMembers(t.db)).toBe(0);
+
+    // As the older release did it: the membership goes, the links stay.
+    const { driveMembers, shares } = schema;
+    await t.db.delete(driveMembers)
+      .where(and(eq(driveMembers.driveId, ctx.driveId), eq(driveMembers.userId, guest.user.id)))
+      .run();
+
+    expect(await endSharesOfFormerMembers(t.db)).toBe(2);
+    const active = (await t.db.select().from(shares).all()).filter((s) => getShareState(s) === "active");
+    expect(active.map((s) => s.id)).toEqual([other.id]);
+    expect(await endSharesOfFormerMembers(t.db)).toBe(0);
   });
 });

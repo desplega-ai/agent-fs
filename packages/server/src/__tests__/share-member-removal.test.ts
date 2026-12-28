@@ -8,11 +8,13 @@ process.env.AGENT_FS_SHARE_RATE_LIMIT = "0";
 process.env.AGENT_FS_SITE_RATE_LIMIT = "0";
 
 let db: DB;
+let s3: MockS3Client;
 let app: ReturnType<typeof createApp>;
 
 beforeAll(() => {
   db = createTestDb();
-  app = createApp(db, new MockS3Client({ capabilities: { presignedUrls: false } }) as any);
+  s3 = new MockS3Client({ capabilities: { presignedUrls: false } });
+  app = createApp(db, s3 as any);
 });
 
 function keyReq(key: string, path: string, opts?: RequestInit) {
@@ -133,5 +135,67 @@ describe("share links follow their creator's membership", () => {
     await expectServed(`${adminFile}/download`, "drvrm-BEFORE");
 
     await expectGone(`${site}after.txt`, "drvrm-AFTER");
+  });
+});
+
+describe("a link requested while its creator's membership changes", () => {
+  type Team = Awaited<ReturnType<typeof team>>;
+
+  /** The viewer's share-create, with `during` run while the request waits on storage. */
+  async function shareWhile(t: Team, path: string, during: () => Promise<void>) {
+    const original = s3.listObjects.bind(s3);
+    let reached!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    s3.listObjects = async (...args: Parameters<typeof original>) => {
+      s3.listObjects = original;
+      reached();
+      await gate;
+      return original(...args);
+    };
+    try {
+      const pending = op(t.viewer.apiKey, t.orgId, t.driveId, { op: "share-create", path, expiresIn: null });
+      await waiting;
+      await during();
+      release();
+      return await pending;
+    } finally {
+      s3.listObjects = original;
+    }
+  }
+
+  async function remove(t: Team, from: string) {
+    const res = await keyReq(t.admin.apiKey, `/orgs/${t.orgId}${from}/members/${t.viewer.userId}`, { method: "DELETE" });
+    expect(res.status).toBe(200);
+  }
+
+  /** Every link of the drive, ended ones too. The admin sees all members' links. */
+  async function linkCount(t: Team) {
+    const res = await op(t.admin.apiKey, t.orgId, t.driveId, { op: "share-list", includeInactive: true });
+    expect(res.status).toBe(200);
+    return (await res.json()).total as number;
+  }
+
+  test("control: with no change, the request returns a working link", async () => {
+    const t = await team("held");
+    const res = await shareWhile(t, "/before.txt", async () => {});
+    expect(res.status).toBe(200);
+    await expectServed(`${(await res.json()).sharePath}/download`, "held-BEFORE");
+    expect(await linkCount(t)).toBe(1);
+  });
+
+  test("a file link is refused when the creator leaves the drive meanwhile", async () => {
+    const t = await team("helddrv");
+    const res = await shareWhile(t, "/before.txt", () => remove(t, `/drives/${t.driveId}`));
+    expect(res.status).toBe(403);
+    expect(await linkCount(t)).toBe(0);
+  });
+
+  test("a folder link is refused when the creator leaves the org meanwhile", async () => {
+    const t = await team("heldorg");
+    const res = await shareWhile(t, "/", () => remove(t, ""));
+    expect(res.status).toBe(403);
+    expect(await linkCount(t)).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, isNull, lt, lte, notExists, or, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import type { OpContext } from "./types.js";
@@ -8,7 +8,7 @@ import { assertPathInsideDrive, normalizePath, normalizePrefix } from "./paths.j
 import { resolvePathKind } from "./path-kind.js";
 import { withPathLock } from "./path-lock.js";
 import { NotFoundError, PermissionDeniedError, ValidationError } from "../errors.js";
-import { getUserDriveRole, getUserOrgRole } from "../identity/rbac.js";
+import { checkPermission, getRequiredRole, getUserDriveRole, getUserOrgRole } from "../identity/rbac.js";
 
 /** Default lifetime of a share link: 24 hours. */
 export const SHARE_DEFAULT_TTL_SECONDS = 86_400;
@@ -528,26 +528,36 @@ async function createShare(
     : new Date(Math.floor(now.getTime() / 1000) * 1000 + expiresIn * 1000);
   const id = crypto.randomUUID();
 
-  // Org, drive and path are pinned here and never re-resolved from the request
-  // when the link is opened.
-  await ctx.db
-    .insert(schema.shares)
-    .values({
-      id,
-      orgId: ctx.orgId,
+  await ctx.db.transaction(async (tx) => {
+    // The dispatcher's check is as old as the storage and hashing waits above.
+    // Removing a member ends the links stored by then, so one stored later must
+    // see the membership in its own transaction.
+    await checkPermission(tx, {
+      userId: ctx.userId,
       driveId: ctx.driveId,
-      path: normalizedPath,
-      kind,
-      tokenHash: hashShareToken(token),
-      expiresAt,
-      neverExpires,
-      maxViews: params.maxViews ?? null,
-      views: 0,
-      createdBy: ctx.userId,
-      createdAt: now,
-      passwordHash,
-    })
-    .run();
+      requiredRole: getRequiredRole("share-create"),
+    });
+    // Org, drive and path are pinned here and never re-resolved from the request
+    // when the link is opened.
+    await tx
+      .insert(schema.shares)
+      .values({
+        id,
+        orgId: ctx.orgId,
+        driveId: ctx.driveId,
+        path: normalizedPath,
+        kind,
+        tokenHash: hashShareToken(token),
+        expiresAt,
+        neverExpires,
+        maxViews: params.maxViews ?? null,
+        views: 0,
+        createdBy: ctx.userId,
+        createdAt: now,
+        passwordHash,
+      })
+      .run();
+  });
 
   const sharePath = kind === "site" ? `/site/${token}/` : `/share/${token}`;
   return {
@@ -608,6 +618,31 @@ export async function endSharesOfDeletedFiles(db: DB): Promise<number> {
             .select({ one: sql`1` })
             .from(files)
             .where(and(eq(files.driveId, shares.driveId), eq(files.path, shares.path), eq(files.isDeleted, true)))
+        )
+      )
+    )
+    .returning({ id: shares.id });
+  return ended.length;
+}
+
+/**
+ * Releases before revokeSharesCreatedBy left the links of a removed member
+ * active. Run at startup: revokes those whose creator is not in the drive now.
+ * Idempotent, and like the removal it records no revoker.
+ */
+export async function endSharesOfFormerMembers(db: DB): Promise<number> {
+  const { driveMembers, shares } = schema;
+  const ended = await db
+    .update(shares)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        isNull(shares.revokedAt),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(driveMembers)
+            .where(and(eq(driveMembers.driveId, shares.driveId), eq(driveMembers.userId, shares.createdBy)))
         )
       )
     )
