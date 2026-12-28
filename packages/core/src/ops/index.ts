@@ -123,7 +123,7 @@ const opRegistry: Record<string, OpDefinition> = {
     schema: z.object({ path: z.string().max(REVEAL_MAX_PATH_LENGTH) }),
   },
   rm: {
-    description: "Delete a file. Removes from S3, cleans up FTS5 index and vector embeddings. Returns { path, deleted }.",
+    description: "Delete a file. Removes from S3, cleans up FTS5 index and vector embeddings, and revokes the share links of the file. Returns { path, deleted }.",
     handler: rm,
     schema: z.object({
       path: z.string(),
@@ -131,7 +131,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   mv: {
-    description: "Move or rename a file. Preserves version history at the new path. Returns { from, to, version }.",
+    description: "Move or rename a file. Preserves version history at the new path. Share links of the file do not follow it: they are revoked. Returns { from, to, version }.",
     handler: mv,
     schema: z.object({
       from: z.string(),
@@ -324,7 +324,7 @@ const opRegistry: Record<string, OpDefinition> = {
     }),
   },
   "share-create": {
-    description: "Create a public share link for a file or folder. A file gets an unauthenticated /share/<token> page on the API host with a preview (markdown, text/code, image, PDF, audio, video, and HTML pages rendered in a sandboxed frame with only that file shared) and a Download button. A folder becomes an HTML site (kind \"site\") at /site/<token>/: index.html is the entry page (without one, the only HTML page opens, or else a list of the HTML pages), relative paths resolve inside the folder, and pages run in a sandbox with no cookies or localStorage. A site page can read every file under its folder while the link is valid. Default expiry is 24 hours (max 7 days); expiresIn null makes a link with no time limit, which ends only with share-revoke or at maxViews. Set maxViews to limit how often a file page can be opened (maxViews=1 is a one-off link; folders reject maxViews). Anyone with the link can open it, so share deliberately. To protect a file link, set password (8-256 characters, stored only as a bcrypt hash) or generatePassword: true (the response carries the generated password once; it cannot be read again). A viewer then enters the password in the browser; a correct one opens the file for 12 hours and counts one view; 5 wrong guesses from one address in 15 minutes lock that address out. Give the password to the recipient through a different channel than the link. Never put both in one message. Folders reject a password, and a password cannot be changed: revoke the link and create a new one. Returns { id, kind, url, urlSource, sharePath, path, expiresIn, expiresAt, maxViews, protected, password? } (expiresIn and expiresAt are null for a link that never expires; password only with generatePassword); urlSource (always present) is \"configured\" when url is built on AGENT_FS_PUBLIC_URL, \"request\" when it comes from the request's Host (resolve sharePath against the address you reached the API at). The link is shown only once; keep the id to revoke it.",
+    description: "Create a public share link for a file or folder. A file gets an unauthenticated /share/<token> page on the API host with a preview (markdown, text/code, image, PDF, audio, video, and HTML pages rendered in a sandboxed frame with only that file shared) and a Download button. A folder becomes an HTML site (kind \"site\") at /site/<token>/: index.html is the entry page (without one, the only HTML page opens, or else a list of the HTML pages), relative paths resolve inside the folder, and pages run in a sandbox with no cookies or localStorage. A site page can read every file under its folder while the link is valid. Default expiry is 24 hours (max 7 days); expiresIn null makes a link with no time limit, which ends only with share-revoke, at maxViews, or when the file is deleted or moved. Set maxViews to limit how often a file page can be opened (maxViews=1 is a one-off link; folders reject maxViews). Anyone with the link can open it, so share deliberately. To protect a file link, set password (8-256 characters, stored only as a bcrypt hash) or generatePassword: true (the response carries the generated password once; it cannot be read again). A viewer then enters the password in the browser; a correct one opens the file for 12 hours and counts one view; 5 wrong guesses from one address in 15 minutes lock that address out. Give the password to the recipient through a different channel than the link. Never put both in one message. Folders reject a password, and a password cannot be changed: revoke the link and create a new one. Returns { id, kind, url, urlSource, sharePath, path, expiresIn, expiresAt, maxViews, protected, password? } (expiresIn and expiresAt are null for a link that never expires; password only with generatePassword); urlSource (always present) is \"configured\" when url is built on AGENT_FS_PUBLIC_URL, \"request\" when it comes from the request's Host (resolve sharePath against the address you reached the API at). The link is shown only once; keep the id to revoke it.",
     handler: shareCreate,
     schema: z.object({
       path: z.string(),

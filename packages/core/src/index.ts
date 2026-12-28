@@ -89,6 +89,7 @@ export { reconcileStorageIntents, drainStorageIntents } from "./ops/storage-inte
 export {
   shareCreate,
   shareRevoke,
+  endSharesOfDeletedFiles,
   findShareByToken,
   getShareState,
   authorizeShareBytes,

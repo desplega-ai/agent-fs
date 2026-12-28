@@ -354,7 +354,7 @@ export function renderExpiredPage(): string {
     "Link expired · agent-fs",
     `<div class="center">
 <h1>This link has expired</h1>
-<p>It has passed its expiry time, been revoked, or already been opened the maximum number of times.</p>
+<p>It has passed its expiry time, been revoked, already been opened the maximum number of times, or its file was deleted or moved.</p>
 <p>Ask the person who shared it for a new link.</p>
 </div>`
   );
@@ -382,7 +382,7 @@ ${error}<form class="unlock" method="post" action="/share/${input.token}/unlock"
 /** The password page is the one share page that may submit a form, to its own origin. */
 export const PASSWORD_PAGE_CSP = buildCsp(null).replace("form-action 'none'", "form-action 'self'");
 
-/** The link is valid but its file is gone (deleted or moved). */
+/** The link is valid but storage has no object for its file. */
 export function renderUnavailablePage(): string {
   return shell(
     "File unavailable · agent-fs",

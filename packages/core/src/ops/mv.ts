@@ -19,6 +19,7 @@ import { canRenderPdfPages } from "../search/pdf.js";
 import { withPathLock } from "./path-lock.js";
 import { withStorageIntent } from "./storage-intent.js";
 import { copiedContent } from "./copied-content.js";
+import { endFileShares } from "./share.js";
 
 export async function mv(
   ctx: OpContext,
@@ -90,7 +91,8 @@ export async function mv(
       });
       const targetVersion = await readCurrentVersion(ctx.db, { path: to, driveId: ctx.driveId });
 
-      // 4. Delete original
+      // 4. Delete original. Its links do not follow it to the new path.
+      await endFileShares(ctx, from);
       await ctx.s3.deleteObject(fromKey);
 
       // 5. Mark old path as deleted

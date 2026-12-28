@@ -2681,6 +2681,20 @@ async function runStandardTests(daemonUrl: string) {
     assert((await fetch(b.url)).status, 410);
   });
 
+  await test("rm and mv end the links of a file, and a new file at the path needs a new link", async () => {
+    for (const remove of ["rm /share-e2e-life.txt", "mv /share-e2e-life.txt /share-e2e-moved.txt"]) {
+      runJson('write /share-e2e-life.txt --content "first"');
+      const first = runJson("share-create /share-e2e-life.txt --expires-in never");
+      assert((await fetch(first.url)).status, 200);
+      runJson(remove);
+      runJson('write /share-e2e-life.txt --content "second"');
+      assert((await fetch(first.url)).status, 410, `Expected the link to end with ${remove}`);
+      assert((await fetch(`${first.url}/download`)).status, 410);
+      const second = runJson("share-create /share-e2e-life.txt");
+      assertIncludes(await (await fetch(second.url)).text(), "second");
+    }
+  });
+
   await test("unknown share tokens get the expired page, not a server error", async () => {
     const res = await fetch(`${shareBase}/share/${"A".repeat(43)}`);
     assert(res.status, 404);
