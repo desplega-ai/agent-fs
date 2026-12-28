@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 18483)
+Total output lines: 883
+
 ---
 name: agent-fs
 description: >-
@@ -284,6 +287,7 @@ agent-fs fts 'ai AND tinkerers'
 ```
 
 On a server with Postgres, `NEAR(a b, n)` ignores the distance `n`, and results can come in a slightly different order.
+Invalid FTS5 patterns return `VALIDATION_ERROR` on the `pattern` field; quote literal hyphenated or colon-separated terms and retry.
 Double an embedded quote inside an FTS quoted term. Backslash escaping does not escape an FTS quote.
 Glob patterns are case-sensitive. Full-text matches indexed tokens. Neither mode corrects spelling errors.
 `find` ignores case and accents in the query. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.
@@ -305,80 +309,7 @@ Inside the agent swarm, prefer the `data-query` MCP tool (`ctx.data.query` in sc
 |---------|-------|-------------|
 | `comment add` | `agent-fs comment add <path> --body <text> [--mention <user-id-or-email>]... [--line <n> \| --line-start <n> --line-end <n>] [--quote <text> [--quote-prefix <text>] [--quote-suffix <text>]] [--quoted-content <text>]` | Add a comment to a file. `--quote` anchors it to exact text that the web app re-finds after edits; prefix/suffix pick the right occurrence when the text repeats. Repeat `--mention` to notify drive members; each one also fires a `comment.mentioned` webhook. |
 | `comment reply` | `agent-fs comment reply <comment-id> --body <text> [--mention <user-id-or-email>]...` | Reply to a comment and optionally mention drive members |
-| `comment list` | `agent-fs comment list [path] [--prefix <path>] [--resolved] [--limit <n>] [--offset <n>]` | List comments with inline replies. Use `--prefix` for all comments below a directory. Do not combine a positional path with `--prefix`. `--limit` and `--offset` are integers; malformed values fail locally. |
-| `comment get` | `agent-fs comment get <id>` | Get a comment with its replies |
-| `comment update` | `agent-fs comment update <id> --body <text> [--mention <user-id-or-email>]... [--clear-mentions]` | Update a comment and optionally replace or clear its mentions (author only) |
-| `comment delete` | `agent-fs comment delete <id>` | Soft-delete a comment (author only) |
-| `comment resolve` | `agent-fs comment resolve <id>` | Resolve a comment |
-| `comment reopen` | `agent-fs comment reopen <id>` | Reopen a resolved comment |
-| `comment notifications` | `agent-fs comment notifications [--kind <comment\|mention>]... [--unread] [--limit <n>]` | List notifications for the current user. The default kind is `comment`. |
-| `comment read` | `agent-fs comment read [ids...] [--all [--kind <comment\|mention>]...]` | Mark selected notification event IDs, or all active-drive notification kinds, as read. `--all` defaults to `comment`. |
-
-**Only `--mention` (the `mentions` param) notifies someone and fires the `comment.mentioned` webhook. Typing `@name` in the body text does nothing.** `comment update` with `--mention` fires `comment.mentioned` only for users it newly adds.
-
-Comments work on any file, HTML included. People can select text on a rendered `.html` page in the web app and comment on it, as on a markdown preview. Those comments carry a `quote` and the source lines the text sits on, or no lines when a script added the text after the page loaded. Use `--quote` on HTML for the same reason: it anchors to the text people see on the page.
-
-### Webhooks
-
-A webhook sends a signed HTTP POST (Standard Webhooks headers) to a URL when a comment is created, mentions someone, is edited, resolved, reopened or deleted, or when a file gets a new version. Event types: `comment.created`, `comment.mentioned`, `comment.updated`, `comment.resolved`, `comment.reopened`, `comment.deleted`, `file.changed`. A hook gets only the types it lists: `file.changed` must be named explicitly. Full receiver guide: `docs/webhooks.md` (https://agent-fs.dev/docs/webhooks).
-
-| Command | Usage | Who may run it | Description |
-|---------|-------|----------------|-------------|
-| `webhook create` | `agent-fs webhook create <url> --event <type>... [--org-wide] [--description <text>] [--path-prefix <dir>]` | Drive admin or org admin; `--org-wide` needs org admin | Create a hook for the active drive, or with `--org-wide` for every drive in the org. `--path-prefix /docs/` limits `file.changed` to that directory (comment events are not filtered). Prints the `whsec_` signing secret **once**. |
-| `webhook list` | `agent-fs webhook list [--scope drive\|org\|all]` | Drive admin (drive hooks), org admin (org hooks) | List hooks with their state (`enabled`, `disabledReason`, `consecutiveFailures`, `workerEnabled`). Never shows secrets. |
-| `webhook update` | `agent-fs webhook update <id> [--url <url>] [--event <type>]... [--description <text>] [--path-prefix <dir>] [--enable\|--disable] [--rotate-secret]` | Drive hook: drive admin or org admin. Org hook: org admin | Change a hook. `--event` replaces the list. An empty `--path-prefix` clears it. `--enable` resets the failure state. `--rotate-secret` prints a new secret once; the old one stops working at once. |
-| `webhook delete` | `agent-fs webhook delete <id>` | Drive hook: drive admin or org admin. Org hook: org admin | Delete a hook and its deliveries. |
-| `webhook test` | `agent-fs webhook test <id>` | Drive hook: drive admin or org admin. Org hook: org admin | Send a signed `ping` now and print `{ ok, statusCode, error, durationMs }`. Exits 1 unless the receiver answers 2xx. Works with the worker off. |
-| `webhook deliveries` | `agent-fs webhook deliveries <id> [--status pending\|delivered\|failed] [--limit <n>] [--cursor <cursor>] [--payload]` | Same as the hook | List the hook's deliveries newest first: `status`, `attempts`, `nextAttemptAt`, `lastStatusCode`, `lastError`. `--payload` adds the exact JSON body sent. Page with `nextCursor`. |
-| `webhook redeliver` | `agent-fs webhook redeliver <delivery-id>` | Same as the hook | Send one delivery again now with the same `webhook-id` and body. Keeps the attempt count. Refused while the hook is disabled: run `webhook update <id> --enable` first. |
-
-- The URL must be public `https://`. Private, loopback and link-local targets are refused unless the server lists the host in `AGENT_FS_WEBHOOK_ALLOWED_HOSTS`. Redirects are not followed, so give the final URL.
-- Nothing is sent unless the server runs with `AGENT_FS_WEBHOOK_WORKER=true`; `workerEnabled: false` in a response means events only queue.
-- Delivery is at least once: dedupe on the `webhook-id` header. Failures retry for about 28 hours. A `410` answer, or 5 days of failures, disables the hook.
-- Delivered and failed deliveries are pruned 30 days after creation; pending ones are kept.
-- `file.changed` fires once per new file version (write, edit, append, revert, cp, rm, FUSE writes; `mv` sends a `write` for the new path and a `delete` for the old). Its payload is `path`, `version`, `operation`, `author`, `size`, `etag`, never the content: `cat` the path to read it. A write with unchanged bytes sends nothing.
-- An org hook sees events in every drive of the org. A drive hook is managed from its own drive (`--drive <id>`).
-
-### Favorites
-
-Favorites are per user: each user stars files and folders in a drive and only sees their own stars. The server takes the user from the API key; no command accepts a user id. Viewer role is enough.
-
-| Command | Usage | Description |
-|---------|-------|-------------|
-| `favorite-add` | `agent-fs favorite-add <path>` | Star a file or folder. Starring twice is a no-op. Returns `{ path, kind, createdAt, favorited }`. |
-| `favorite-remove` | `agent-fs favorite-remove <path>` | Remove your star. Works even when the path is gone. Returns `{ path, removed }`. |
-| `favorite-list` | `agent-fs favorite-list` | Your favorites in the active drive, sorted by path. Folders print with a trailing `/`. |
-
-Stars follow files: `mv` moves every user's star on the file to the new path, `rm` removes it, and a folder's star is removed once the folder is gone (its last file deleted or moved out).
-
-### Setup & Auth
-
-| Command | Usage | Description |
-|---------|-------|-------------|
-| `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>] [--trustedrouter-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
-| `init` | `agent-fs init [options]` | Alias for `onboard`, with the same flags |
-| `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
-| `auth whoami` | `agent-fs auth whoami` | Show current user info |
-| `auth reset-key` | `agent-fs auth reset-key` | Reset your own API key. The old key stops working immediately. |
-
-### Member Management
-
-| Command | Usage | Description |
-|---------|-------|-------------|
-| `members` | `agent-fs members` | List the active drive's members with user ID, email, and display name. Available to every drive member. Roles are omitted. |
-| `member list` | `agent-fs member list` | List org members (use `--drive <id>` for drive members) |
-| `member invite` | `agent-fs member invite <email> --role <role> [--to <drive>[:<role>]]...` | Invite someone to the org. Without `--to`: the default drive with `--role`. With `--to`: exactly the listed drives (id or name), each with its own role (defaults to `--role`). Anyone not yet in the org, with or without an account, gets a pending invite: the command prints an accept link to send them, and they join when they accept it. Someone already in the org has the grants applied at once. |
-| `member invites` | `agent-fs member invites` | List pending invites (id, email, drives, expiry; org admin only) |
-| `member invite-revoke` | `agent-fs member invite-revoke <id>` | Revoke a pending invite so its link stops working (org admin only) |
-| `member add` | `agent-fs --drive <id-or-name> member add <email> --role <role>` | Give an existing org member access to a drive. Raise-only: a role they already hold is never lowered, and the command prints the role they end up with. To lower it, use `member update-role --drive <id>` |
-| `member update-role` | `agent-fs member update-role <email> --role <role>` | Update org role (use `--drive <id>` for drive role). The only admin of an org or a drive cannot be demoted: make someone else admin first |
-| `member remove` | `agent-fs member remove <email>` | Remove from org (use `--drive <id>` for drive only). The only admin of an org or a drive cannot be removed, and removing an org member is refused while they are the only admin of any of its drives |
-| `member reset-key` | `agent-fs member reset-key <email>` | Reset a member's API key for this org (org admin only). The new key reaches only this org and replaces their earlier keys for it; their own keys keep working. For your own email it rotates your primary key. |
-| `invite accept` | `agent-fs invite accept <link-or-token>` | Accept an org invite as the signed-in account (its email must match the invite: an exact match, or the only account whose email differs just in letter case) |
-
-The `--drive` flag is a global option — place it before the subcommand: `agent-fs --drive <id> member list`.
-
-`members` is viewer-accessible and returns no roles. The `member` management commands remain admin-gated. Org-scoped commands require org `admin`. Drive-scoped commands (`--drive <id>`) require drive `admin` or admin of the owning org, and the drive must belong to the current org. Non-admins get a permission error. Org or drive IDs outside your memberships return "not found". `member add` only works for people already in the org (otherwise "Not a member of this org"); bringing in someone new is `member invite`, which needs org admin.
+| `comment list` | `agent-fs comment list [path] [--prefix <path>] [--resolved] [--limit <n>] [--offset <n>]` | List comments with inline replies. Use…2483 tokens truncated…ers` is viewer-accessible and returns no roles. The `member` management commands remain admin-gated. Org-scoped commands require org `admin`. Drive-scoped commands (`--drive <id>`) require drive `admin` or admin of the owning org, and the drive must belong to the current org. Non-admins get a permission error. Org or drive IDs outside your memberships return "not found". `member add` only works for people already in the org (otherwise "Not a member of this org"); bringing in someone new is `member invite`, which needs org admin.
 
 **Pending invites.** Inviting anyone who is not in the org yet creates a pending invite, whether or not the email has an account: nobody joins an org without accepting. The command prints `Pending: <email> joins once they accept. Send them: <link>`; agent-fs sends no email, so pass the link on yourself. The link (`https://<app>/invite#<token>`; the token sits in the fragment so no server logs it) works once, expires in 7 days, and only for an account with the invited email. Older `/invite/<token>` links still work. Inviting the same email again replaces the old link; once the person is in the org, inviting them again applies the grants at once and the old link stops working. The invitee signs in as that email (or registers it with `agent-fs auth register <email>`), then runs `agent-fs invite accept <link-or-token>` and gets exactly the invited org role and drives. Drives deleted in the meantime are skipped. MCP: `member-invite` returns `status: "pending"` with `acceptUrl`/`token`, `member-invites` lists (or revokes with `revokeId`), `invite-accept` accepts.
 
