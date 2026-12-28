@@ -284,6 +284,7 @@ agent-fs fts 'ai AND tinkerers'
 ```
 
 On a server with Postgres, `NEAR(a b, n)` ignores the distance `n`, and results can come in a slightly different order.
+Invalid FTS5 patterns return `VALIDATION_ERROR` on the `pattern` field; quote literal hyphenated or colon-separated terms and retry.
 Double an embedded quote inside an FTS quoted term. Backslash escaping does not escape an FTS quote.
 Glob patterns are case-sensitive. Full-text matches indexed tokens. Neither mode corrects spelling errors.
 `find` ignores case and accents in the query. It matches skipped letters only when no file has every word as typed. It does not correct swapped or wrong letters.

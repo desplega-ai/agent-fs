@@ -38,7 +38,11 @@ export async function fts(
     // fault: SQLite throws a plain error that the server would map to a
     // 500, so convert it to a ValidationError on the pattern field.
     const message = err instanceof Error ? err.message : String(err);
-    if (message.startsWith("fts5: syntax error") || message === "unterminated string") {
+    if (
+      message.startsWith("fts5: syntax error") ||
+      message === "unterminated string" ||
+      message.startsWith("no such column: ")
+    ) {
       throw new ValidationError(`Invalid FTS5 pattern: ${message}`, {
         field: "pattern",
         suggestion:
