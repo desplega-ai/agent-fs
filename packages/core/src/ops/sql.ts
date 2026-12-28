@@ -90,6 +90,13 @@ function memoryLimit(): string {
   return "512MB";
 }
 
+/** Applies the memory limit to a DuckDB instance. Every instance that reads documents needs it. */
+async function limitMemory(conn: { run: (sql: string) => Promise<unknown> }): Promise<void> {
+  await conn.run(`SET memory_limit=${lit(memoryLimit())}`);
+  // No spill files: closing an instance that has some throws after the lockdown and aborts the process.
+  await conn.run("SET temp_directory=''");
+}
+
 /** SQL single-quoted string literal (paths we generate never contain quotes, but escape anyway). */
 function lit(s: string): string {
   return `'${s.replace(/'/g, "''")}'`;
@@ -800,9 +807,7 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     // --- Setup phase: materialize every binding into in-memory tables ---
     instance = await DuckDBInstance.create(":memory:");
     conn = await instance.connect();
-    await conn.run(`SET memory_limit=${lit(memoryLimit())}`);
-    // No spill files: closing an instance that has some throws after the lockdown and aborts the process.
-    await conn.run("SET temp_directory=''");
+    await limitMemory(conn);
 
     if (bindings.some((b) => b.format === "xlsx")) {
       await conn.run("INSTALL excel");
@@ -1021,6 +1026,7 @@ async function bridgeSqliteToParquet(
   const conn = await bridge.connect();
   registerConn(conn);
   try {
+    await limitMemory(conn);
     await conn.run("INSTALL sqlite");
     await conn.run("LOAD sqlite");
     for (let i = 0; i < bindings.length; i++) {
@@ -1051,7 +1057,8 @@ async function bridgeSqliteToParquet(
         // A timeout interrupt surfaces as a clean timeout error.
         checkTimeout();
         const message = err instanceof Error ? err.message : String(err);
-        throw new ValidationError(`Failed to load ${b.path} as sqlite: ${message}`);
+        const prefix = `Failed to load ${b.path} as sqlite: `;
+        throw outOfMemoryError(message, prefix) ?? new ValidationError(prefix + message);
       }
     }
   } finally {
