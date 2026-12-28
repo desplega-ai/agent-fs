@@ -157,6 +157,43 @@ describe("LocalStorageAdapter", () => {
     expect(dec(got.body)).toBe("copy me");
   });
 
+  test("writing over a folder or through a file rejects with VALIDATION_ERROR", async () => {
+    await adapter.putObject(key("notes/a.md"), "keep me");
+
+    await expect(adapter.putObject(key("notes"), "x")).rejects.toMatchObject({
+      name: "ValidationError",
+      code: "VALIDATION_ERROR",
+      message: "Path is a folder: /notes",
+    });
+    await expect(adapter.putObject(key("notes/a.md/b.md"), "x")).rejects.toMatchObject({
+      name: "ValidationError",
+      code: "VALIDATION_ERROR",
+      message: "A parent of the path is a file: /notes/a.md/b.md",
+    });
+
+    // The existing file and folder are untouched, and no extra object appeared.
+    expect(dec((await adapter.getObject(key("notes/a.md"))).body)).toBe("keep me");
+    const listing = await adapter.listObjects(key("notes/"), { delimiter: "/" });
+    expect(listing.objects.map((o) => o.key)).toEqual([key("notes/a.md")]);
+  });
+
+  test("copying onto a folder or through a file rejects with VALIDATION_ERROR and leaves the source in place", async () => {
+    await adapter.putObject(key("src.txt"), "copy me");
+    await adapter.putObject(key("notes/a.md"), "keep me");
+
+    await expect(adapter.copyObject(key("src.txt"), key("notes"))).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "Path is a folder: /notes",
+    });
+    await expect(adapter.copyObject(key("src.txt"), key("notes/a.md/b.md"))).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "A parent of the path is a file: /notes/a.md/b.md",
+    });
+
+    expect(dec((await adapter.getObject(key("src.txt"))).body)).toBe("copy me");
+    expect(dec((await adapter.getObject(key("notes/a.md"))).body)).toBe("keep me");
+  });
+
   test("version round-trip: getObject(key) is latest; getObject(key, oldHash) is the older bytes", async () => {
     const v1 = await adapter.putObject(key("ver.txt"), "version one");
     const v2 = await adapter.putObject(key("ver.txt"), "version two");

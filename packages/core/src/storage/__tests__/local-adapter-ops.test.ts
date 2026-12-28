@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { LocalStorageAdapter } from "../local-adapter.js";
 import { createTestContext } from "../../test-utils.js";
 import { getS3Key } from "../../ops/versioning.js";
-import { write, edit, append, log, diff, revert, signedUrl, stat } from "../../ops/index.js";
-import { UnsupportedOperation, NotFoundError } from "../../errors.js";
+import { write, edit, append, log, diff, revert, signedUrl, stat, cat, mv, cp } from "../../ops/index.js";
+import { UnsupportedOperation, NotFoundError, ValidationError } from "../../errors.js";
 import type { OpContext } from "../../ops/types.js";
 
 const PATH = "/doc.txt";
@@ -109,5 +109,39 @@ describe("LocalStorageAdapter — op-level versioning (full tier)", () => {
     await write(ctx, { path: PATH, content: "second\n" });
     const b = await stat(ctx, { path: PATH });
     expect(b.etag).not.toBe(a.etag);
+  });
+
+  test("write, mv and cp onto a folder or through a file reject with VALIDATION_ERROR", async () => {
+    await write(ctx, { path: "/notes/a.md", content: "keep me\n" });
+
+    const folderErr = { name: "ValidationError", code: "VALIDATION_ERROR", message: "Path is a folder: /notes" };
+    const parentErr = { name: "ValidationError", code: "VALIDATION_ERROR", message: "A parent of the path is a file: /notes/a.md/b.md" };
+
+    for (const op of [
+      () => write(ctx, { path: "/notes", content: "x" }),
+      () => mv(ctx, { from: "/notes/a.md", to: "/notes" }),
+      () => cp(ctx, { from: "/notes/a.md", to: "/notes" }),
+    ]) {
+      const err = await op().then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err).toMatchObject(folderErr);
+    }
+
+    for (const op of [
+      () => write(ctx, { path: "/notes/a.md/b.md", content: "x" }),
+      () => mv(ctx, { from: "/notes/a.md", to: "/notes/a.md/b.md" }),
+      () => cp(ctx, { from: "/notes/a.md", to: "/notes/a.md/b.md" }),
+    ]) {
+      const err = await op().then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err).toMatchObject(parentErr);
+    }
+
+    // A failed mv leaves the source in place with its content and history.
+    expect((await cat(ctx, { path: "/notes/a.md" })).content).toBe("keep me\n");
+    const history = await log(ctx, { path: "/notes/a.md" });
+    expect(history.versions).toHaveLength(1);
+    // No destination appeared from the failed writes/moves/copies.
+    await expect(cat(ctx, { path: "/notes" })).rejects.toBeDefined();
   });
 });
