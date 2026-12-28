@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Files } from "files-sdk";
 import { fs } from "files-sdk/fs";
-import { UnsupportedOperation } from "../errors.js";
+import { UnsupportedOperation, ValidationError } from "../errors.js";
 import { assertKeyInsideDrive } from "./key-guard.js";
 import {
   assertLegacyWritable,
@@ -97,6 +97,38 @@ function translateError(err: unknown, key: string): unknown {
   return isFilesNotFound(err) ? noSuchKey(key, err) : err;
 }
 
+/**
+ * files-sdk reports a destination that a regular file cannot take as a
+ * `Conflict` error whose cause is the raw filesystem error: `EISDIR` when the
+ * destination itself is a folder, `EEXIST` / `ENOTEMPTY` when a parent of it is
+ * a file. S3 keys are flat, so S3 accepts such a destination; the local
+ * backend cannot, and must answer with the conflict instead of the raw `EISDIR`
+ * / `EEXIST` text (which surfaces as an internal server error).
+ */
+const CONFLICT_FS_CODES = new Set(["EISDIR", "ERR_FS_EISDIR", "EEXIST", "ENOTEMPTY", "ELOOP", "ENOTDIR"]);
+
+/** Show a storage key as the drive path a caller used (`/notes/a.md`). */
+function displayKey(key: string): string {
+  const match = /^[^/]+\/drives\/[^/]+\/(.*)$/.exec(key);
+  return match ? `/${match[1]}` : key;
+}
+
+function destinationConflictError(key: string, err: unknown): ValidationError | undefined {
+  if (!err || typeof err !== "object" || (err as { code?: unknown }).code !== "Conflict") {
+    return undefined;
+  }
+  const cause = (err as { cause?: unknown }).cause;
+  const fsCode =
+    cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
+  if (typeof fsCode !== "string" || !CONFLICT_FS_CODES.has(fsCode)) return undefined;
+  const path = displayKey(key);
+  const isFolder = fsCode === "EISDIR" || fsCode === "ERR_FS_EISDIR";
+  return new ValidationError(
+    isFolder ? `Path is a folder: ${path}` : `A parent of the path is a file: ${path}`,
+    { field: "path", suggestion: "Choose another path inside the drive, e.g. /docs/report.pdf" },
+  );
+}
+
 function noSuchKey(key: string, cause?: unknown): Error {
   const e = new Error(`NoSuchKey: ${key}`);
   e.name = "NoSuchKey";
@@ -160,11 +192,15 @@ export class LocalStorageAdapter implements StorageAdapter {
       await legacyPut(this.root, key, bytes, contentType);
       return { etag: hash, versionId: hash };
     }
-    await this.files.upload(
-      key,
-      bytes,
-      contentType ? { contentType } : undefined,
-    );
+    try {
+      await this.files.upload(
+        key,
+        bytes,
+        contentType ? { contentType } : undefined,
+      );
+    } catch (err) {
+      throw destinationConflictError(key, err) ?? err;
+    }
 
     return { etag: hash, versionId: hash };
   }
