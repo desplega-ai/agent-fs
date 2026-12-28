@@ -7,16 +7,15 @@ import {
   findShareByToken,
   getShareState,
   openShareView,
-  presignShareUrl,
   recordShareUnlockLocked,
   recordShareViewed,
   shareStorageKey,
   unlockShare,
   verifySharePassword,
 } from "@/core";
-import type { DB, StorageAdapter, ShareByteAccess, ShareRecord } from "@/core";
+import type { ByteRange, DB, StorageAdapter, ShareByteAccess, ShareRecord } from "@/core";
 import { decodeIndexableText, encodeRFC5987ValueChars, withUtf8Charset } from "@/core/ops/mime.js";
-import { cancelBody, readSmallFile } from "../http-range.js";
+import { cancelBody, contentRange, rangeToServe, readRange, readSmallFile, unsatisfiableHeaders } from "../http-range.js";
 import { clientIp, ipRateLimitMiddleware } from "../middleware/ip-rate-limit.js";
 import { resolveApiUrl } from "../public-url.js";
 import { UnlockLimiter } from "../share/unlock-limit.js";
@@ -35,6 +34,7 @@ import {
   renderPreviewBotPage,
   renderSharePage,
   renderUnavailablePage,
+  SHARE_BASELINE_CSP,
   SHARE_HTML_MAX_BYTES,
   shareContentType,
   shareSecurityHeaders,
@@ -45,8 +45,6 @@ import { renderMarkdownDocument } from "../share/markdown.js";
 /** Largest text/markdown file rendered into the page; bigger ones are download-only. */
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const isTextPreview = ({ kind }: ShareFileType) => kind === "markdown" || kind === "text" || kind === "sniff";
-/** Longest a /raw or /download redirect's presigned URL lives. */
-const DOWNLOAD_URL_TTL_SECONDS = 300;
 
 function isNotFound(err: any): boolean {
   return err?.name === "NotFound" || err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404;
@@ -189,11 +187,7 @@ export function shareRoutes(
     let body: ShareBody;
     let embedSource: string | null = null;
     try {
-      const built = await buildBody({ s3, key, share: spent, type, size, bytes, token, grant });
-      // No time left to issue an embed URL for: the link is over.
-      if (!built) return expired(spent);
-      body = built.body;
-      embedSource = built.embedSource;
+      ({ body, embedSource } = await buildBody({ s3, key, type, size, bytes, token, grant }));
     } catch (err: any) {
       if (isNotFound(err)) return html(404, renderUnavailablePage());
       throw err;
@@ -223,6 +217,9 @@ export function shareRoutes(
   });
 
   // --- Byte routes: /raw (inline embed) and /download (attachment) ---
+  //
+  // Every byte goes through this server, on every backend, so each request is
+  // answered from the link's current state.
   //
   // A view-limited link never serves bytes on its token alone: the request must
   // carry the grant that was issued with a counted page view (`?g=`). Time and
@@ -301,9 +298,7 @@ export function shareRoutes(
     const filename = filenameOf(share);
 
     if (type.kind === "html") {
-      // Always proxied, never presigned: storage cannot send the sandbox CSP
-      // that gives the page an opaque origin. Refuse an oversized page from
-      // its size alone, before reading a byte of it.
+      // Refuse an oversized page from its size alone, before reading a byte of it.
       let bytes: Uint8Array | null;
       try {
         bytes = await readSmallFile(db, s3, { driveId: share.driveId, path: share.path, key }, SHARE_HTML_MAX_BYTES);
@@ -320,20 +315,9 @@ export function shareRoutes(
       });
     }
 
-    if (s3.capabilities.presignedUrls) {
-      const url = await presignShareUrl(s3, share, key, {
-        capSeconds: DOWNLOAD_URL_TTL_SECONDS,
-        contentType: type.mime,
-        disposition: contentDisposition("inline", filename),
-      });
-      // Signing took time: authorize again before any redirect is released.
-      const again = await authorizeBytes(c);
-      if (!again.ok) return deniedBytes(again);
-      if (url === null) return plain(410, "This link has expired");
-      return redirect(url);
-    }
     return streamObject(s3, key, shareContentType(type), contentDisposition("inline", filename), {
       embed: { pdf: type.kind === "pdf" },
+      range: rangeToServe(c.req),
       stillAllowed: async () => (await authorizeBytes(c)).ok,
     });
   });
@@ -349,33 +333,10 @@ export function shareRoutes(
     const type = classifyShareFile(share.path);
     const key = shareStorageKey(share);
     if (!key) return plain(404, "This file is no longer available");
-    const filename = filenameOf(share);
-    const disposition = contentDisposition("attachment", filename);
-
-    try {
-      if (s3.capabilities.presignedUrls) {
-        await s3.headObject(key);
-        // Storage took its time: authorize again, and size the URL from now.
-        const again = await authorizeBytes(c);
-        if (!again.ok) return deniedBytes(again);
-        const url = await presignShareUrl(s3, again.share, key, {
-          capSeconds: DOWNLOAD_URL_TTL_SECONDS,
-          contentType: shareContentType(type),
-          disposition,
-        });
-        // And so did signing: nothing is released on the strength of the check above.
-        const last = await authorizeBytes(c);
-        if (!last.ok) return deniedBytes(last);
-        if (url === null) return plain(410, "This link has expired");
-        return redirect(url);
-      }
-      return await streamObject(s3, key, shareContentType(type), disposition, {
-        stillAllowed: async () => (await authorizeBytes(c)).ok,
-      });
-    } catch (err: any) {
-      if (isNotFound(err)) return plain(404, "This file is no longer available");
-      throw err;
-    }
+    return streamObject(s3, key, shareContentType(type), contentDisposition("attachment", filenameOf(share)), {
+      range: rangeToServe(c.req),
+      stillAllowed: async () => (await authorizeBytes(c)).ok,
+    });
   });
 
   router.all("*", () => plain(404, "Not found"));
@@ -412,8 +373,7 @@ function deniedBytes(access: Extract<ShareByteAccess, { ok: false }>): Response 
 }
 
 /**
- * Stream the object through the server (backends without presigned URLs, and
- * HTML pages on every backend). `embed` is set for the inline /raw route: the
+ * Stream the object through the server. `embed` is set for the inline /raw route: the
  * share page frames PDFs and HTML itself, so it needs `SAMEORIGIN` rather than
  * the blanket `DENY`. Chrome refuses to show a PDF whose own response carries
  * a restrictive CSP, so a PDF gets only `frame-ancestors`; an HTML page gets
@@ -433,6 +393,8 @@ async function streamObject(
     /** The object, when the caller already read it. */
     bytes?: Uint8Array | null;
     maxBytes?: number;
+    /** The request's `Range`. Ignored with `bytes` or `maxBytes`, which serve the file whole. */
+    range?: string;
     stillAllowed: () => Promise<boolean>;
   }
 ): Promise<Response> {
@@ -441,22 +403,31 @@ async function streamObject(
     const bytes = opts.bytes ?? (opts.maxBytes === undefined ? null : (await s3.getObject(key)).body);
     // The object may have grown since its size was checked.
     if (bytes && opts.maxBytes !== undefined && bytes.length > opts.maxBytes) return htmlTooLarge();
-    const { body, size } = bytes ? { body: bytes, size: bytes.length } : await s3.getObjectStream(key);
+    const stream = (range?: ByteRange) => s3.getObjectStream(key, range, { publicLink: true });
+    const read = bytes || opts.range === undefined ? null : await readRange(s3, key, opts.range, stream);
+    if (read?.kind === "unsatisfiable") {
+      if (!(await opts.stillAllowed())) return plain(410, "This link has expired");
+      return new Response(null, { status: 416, headers: shareSecurityHeaders(unsatisfiableHeaders(read.size)) });
+    }
+    const ranged = read?.kind === "partial" ? read : null;
+    const { body, size } = bytes ? { body: bytes, size: bytes.length } : ranged ? ranged.result : await stream();
     if (!(await opts.stillAllowed())) {
       await cancelBody(body);
       return plain(410, "This link has expired");
     }
     const csp = !embed
-      ? "default-src 'none'; sandbox"
+      ? SHARE_BASELINE_CSP
       : embed.csp
         ? embed.csp
         : embed.pdf
           ? "frame-ancestors 'self'"
           : "default-src 'none'; frame-ancestors 'self'; sandbox";
     return new Response(body as BodyInit, {
-      status: 200,
+      status: ranged ? 206 : 200,
       headers: shareSecurityHeaders({
         "Content-Type": contentType,
+        ...(!bytes && { "Accept-Ranges": "bytes" }),
+        ...(ranged && { "Content-Range": contentRange(ranged.range, ranged.size) }),
         ...(size !== undefined && { "Content-Length": String(size) }),
         "Content-Disposition": disposition,
         "Content-Security-Policy": csp,
@@ -473,15 +444,14 @@ async function streamObject(
 async function buildBody(args: {
   s3: StorageAdapter;
   key: string;
-  share: ShareRecord;
   type: ShareFileType;
   size: number;
   /** The file, when the caller already read it. */
   bytes: Uint8Array | null;
   token: string;
   grant: string | null;
-}): Promise<{ body: ShareBody; embedSource: string | null } | null> {
-  const { s3, key, share, type, size, token, grant } = args;
+}): Promise<{ body: ShareBody; embedSource: string | null }> {
+  const { s3, key, type, size, token, grant } = args;
 
   if (type.downloadOnly) {
     return {
@@ -503,17 +473,8 @@ async function buildBody(args: {
 
   if (isEmbeddable(type)) {
     const tag = type.kind === "pdf" ? "iframe" : type.kind === "image" ? "img" : type.kind === "audio" ? "audio" : "video";
-    // Always /raw, which re-authorizes every fetch, so a revoke stops the embed:
-    // a presigned URL in the page would stay valid in storage after it.
-    const embed: ShareBody = { kind: "embed", tag, src: `/share/${token}/raw${grantQuery(grant)}` };
-    if (s3.capabilities.presignedUrls) {
-      // /raw redirects to storage, so the CSP must allow that origin too. This
-      // URL is signed only to learn it, and is never released.
-      const url = await presignShareUrl(s3, share, key, { capSeconds: DOWNLOAD_URL_TTL_SECONDS });
-      if (url === null) return null;
-      return { body: embed, embedSource: `'self' ${new URL(url).origin}` };
-    }
-    return { body: embed, embedSource: "'self'" };
+    // /raw re-authorizes every fetch, so a revoke stops the embed.
+    return { body: { kind: "embed", tag, src: `/share/${token}/raw${grantQuery(grant)}` }, embedSource: "'self'" };
   }
 
   if (isTextPreview(type)) {

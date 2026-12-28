@@ -209,7 +209,7 @@ export function generateOpenAPISpec() {
         get: {
           summary: "Inline bytes for a share embed",
           description:
-            "Serves (or redirects to a short-lived presigned URL for) the shared file inline. Only images, PDF, audio, video and HTML; SVG is never served inline. An HTML page is always proxied (never presigned), at most 25 MB, with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; frame-ancestors 'self'`, so it runs in an opaque origin whether framed by the share page or opened on its own. Does not count as a view.",
+            "Serves the shared file inline, through this server on every storage backend. Only images, PDF, audio, video and HTML; SVG is never served inline. Honors one `Range`, except for HTML. An HTML page is at most 25 MB and comes with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; frame-ancestors 'self'`, so it runs in an opaque origin whether framed by the share page or opened on its own. Does not count as a view.",
           operationId: "shareRaw",
           tags: ["Share"],
           security: [],
@@ -218,9 +218,10 @@ export function generateOpenAPISpec() {
           ],
           responses: {
             "200": { description: "File bytes" },
-            "302": { description: "Redirect to a short-lived presigned URL" },
+            "206": { description: "The requested byte range" },
             "404": { description: "Not found or not embeddable" },
             "410": { description: "Link expired, revoked or used up" },
+            "416": { description: "The range starts past the end of the file" },
           },
         },
       },
@@ -228,7 +229,7 @@ export function generateOpenAPISpec() {
         get: {
           summary: "Download a shared file",
           description:
-            "Serves (or redirects to a short-lived presigned URL for) the shared file with Content-Disposition: attachment. Does not count as a view.",
+            "Serves the shared file with Content-Disposition: attachment, through this server on every storage backend. Honors one `Range`. Does not count as a view.",
           operationId: "shareDownload",
           tags: ["Share"],
           security: [],
@@ -237,9 +238,10 @@ export function generateOpenAPISpec() {
           ],
           responses: {
             "200": { description: "File bytes as an attachment" },
-            "302": { description: "Redirect to a short-lived presigned URL" },
+            "206": { description: "The requested byte range" },
             "404": { description: "File no longer available" },
             "410": { description: "Link expired, revoked or used up" },
+            "416": { description: "The range starts past the end of the file" },
           },
         },
       },

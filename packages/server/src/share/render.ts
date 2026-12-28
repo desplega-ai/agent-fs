@@ -555,8 +555,7 @@ export interface PageScripts {
 
 /**
  * Deny by default; open only what the page actually uses. `embedSource` is
- * where the embed loads from (`'self'` or one origin); null when the page
- * embeds nothing.
+ * where the embed loads from (`'self'`); null when the page embeds nothing.
  *
  * `scripts` is set only for the preview page. It allows the page's two inline
  * scripts by hash (never 'unsafe-inline', so nothing injected into the markup

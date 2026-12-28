@@ -133,6 +133,8 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
    * so long downloads never starve the other calls.
    */
   private streamClient: S3Client;
+  /** `streamClient` for `publicLink` bodies, with a pool of its own. */
+  private publicStreamClient: S3Client;
   private bucket: string;
   versioningEnabled: boolean = false;
   /** Per-call deadline; a field so tests can shorten it. */
@@ -171,11 +173,13 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
       requestHandler: { connectionTimeout, socketTimeout: S3_SOCKET_TIMEOUT_MS },
     });
     this.credentialProvider = this.client.config.credentials;
-    this.streamClient = new S3Client({
+    const streamClient = () => new S3Client({
       ...options,
       credentials: this.credentialProvider,
       requestHandler: { connectionTimeout, socketTimeout: 0 },
     });
+    this.streamClient = streamClient();
+    this.publicStreamClient = streamClient();
     this.presignClient = new S3Client({
       region: config.region,
       endpoint: config.publicEndpoint ?? config.endpoint,
@@ -312,23 +316,24 @@ export class AgentS3Client implements StorageAdapter, MultipartUploadAdapter {
     }, opts?.abortSignal);
   }
 
-  async getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean }): Promise<GetObjectStreamResult> {
+  async getObjectStream(key: string, range?: ByteRange, opts?: { prompt?: boolean; publicLink?: boolean }): Promise<GetObjectStreamResult> {
     assertKeyInsideDrive(key);
     const stop = new AbortController();
+    const streamClient = opts?.publicLink ? this.publicStreamClient : this.streamClient;
     return this.call(this.deadlineMs, async (deadline, rearm) => {
       const signal = AbortSignal.any([deadline, stop.signal]);
       const open = (client: S3Client) => this.openObject(client, signal, key, undefined, range);
       const isLarge = (size?: number) => size === undefined || size > STREAM_ABOVE_BYTES;
-      // Paused downloads can take every connection of `streamClient`, so a small
+      // Paused downloads can take every connection of the stream client, so a small
       // body must not come from it, nor one of a `prompt` caller, who reads to
       // the end at once. A range tells its size up front. A whole object does
       // not: a large download is asked for a second time.
       const download = !opts?.prompt;
       const longRange = download && !!range && isLarge(range.end - range.start + 1);
-      let got = await open(longRange ? this.streamClient : this.client);
+      let got = await open(longRange ? streamClient : this.client);
       if (download && !longRange && isLarge(got.size)) {
         (got.body as Readable).destroy();
-        got = await open(this.streamClient);
+        got = await open(streamClient);
       }
       const { body, ...info } = got;
       const deadlineMs = this.bodyDeadlineMs(info.size ?? 0);
