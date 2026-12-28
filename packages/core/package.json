@@ -10,7 +10,7 @@
     "@desplega.ai/agent-fs-storage": "workspace:*",
     "@desplega.ai/agent-fs-storage-postgres": "workspace:*",
     "@desplega.ai/agent-fs-storage-sqlite": "workspace:*",
-    "@duckdb/node-api": "1.5.3-r.3",
+    "@duckdb/node-api": "1.5.6-r.2",
     "@google/genai": "^1.45.0",
     "@chonkiejs/core": "0.0.12",
     "diff": "^8.0.3",

@@ -252,12 +252,34 @@ describe("sql op", () => {
         structs: [{ k: 1 }, null],
         arr: [1, 2],
         map: [{ key: "m", value: [1] }],
-        // The driver names every field of a row(...) "", so only the last is left.
-        unnamed: { "": 2 },
+        unnamed: [[1], 2],
       },
       { lists: null, struct: null, structs: [], arr: null, map: null, unnamed: null },
-      { lists: [], struct: { a: null, b: { c: [] } }, structs: null, arr: [3, null], map: [], unnamed: { "": 3 } },
+      { lists: [], struct: { a: null, b: { c: [] } }, structs: null, arr: [3, null], map: [], unnamed: [null, 3] },
     ]);
+  });
+
+  test("an error after the first rows is reported, not returned as a short result", async () => {
+    const { ctx } = await createTestContext();
+    const query = "SELECT CASE WHEN i = 5000 THEN error('bad row') ELSE i END AS v FROM range(9000) t(i)";
+    await expect(sql(ctx, { query, maxRows: 10_000 })).rejects.toThrow(/bad row/);
+  });
+
+  test("a sorted result over many chunks is returned in full", async () => {
+    const { ctx } = await createTestContext();
+    const result = await sql(ctx, { query: "SELECT i FROM range(9000) t(i) ORDER BY i DESC", maxRows: 10_000 });
+    expect(result.rowCount).toBe(9000);
+    expect(result.truncated).toBe(false);
+    expect(result.rows.at(-1)).toEqual({ i: 0 });
+  });
+
+  test("a large SELECT before the last statement keeps the transaction open", async () => {
+    const { ctx } = await createTestContext();
+    const result = await sql(ctx, {
+      query: `BEGIN; CREATE TABLE t AS SELECT 7 AS v; SELECT * FROM range(100000);
+        INSERT INTO t SELECT i FROM range(5000) r(i); COMMIT; SELECT count(*) AS n FROM t`,
+    });
+    expect(result.rows).toEqual([{ n: 5001 }]);
   });
 
   test("named table binding resolves when the file was written without a leading slash", async () => {
