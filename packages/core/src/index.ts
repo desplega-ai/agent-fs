@@ -90,6 +90,7 @@ export {
   shareCreate,
   shareRevoke,
   endSharesOfDeletedFiles,
+  endSharesOfFormerMembers,
   findShareByToken,
   getShareState,
   authorizeShareBytes,

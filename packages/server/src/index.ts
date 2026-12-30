@@ -20,6 +20,7 @@ import {
   countEnabledWebhookSubscriptions,
   reconcileStorageIntents,
   endSharesOfDeletedFiles,
+  endSharesOfFormerMembers,
   drainStorageIntents,
   bootStep,
   embeddingQueueDepth,
@@ -146,6 +147,8 @@ await bootStep("interrupted writes", () => Promise.race([
 // After the step above, which records deletes that a crash cut off.
 const endedShares = await bootStep("links of deleted files", () => endSharesOfDeletedFiles(db));
 if (endedShares > 0) console.log(`Revoked ${endedShares} share links whose file was deleted or moved`);
+const endedMemberShares = await bootStep("links of former members", () => endSharesOfFormerMembers(db));
+if (endedMemberShares > 0) console.log(`Revoked ${endedMemberShares} share links whose creator is no longer in the drive`);
 // Ops that failed mid-way (a storage timeout that may still have landed) leave
 // their intent behind; settle those once they are a minute old.
 setInterval(() => {
