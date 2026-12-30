@@ -5,6 +5,9 @@
 //! matter which order `GET /orgs` lists the orgs in, every drive must stay
 //! addressable under a unique slug, and `current` must route to the
 //! `/auth/me` default drive.
+//!
+//! A slug that ends in `@<driveId>` must mean the drive with that id, also
+//! when another drive's own name has that ending.
 
 use agent_fs_fuse::ipc::{HttpIpcClient, IpcTrait, Request, Response};
 use serde_json::json;
@@ -16,9 +19,22 @@ const PERSONAL_DRIVE: &str = "drive-personal";
 const OTHER_ORG: &str = "org-other";
 const OTHER_DRIVE: &str = "drive-other";
 
-/// `/auth/me` names the personal org + drive. `/orgs` lists `orgs` in the
-/// given order; each org has one drive named `default`.
+/// `(orgId, [(driveId, name)])`
+type Org<'a> = (&'a str, Vec<(&'a str, &'a str)>);
+
+/// `/orgs` lists `orgs` in the given order; each org has one drive named
+/// `default`.
 async fn mount_orgs(server: &MockServer, orgs: &[(&str, &str)]) {
+    let orgs: Vec<Org> = orgs
+        .iter()
+        .map(|(org, drive)| (*org, vec![(*drive, "default")]))
+        .collect();
+    mount_drives(server, &orgs).await;
+}
+
+/// `/auth/me` names the personal org + drive. `/orgs` lists `orgs` in the
+/// given order, each with its named drives.
+async fn mount_drives(server: &MockServer, orgs: &[Org<'_>]) {
     Mock::given(method("GET"))
         .and(path("/auth/me"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -40,17 +56,22 @@ async fn mount_orgs(server: &MockServer, orgs: &[(&str, &str)]) {
         .mount(server)
         .await;
 
-    for (org, drive) in orgs {
+    for (org, drives) in orgs {
+        let list: Vec<_> = drives
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name, "isDefault": true }))
+            .collect();
         Mock::given(method("GET"))
             .and(path(format!("/orgs/{org}/drives")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "drives": [{ "id": drive, "name": "default", "isDefault": true }],
-            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "drives": list })))
             .mount(server)
             .await;
     }
 
-    for (org, drive) in orgs {
+    let drives = orgs
+        .iter()
+        .flat_map(|(org, drives)| drives.iter().map(move |(drive, _)| (org, drive)));
+    for (org, drive) in drives {
         Mock::given(method("PUT"))
             .and(path(format!(
                 "/orgs/{org}/drives/{drive}/files/probe.md/raw"
@@ -186,4 +207,101 @@ async fn same_named_drive_in_earlier_org_does_not_take_over_default() {
         write_target(&server, &client, &current).await,
         personal_put()
     );
+}
+
+/// Mounts `orgs` and checks that the client lists exactly `slugs`, as
+/// `(driveId, slug)`, and that a write through each slug reaches its drive.
+async fn assert_slugs(orgs: &[Org<'_>], slugs: &[(&str, &str)]) {
+    let server = MockServer::start().await;
+    mount_drives(&server, orgs).await;
+    let client = HttpIpcClient::new(server.uri(), "dummy-key").unwrap();
+
+    let mut listed = list_slugs(&client).await;
+    listed.sort();
+    let mut expected: Vec<(String, String)> = slugs
+        .iter()
+        .map(|(id, slug)| (slug.to_string(), id.to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(listed, expected);
+
+    for (org, drives) in orgs {
+        for (drive, _) in drives {
+            let slug = &listed.iter().find(|(_, id)| id == drive).unwrap().0;
+            assert_eq!(
+                write_target(&server, &client, slug).await,
+                format!("/orgs/{org}/drives/{drive}/files/probe.md/raw"),
+                "slug {slug}"
+            );
+        }
+    }
+}
+
+/// Control: a name with `@` that does not end in a drive id stays as it is.
+#[tokio::test]
+async fn name_with_at_sign_stays_bare() {
+    assert_slugs(
+        &[
+            ("org-a", vec![("drive-a", "notes")]),
+            ("org-b", vec![("drive-b", "notes")]),
+            ("org-c", vec![("drive-c", "notes@team")]),
+        ],
+        &[
+            ("drive-a", "notes@drive-a"),
+            ("drive-b", "notes@drive-b"),
+            ("drive-c", "notes@team"),
+        ],
+    )
+    .await;
+}
+
+/// `drive-c` is named like the slug of `drive-a`, and `drive-d` like its id.
+#[tokio::test]
+async fn name_equal_to_another_drives_slug_gets_its_own_id() {
+    assert_slugs(
+        &[
+            ("org-a", vec![("drive-a", "notes")]),
+            ("org-b", vec![("drive-b", "notes")]),
+            (
+                "org-c",
+                vec![("drive-c", "notes@drive-a"), ("drive-d", "drive-a")],
+            ),
+        ],
+        &[
+            ("drive-a", "notes@drive-a"),
+            ("drive-b", "notes@drive-b"),
+            ("drive-c", "notes@drive-a@drive-c"),
+            ("drive-d", "drive-a"),
+        ],
+    )
+    .await;
+}
+
+/// The default drive keeps a shared name bare, but not one with that ending.
+#[tokio::test]
+async fn default_drive_named_like_another_drives_slug_gets_its_own_id() {
+    assert_slugs(
+        &[
+            (PERSONAL_ORG, vec![(PERSONAL_DRIVE, "notes@drive-a")]),
+            ("org-a", vec![("drive-a", "notes")]),
+            ("org-b", vec![("drive-b", "notes")]),
+        ],
+        &[
+            (PERSONAL_DRIVE, "notes@drive-a@drive-personal"),
+            ("drive-a", "notes@drive-a"),
+            ("drive-b", "notes@drive-b"),
+        ],
+    )
+    .await;
+}
+
+/// The drive with the id in the name is not in the listing.
+#[tokio::test]
+async fn name_that_ends_in_an_unlisted_drive_id_gets_its_own_id() {
+    let name = "notes@3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+    assert_slugs(
+        &[("org-c", vec![("drive-c", name)])],
+        &[("drive-c", &format!("{name}@drive-c"))],
+    )
+    .await;
 }

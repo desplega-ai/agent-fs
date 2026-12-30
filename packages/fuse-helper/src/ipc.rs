@@ -9,7 +9,7 @@
 //! filesystem can be unit-tested with a `MockIpc` and the integration tests
 //! can drive a stub Unix server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -455,6 +455,20 @@ struct DriveTable {
     all: Vec<DriveInfo>,
 }
 
+/// True when `name` ends in `@<driveId>`: the id of a listed drive, or any
+/// UUID, because the drive with that id can be missing from this listing.
+fn ends_in_drive_id(name: &str, ids: &HashSet<String>) -> bool {
+    let is_uuid = |s: &str| {
+        s.len() == 36
+            && s.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    };
+    name.rsplit_once('@')
+        .is_some_and(|(_, id)| ids.contains(id) || is_uuid(id))
+}
+
 #[derive(Debug, Deserialize)]
 struct OrgsResponse {
     orgs: Vec<OrgEntry>,
@@ -649,7 +663,9 @@ impl HttpIpcClient {
         // names are not unique across orgs: every org's first drive is
         // `default`. A shared name stays bare only for the `/auth/me` default
         // drive; every other holder becomes `<name>@<driveId>`, so the order
-        // of `GET /orgs` never decides which drive a path reaches.
+        // of `GET /orgs` never decides which drive a path reaches. A name that
+        // itself ends in `@<driveId>` never stays bare, so a slug with that
+        // ending always means the drive with that id.
         let default_drive = match self.ensure_auth_me().await {
             Ok(()) => self.default_drive.get().cloned(),
             Err(e) => {
@@ -661,10 +677,13 @@ impl HttpIpcClient {
         for d in &found {
             *name_count.entry(d.slug.clone()).or_default() += 1;
         }
+        let ids: HashSet<String> = found.iter().map(|d| d.id.clone()).collect();
         let mut bare = Vec::new();
         let mut qualified = Vec::new();
         for mut d in found {
-            if name_count[&d.slug] == 1 || default_drive.as_deref() == Some(d.id.as_str()) {
+            let may_stay_bare =
+                name_count[&d.slug] == 1 || default_drive.as_deref() == Some(d.id.as_str());
+            if may_stay_bare && !ends_in_drive_id(&d.slug, &ids) {
                 bare.push(d);
             } else {
                 d.slug = format!("{}@{}", d.slug, d.id);
