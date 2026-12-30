@@ -7,7 +7,7 @@ import { schema } from "../../db/index.js";
 import { createTestDb } from "../../test-utils.js";
 import type { DB } from "../../db/index.js";
 import { createUser } from "../users.js";
-import { addDriveMember, createOrg, inviteToOrg } from "../orgs.js";
+import { addDriveMember, createOrg, inviteToOrg, removeOrgMember, updateOrgMemberRole } from "../orgs.js";
 import { createDrive, setDriveMember } from "../drives.js";
 import { getUserDriveRole, getUserOrgRole } from "../rbac.js";
 import {
@@ -310,6 +310,66 @@ describe("pending invites", () => {
     expect(await getUserOrgRole(db, userId, t.orgId)).toBe("editor");
     expect(await getUserDriveRole(db, userId, t.ledgerId)).toBe("editor");
     expect((await inviteRow(open.inviteId))!.revokedAt).not.toBeNull();
+  });
+});
+
+describe("an open invite lasts as long as its creator's admin role", () => {
+  async function secondAdmin(tag: string) {
+    const t = await setup(tag);
+    const email = `${tag}-second@example.com`;
+    const secondId = (await createUser(db, { email })).user.id;
+    await inviteToOrg(db, { orgId: t.orgId, email, role: "admin", drives: [] });
+    return { ...t, secondId };
+  }
+
+  const openIds = async (orgId: string) => (await listInvites(db, orgId)).map((i) => i.id);
+
+  test("a demotion revokes the creator's open invites only, and a later promotion does not restore them", async () => {
+    const t = await secondAdmin("inviter-demoted");
+    const theirs = await invitePending({ ...t, adminId: t.secondId }, "inviter-demoted-a@example.com");
+    const others = await invitePending(t, "inviter-demoted-b@example.com");
+
+    await updateOrgMemberRole(db, { orgId: t.orgId, userId: t.secondId, role: "editor" });
+    expect(await openIds(t.orgId)).toEqual([others.inviteId]);
+
+    await updateOrgMemberRole(db, { orgId: t.orgId, userId: t.secondId, role: "admin" });
+    await expect(getInvitePreview(db, theirs.token)).rejects.toThrow(NotFoundError);
+    expect((await getInvitePreview(db, others.token)).orgId).toBe(t.orgId);
+  });
+
+  test("a removal revokes the creator's invites in that org and leaves those in their other orgs", async () => {
+    const t = await secondAdmin("inviter-removed");
+    await invitePending({ ...t, adminId: t.secondId }, "inviter-removed-a@example.com");
+    const elsewhere = await createOrg(db, { name: "inviter-removed-elsewhere", userId: t.secondId });
+    const kept = await inviteToOrg(db, {
+      orgId: elsewhere.id,
+      email: "inviter-removed-b@example.com",
+      role: "viewer",
+      invitedBy: t.secondId,
+    });
+    if (kept.status !== "pending") throw new Error("expected pending");
+
+    await removeOrgMember(db, { orgId: t.orgId, userId: t.secondId });
+    expect(await openIds(t.orgId)).toEqual([]);
+    expect(await openIds(elsewhere.id)).toEqual([kept.inviteId]);
+  });
+
+  test("an invite stored after its creator stopped being an admin has no preview and cannot be accepted", async () => {
+    const t = await secondAdmin("inviter-late");
+    const email = "inviter-late-new@example.com";
+    const userId = (await createUser(db, { email })).user.id;
+    await updateOrgMemberRole(db, { orgId: t.orgId, userId: t.secondId, role: "viewer" });
+    const late = await createPendingInvite(db, {
+      orgId: t.orgId,
+      email,
+      role: "viewer",
+      drives: [],
+      invitedBy: t.secondId,
+    });
+
+    await expect(getInvitePreview(db, late.token)).rejects.toThrow(NotFoundError);
+    await expect(acceptInvite(db, { token: late.token, userId })).rejects.toThrow(NotFoundError);
+    expect(await getUserOrgRole(db, userId, t.orgId)).toBeNull();
   });
 });
 

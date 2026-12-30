@@ -135,6 +135,8 @@ Drive member routes need drive `admin`, or `admin` of the owning org.
 | `GET` | `/invites/{token}` | anyone (no key) | none | Preview of a pending invite |
 | `POST` | `/invites/{token}/accept` | the invited account | none | `{"ok":true,...}` |
 
+A pending invite works once and expires after 7 days. It is revoked when the admin who sent it leaves the org or stops being an admin there. Another admin can invite the same email again.
+
 The live UI also uses `GET /orgs/{orgId}/drives/{driveId}/events` (change stream) and the `presence` routes under the same prefix. See the [OpenAPI spec](./openapi.json).
 
 ### `GET /orgs/{orgId}/drives`
