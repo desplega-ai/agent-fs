@@ -104,6 +104,33 @@ describe("sql op result size", () => {
   });
 });
 
+describe("sql op column size", () => {
+  // The type of a column of this ENUM is about 620 KB of text. The limit is 1 MiB.
+  const type = "CREATE TYPE e AS ENUM (SELECT lpad(i::VARCHAR, 100, 'x') FROM range(6000) t(i)); ";
+
+  test("a long column type under the limit is returned in full", async () => {
+    const { ctx } = await createTestContext();
+    const res = await sql(ctx, { query: `${type} SELECT NULL::e AS a, NULL::e::VARCHAR AS b, NULL::e::VARCHAR AS c` });
+    expect(res.columns[0].type.length).toBeGreaterThan(600_000);
+    expect(res.columns.slice(1).map((c) => c.type)).toEqual(["VARCHAR", "VARCHAR"]);
+  });
+
+  test.each([
+    ["columns", "NULL::e AS a, NULL::e AS b"],
+    ["a list and an array", "NULL::e[] AS a, NULL::e[2] AS b"],
+    ["a struct", "NULL::STRUCT(a e, b e) AS a"],
+    ["a row", "row(NULL::e, NULL::e) AS a"],
+    ["a map", "NULL::MAP(e, e) AS a"],
+    ["a union", "NULL::UNION(a e, b e) AS a"],
+    ["a long name", `1 AS "${"n".repeat(MiB)}"`],
+  ])("%s over the limit: refused", async (_, columns) => {
+    const { ctx } = await createTestContext();
+    await expect(sql(ctx, { query: `${type} SELECT ${columns}` })).rejects.toThrow(
+      "The column names and types exceed the size limit (1048576 bytes)"
+    );
+  });
+});
+
 describe("sql op concurrency", () => {
   test("queries beyond the concurrency limit are rejected", async () => {
     process.env.AGENT_FS_SQL_MAX_CONCURRENT = "1";
@@ -178,6 +205,45 @@ describe("sql op total input size", () => {
     });
     expect(ok.rows).toEqual([{ n: 100 }]);
   });
+});
+
+// Each query runs in its own process, so the memory it reports is its own. Only Linux reports the peak.
+describe.skipIf(process.platform !== "linux")("sql op result memory", () => {
+  const measure = async (query: string, maxRows: number, memoryLimit: string) => {
+    const child = Bun.spawn(
+      ["bun", join(import.meta.dir, "fixtures", "sql-result-memory-child.ts"), query, String(maxRows)],
+      { env: { ...process.env, AGENT_FS_SQL_MEMORY_LIMIT: memoryLimit }, stdout: "pipe", stderr: "pipe" }
+    );
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exitCode, stderr).toBe(0);
+    return JSON.parse(stdout) as { rowCount: number; truncated: boolean; peakMiB: number; keptMiB: number };
+  };
+
+  // 300 MB of rows, of which the 16 MB result limit returns 559.
+  const wide = "SELECT repeat('x', 30000) AS v FROM range(10001)";
+  test.each([
+    ["narrow rows", "SELECT repeat('x', 100) AS v FROM range(10001)", 10_000, true],
+    ["rows inside the result limit", "SELECT repeat('x', 30000) AS v FROM range(500)", 500, false],
+    ["rows past the result limit", wide, 559, true],
+    ["rows of an earlier statement", `${wide}; SELECT 1 AS v`, 1, false],
+  ])("%s take a bounded amount of memory", async (_, query, rowCount, truncated) => {
+    const res = await measure(query, 10_000, "64MB");
+    expect(res).toMatchObject({ rowCount, truncated });
+    // The DuckDB limit, the result limit, and 128 MB for the JavaScript heap and the allocators.
+    expect(res.peakMiB).toBeLessThanOrEqual(64 + 16 + 128);
+  }, 30_000);
+
+  test("the tables of a query are freed when it returns before its last row", async () => {
+    const table = "CREATE TABLE t AS SELECT random() AS a, random() AS b, random() AS c, random() AS d FROM range(5000000)";
+    const res = await measure(`${table}; SELECT * FROM t`, 10, "512MB");
+    expect(res).toMatchObject({ rowCount: 10, truncated: true });
+    expect(res.peakMiB).toBeGreaterThan(150);
+    expect(res.keptMiB).toBeLessThan(100);
+  }, 30_000);
 });
 
 describe("sql op memory limit", () => {

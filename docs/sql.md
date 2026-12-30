@@ -146,7 +146,7 @@ Response:
 }
 ```
 
-Value encoding: `BIGINT`s outside JavaScript's safe integer range and timestamps/dates/UUIDs are returned as strings; decimals as numbers; lists and structs as JSON arrays/objects; blobs as `<blob N bytes>` placeholders. The op requires the `viewer` role.
+Value encoding: `BIGINT`s outside JavaScript's safe integer range and timestamps/dates/UUIDs are returned as strings; decimals as numbers; lists and `row(...)` values as JSON arrays; structs as JSON objects; blobs as `<blob N bytes>` placeholders. The op requires the `viewer` role.
 
 The same op is exposed as the `sql` MCP tool with identical arguments.
 
@@ -170,6 +170,6 @@ Server-side knobs (environment variables on the daemon/server):
 | `AGENT_FS_SQL_MAX_RESULT_BYTES` | `16777216` (16 MB) | Approximate JSON size cap for the returned rows |
 | `AGENT_FS_SQL_MAX_CONCURRENT` | `4` | SQL queries the server runs at once; extra queries are rejected |
 
-`maxRows` caps the returned rows (default 1000, max 10000), and the result size limit caps their total size; `truncated: true` signals there were more. A single row larger than the size limit fails with a `VALIDATION_ERROR`.
+`maxRows` caps the returned rows (default 1000, max 10000), and the result size limit caps their total size; `truncated: true` signals there were more. The query stops when it reaches a limit, so an error in a later row is not reported. A single row larger than the size limit fails with a `VALIDATION_ERROR`, and so do column names and types over 1 MiB in total: cast a column with a very large `ENUM` type to `VARCHAR`.
 
 Note: the first query that touches an `.xlsx` or SQLite document downloads the DuckDB `excel`/`sqlite` extension on the server (cached in `~/.duckdb` afterwards), so the server needs outbound network access once.

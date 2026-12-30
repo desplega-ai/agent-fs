@@ -1,7 +1,18 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import type { DuckDBListVector, DuckDBStructVector, DuckDBVector } from "@duckdb/node-api";
+import type {
+  DuckDBConnection,
+  DuckDBEnumLogicalType,
+  DuckDBListVector,
+  DuckDBLogicalType,
+  DuckDBMapLogicalType,
+  DuckDBResult,
+  DuckDBStructLogicalType,
+  DuckDBStructVector,
+  DuckDBUnionLogicalType,
+  DuckDBVector,
+} from "@duckdb/node-api";
 import { eq, and } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type {
@@ -23,6 +34,9 @@ const DEFAULT_MAX_ROWS = 1000;
 const LOOKUPS_PER_TURN = 100;
 /** Bytes of result converted per turn of the event loop, about 2 ms of numbers. */
 const RESULT_BYTES_PER_TURN = 64 * 1024;
+
+/** Limit for the column names and types of a result, which AGENT_FS_SQL_MAX_RESULT_BYTES does not count. */
+const MAX_COLUMN_BYTES = 1024 * 1024;
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -575,11 +589,48 @@ interface ResultBudget {
   pauseAt: number;
 }
 
+const newBudget = (bytes: number): ResultBudget => ({ left: bytes, pauseAt: bytes - RESULT_BYTES_PER_TURN });
+
 /** True when the event loop is due a turn, and sets the point of the next one. */
 function turnIsDue(budget: ResultBudget): boolean {
   if (budget.left > budget.pauseAt) return false;
   budget.pauseAt = budget.left - RESULT_BYTES_PER_TURN;
   return true;
+}
+
+/**
+ * Takes the size of a column type's name from the budget, before the name is
+ * built: the name of an ENUM lists all of its values. Like `cellToJson`, it
+ * yields where the caller should let other requests run, and it stops when
+ * nothing is left.
+ */
+function* chargeType(type: DuckDBLogicalType, budget: ResultBudget): Generator<void, void> {
+  if (turnIsDue(budget)) yield;
+  budget.left -= 8;
+  if ("valueCount" in type) {
+    const { valueCount } = type as DuckDBEnumLogicalType;
+    for (let i = 0; i < valueCount && budget.left >= 0; i++) {
+      if (turnIsDue(budget)) yield;
+      budget.left -= jsonStringSize((type as DuckDBEnumLogicalType).value(i)) + 2;
+    }
+  } else if ("entryCount" in type) {
+    const struct = type as DuckDBStructLogicalType;
+    for (let i = 0; i < struct.entryCount && budget.left >= 0; i++) {
+      budget.left -= jsonStringSize(struct.entryName(i));
+      yield* chargeType(struct.entryLogicalType(i), budget);
+    }
+  } else if ("memberCount" in type) {
+    const union = type as DuckDBUnionLogicalType;
+    for (let i = 0; i < union.memberCount && budget.left >= 0; i++) {
+      budget.left -= jsonStringSize(union.memberTag(i));
+      yield* chargeType(union.memberLogicalType(i), budget);
+    }
+  } else if ("valueType" in type) {
+    // LIST, ARRAY and MAP. Only a MAP has a key type.
+    const { keyType, valueType } = type as DuckDBMapLogicalType;
+    if (keyType) yield* chargeType(keyType, budget);
+    yield* chargeType(valueType, budget);
+  }
 }
 
 const isNested = (vector: DuckDBVector) => "getItemVector" in vector || "entryVectorAt" in vector;
@@ -596,7 +647,7 @@ function simpleToJson(vector: DuckDBVector, index: number, budget: ResultBudget)
  * the budget. It yields where the caller should let other requests run, and it
  * stops when nothing is left, so one list of millions of items neither blocks
  * the server nor is converted to the end.
- * shortcut: MAP, ARRAY, UNION and VARIANT values convert in one step; walk them
+ * shortcut: MAP, ARRAY, UNION, VARIANT and row(...) values convert in one step; walk them
  * here too if a query with a huge one stalls the server.
  */
 function* cellToJson(vector: DuckDBVector, index: number, budget: ResultBudget): Generator<void, unknown> {
@@ -614,8 +665,7 @@ function* cellToJson(vector: DuckDBVector, index: number, budget: ResultBudget):
     return list;
   }
   const struct = vector as DuckDBStructVector;
-  // The fields of a row(...) all have the name "", so they are not walked.
-  if (struct.entryVectorAt && struct.isItemValid(index) && struct.type.entryNames[0] !== "") {
+  if (struct.entryVectorAt && struct.isItemValid(index)) {
     const { entryNames } = struct.type;
     budget.left -= 2;
     const row: Record<string, unknown> = {};
@@ -633,6 +683,21 @@ function* cellToJson(vector: DuckDBVector, index: number, budget: ResultBudget):
 // Each query opens its own DuckDB instance with its own memory limit, so the
 // number in flight is what bounds the process total.
 let activeQueries = 0;
+
+/**
+ * Ends the last result of a connection. A streamed result that was not read to
+ * the end keeps the database in memory until it is garbage collected.
+ */
+async function endResult(conn: DuckDBConnection, result: DuckDBResult): Promise<void> {
+  if (!result.isStreaming) return;
+  conn.interrupt();
+  try {
+    // A chunk that was ready before the interrupt still arrives.
+    while ((await result.fetchChunk())?.rowCount);
+  } catch {
+    // The interrupt.
+  }
+}
 
 /** The error for a load or query over the memory limit, or null for any other DuckDB error. */
 function outOfMemoryError(message: string, prefix = ""): ValidationError | null {
@@ -701,7 +766,8 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
 
   let tempDir: string | null = null;
   let instance: Awaited<ReturnType<typeof DuckDBInstance.create>> | null = null;
-  let conn: Awaited<ReturnType<Awaited<ReturnType<typeof DuckDBInstance.create>>["connect"]>> | null = null;
+  let conn: DuckDBConnection | null = null;
+  let result: DuckDBResult | null = null;
   // The bridge runs on its own connection; track it so the deadline can
   // interrupt an in-flight sqlite -> parquet COPY too.
   let bridgeConn: { interrupt: () => void } | null = null;
@@ -875,6 +941,10 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     }
     checkTimeout();
 
+    // DuckDB fills this buffer ahead of the reader, and counts 16 bytes for a string of any
+    // length. Below the 32 KB of a full chunk of strings, it holds one such chunk.
+    await conn.run("SET streaming_buffer_size='30KB'");
+
     // --- Lockdown phase: no file or network access for user SQL ---
     await conn.run("SET enable_external_access=false");
     await conn.run("SET disabled_filesystems='LocalFileSystem'");
@@ -908,29 +978,42 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
       }
       for (let i = 0; i < extracted.count - 1; i++) {
         const prepared = await extracted.prepare(i);
-        await prepared.run();
+        // Nobody reads these rows, so a SELECT stops after its first chunk. A
+        // statement that changes something is not streamed and runs to its end.
+        await prepared.stream();
       }
       const prepared = await extracted.prepare(extracted.count - 1);
-      const result = await prepared.run();
+      // Streamed, so DuckDB does not collect the rows past the limits below in memory.
+      result = await prepared.stream();
 
       // Uniquify duplicate column names (e.g. a join projecting two `id`s) so
       // building row objects never drops data by key collision.
       const seenCols = new Map<string, number>();
-      const columnNames = result.columnNames().map((name) => {
+      const columnBudget = newBudget(MAX_COLUMN_BYTES);
+      const columns: SqlColumn[] = [];
+      for (let i = 0, count = result.columnCount; i < count; i++) {
+        const name = result.columnName(i);
+        columnBudget.left -= jsonStringSize(name);
+        for (const _ of chargeType(result.columnLogicalType(i), columnBudget)) {
+          await nextTurn();
+          checkTimeout();
+        }
+        if (columnBudget.left < 0) {
+          throw new ValidationError(
+            `The column names and types exceed the size limit (${MAX_COLUMN_BYTES} bytes)`,
+            { suggestion: "Select fewer columns, or cast ENUM columns to VARCHAR" }
+          );
+        }
         const n = seenCols.get(name) ?? 0;
         seenCols.set(name, n + 1);
-        return n === 0 ? name : `${name}_${n + 1}`;
-      });
-      const columnTypes = result.columnTypes();
-      const columns: SqlColumn[] = columnNames.map((name, i) => ({
-        name,
-        type: String(columnTypes[i] ?? "UNKNOWN"),
-      }));
+        columns.push({ name: n === 0 ? name : `${name}_${n + 1}`, type: String(result.columnType(i)) });
+      }
+      const columnNames = columns.map((c) => c.name);
 
       // Convert value by value against a byte budget, so a few huge computed
-      // values cannot produce an unbounded JSON result. The rows DuckDB holds in
-      // memory for this query are not covered by this budget.
-      const budget: ResultBudget = { left: maxResultBytes, pauseAt: maxResultBytes - RESULT_BYTES_PER_TURN };
+      // values cannot produce an unbounded JSON result. The chunk that DuckDB
+      // holds in memory, up to 2,048 rows, is not covered by this budget.
+      const budget = newBudget(maxResultBytes);
       let truncated = false;
       const rows: Record<string, unknown>[] = [];
       convert: for (;;) {
@@ -992,6 +1075,7 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
     }
   } finally {
     if (timer) clearTimeout(timer);
+    if (conn && result) await endResult(conn, result);
     try {
       conn?.closeSync();
     } catch {
