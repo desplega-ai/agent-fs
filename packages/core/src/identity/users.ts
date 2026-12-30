@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
+import { assertEmailLength } from "./field-lengths.js";
 import { createOrg } from "./orgs.js";
 import { PRIMARY_API_KEY_ID, revokeGrantedKeys } from "./api-keys.js";
 import { z } from "zod";
@@ -32,6 +33,7 @@ export async function createUser(
   db: DB,
   params: { email: string }
 ): Promise<CreateUserResult> {
+  assertEmailLength(params.email);
   return db.transaction(async (db) => {
     const id = generateId();
     const apiKey = generateApiKey();

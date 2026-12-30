@@ -287,7 +287,7 @@ export function generateOpenAPISpec() {
                 schema: {
                   type: "object",
                   properties: {
-                    email: { type: "string", format: "email" },
+                    email: { type: "string", format: "email", maxLength: 254 },
                   },
                   required: ["email"],
                 },
@@ -313,7 +313,7 @@ export function generateOpenAPISpec() {
               },
             },
             "400": {
-              description: "VALIDATION_ERROR: email missing, or has no domain while AGENT_FS_REGISTER_ALLOWED_DOMAINS is set",
+              description: "VALIDATION_ERROR: email missing, longer than 254 characters, or without a domain while AGENT_FS_REGISTER_ALLOWED_DOMAINS is set",
               content: {
                 "application/json": {
                   schema: { $ref: "#/components/schemas/Error" },

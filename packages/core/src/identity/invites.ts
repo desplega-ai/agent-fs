@@ -4,6 +4,7 @@ import { schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, PermissionDeniedError } from "../errors.js";
 import type { DriveGrant, MemberRole } from "./orgs.js";
+import { assertEmailLength } from "./field-lengths.js";
 import { grantDriveRole, grantOrgRole } from "./grants.js";
 import { ambiguousEmailError, resolveUserByEmail } from "./users.js";
 
@@ -154,6 +155,7 @@ export async function createPendingInvite(
   const id = crypto.randomUUID();
   const token = randomBytes(TOKEN_BYTES).toString("base64url");
   const email = normalizeInviteEmail(params.email);
+  assertEmailLength(email);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + INVITE_TTL_SECONDS * 1000);
 

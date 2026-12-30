@@ -358,7 +358,7 @@ Stars follow files: `mv` moves every user's star on the file to the new path, `r
 |---------|-------|-------------|
 | `onboard` | `agent-fs onboard [--local] [--filesystem] [--storage <minio\|local>] [--storage-root <dir>] [-y, --yes] [--embeddings <provider>] [--openai-key <key>] [--gemini-key <key>] [--openrouter-key <key>] [--cheaperinference-key <key>] [--trustedrouter-key <key>]` | Set up agent-fs (storage backend + database + user). `--filesystem` (or `--storage local`) uses an on-disk backend — no Docker/S3; `--storage-root <dir>` sets its directory. `--remote <url>` is not supported yet and `--no-daemon` has no effect. |
 | `init` | `agent-fs init [options]` | Alias for `onboard`, with the same flags |
-| `auth register` | `agent-fs auth register <email>` | Register a new user. A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
+| `auth register` | `agent-fs auth register <email>` | Register a new user (email of at most 254 characters). A server with `AGENT_FS_REGISTER_ALLOWED_DOMAINS` set returns 403 `REGISTRATION_DOMAIN_NOT_ALLOWED` for other email domains |
 | `auth whoami` | `agent-fs auth whoami` | Show current user info |
 | `auth reset-key` | `agent-fs auth reset-key` | Reset your own API key. The old key stops working immediately. |
 
