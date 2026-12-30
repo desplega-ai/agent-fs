@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestContext } from "../../test-utils.js";
@@ -206,6 +206,37 @@ describe("sql op memory limit", () => {
       expect(query.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
       expect(small).toEqual([{ n: 1 }]);
     } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("a SQLite load over the limit fails cleanly and writes no spill files", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-fs-sql-sqlite-memory-"));
+    const created = new Set<string | null>();
+    const watcher = watch(cwd, (_, name) => created.add(name));
+    try {
+      const child = Bun.spawn(["bun", join(import.meta.dir, "fixtures", "sql-sqlite-memory-child.ts")], {
+        cwd,
+        // DuckDB takes 80% of SLURM_MEM_PER_NODE as its default limit, so this stands in for a small server.
+        env: { ...process.env, AGENT_FS_SQL_MEMORY_LIMIT: "32MB", SLURM_MEM_PER_NODE: "64M" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode, stderr).toBe(0);
+      const [defaults, small, wide] = stdout.trim().split("\n").map((line) => JSON.parse(line));
+      expect(defaults).toEqual({ memory: "48.8 MiB" });
+      expect(small).toEqual([{ n: 10 }]);
+      expect(created).not.toContain(".tmp");
+      expect(wide.error).toBe("VALIDATION_ERROR");
+      expect(wide.message).toMatch(/^Failed to load \/wide\.db as sqlite: Out of Memory Error: .+\/30\.5 MiB used\)$/);
+      expect(wide.suggestion).toContain("AGENT_FS_SQL_MEMORY_LIMIT");
+    } finally {
+      watcher.close();
       rmSync(cwd, { recursive: true, force: true });
     }
   }, 30_000);
