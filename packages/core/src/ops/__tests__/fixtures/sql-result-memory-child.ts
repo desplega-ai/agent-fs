@@ -10,7 +10,13 @@ const { ctx } = await createTestContext();
 // Loads DuckDB, which is not part of the measurement.
 await sql(ctx, { query: "SELECT 1 AS n" });
 const before = memoryMiB("VmHWM");
-const { rowCount, truncated } = await sql(ctx, { query: process.argv[2], maxRows: Number(process.argv[3]) });
+let result: { rowCount: number; truncated: boolean } | { error: string };
+try {
+  const { rowCount, truncated } = await sql(ctx, { query: process.argv[2], maxRows: Number(process.argv[3]) });
+  result = { rowCount, truncated };
+} catch (err) {
+  result = { error: err instanceof Error ? err.message : String(err) };
+}
 console.log(
-  JSON.stringify({ rowCount, truncated, peakMiB: memoryMiB("VmHWM") - before, keptMiB: memoryMiB("VmRSS") - before })
+  JSON.stringify({ ...result, peakMiB: memoryMiB("VmHWM") - before, keptMiB: memoryMiB("VmRSS") - before })
 );

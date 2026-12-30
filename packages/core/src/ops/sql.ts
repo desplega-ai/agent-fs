@@ -980,7 +980,9 @@ async function runSql(ctx: OpContext, params: SqlParams): Promise<SqlResult> {
         const prepared = await extracted.prepare(i);
         // Nobody reads these rows, so a SELECT stops after its first chunk. A
         // statement that changes something is not streamed and runs to its end.
-        await prepared.stream();
+        // Close an unread stream immediately so it does not pin tables past return.
+        const prev = await prepared.stream();
+        if (prev.isStreaming) prev.closeSync();
       }
       const prepared = await extracted.prepare(extracted.count - 1);
       // Streamed, so DuckDB does not collect the rows past the limits below in memory.
