@@ -220,7 +220,13 @@ describe.skipIf(process.platform !== "linux")("sql op result memory", () => {
       child.exited,
     ]);
     expect(exitCode, stderr).toBe(0);
-    return JSON.parse(stdout) as { rowCount: number; truncated: boolean; peakMiB: number; keptMiB: number };
+    return JSON.parse(stdout) as {
+      rowCount?: number;
+      truncated?: boolean;
+      error?: string;
+      peakMiB: number;
+      keptMiB: number;
+    };
   };
 
   // 300 MB of rows, of which the 16 MB result limit returns 559.
@@ -244,6 +250,28 @@ describe.skipIf(process.platform !== "linux")("sql op result memory", () => {
     expect(res.peakMiB).toBeGreaterThan(150);
     expect(res.keptMiB).toBeLessThan(100);
   }, 30_000);
+
+  test("the tables of a query are freed after an unread earlier SELECT, whether the final statement returns or throws", async () => {
+    const prefix =
+      "CREATE TABLE t AS SELECT random() AS a, random() AS b, random() AS c, random() AS d FROM range(5000000); SELECT * FROM t LIMIT 10";
+    const ok = await measure(`${prefix}; SELECT 1 AS ok`, 10, "512MB");
+    expect(ok).toMatchObject({ rowCount: 1, truncated: false });
+    expect(ok.peakMiB).toBeGreaterThan(150);
+    expect(ok.keptMiB).toBeLessThan(100);
+
+    const err = await measure(`${prefix}; SELECT * FROM no_such_table`, 10, "512MB");
+    expect(err.error).toMatch(/no_such_table/);
+    expect(err.peakMiB).toBeGreaterThan(150);
+    expect(err.keptMiB).toBeLessThan(100);
+  }, 30_000);
+});
+
+test("closing an earlier streaming SELECT does not abort an open transaction", async () => {
+  const { ctx } = await createTestContext();
+  const res = await sql(ctx, {
+    query: "BEGIN; CREATE TABLE t AS SELECT 1 AS a; SELECT * FROM t; INSERT INTO t VALUES (2); COMMIT; SELECT count(*) AS n FROM t",
+  });
+  expect(res.rows).toEqual([{ n: 2 }]);
 });
 
 describe("sql op memory limit", () => {
