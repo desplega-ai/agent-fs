@@ -13,7 +13,7 @@ let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
   ({ dir: testHome, cleanup } = createTestConfigDir());
   savedEnv = {};
-  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY", "TRUSTEDROUTER_API_KEY"]) {
+  for (const key of ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CHEAPER_INFERENCE_API_KEY", "TRUSTEDROUTER_API_KEY", "AIAPI_NETWORK_API_KEY"]) {
     savedEnv[key] = process.env[key];
     process.env[key] = "";
   }
@@ -52,6 +52,7 @@ test.each([
   ["openrouter", "openai/text-embedding-3-small"],
   ["cheaperinference", "text-embedding-3-small"],
   ["trustedrouter", "openai/text-embedding-3-small"],
+  ["aiapi-network", "text-embedding-3-large"],
 ])("onboard %s leaves a consistent model and key", async (provider, model) => {
   await onboardCommand().parseAsync([
     "--filesystem", "--yes", "--no-daemon", "--embeddings", provider,
@@ -149,4 +150,27 @@ test.each([false, true])("config validate recognizes TrustedRouter with explicit
   expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: trustedrouter ready");
   expect(log.mock.calls).toContainEqual(["All checks passed."]);
   expect(JSON.stringify(log.mock.calls)).not.toContain("tr-test-secret");
+});
+
+test("onboard AI API stores its key without printing it", async () => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "aiapi-network", "--aiapi-network-key", "aiapi-test-secret",
+  ], { from: "user" });
+  expect(JSON.parse(readFileSync(join(testHome, "config.json"), "utf-8")).embedding).toEqual({
+    provider: "aiapi-network", model: "text-embedding-3-large", apiKey: "aiapi-test-secret",
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain("aiapi-test-secret");
+});
+
+test.each([false, true])("config validate recognizes AI API with explicit env selection %s", async (explicit) => {
+  await onboardCommand().parseAsync([
+    "--filesystem", "--yes", "--no-daemon", "--embeddings", "aiapi-network",
+  ], { from: "user" });
+  if (explicit) process.env.EMBEDDING_PROVIDER = "aiapi-network";
+  process.env.AIAPI_NETWORK_API_KEY = "aiapi-test-secret";
+  log.mockClear();
+  await configCommands().parseAsync(["validate"], { from: "user" });
+  expect(log.mock.calls.flat().join("\n")).toContain("Embeddings: aiapi-network ready");
+  expect(log.mock.calls).toContainEqual(["All checks passed."]);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("aiapi-test-secret");
 });

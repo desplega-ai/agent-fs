@@ -227,9 +227,10 @@ Semantic search requires an embedding provider. Configure via environment variab
 | **OpenRouter** | `EMBEDDING_PROVIDER=openrouter` + `OPENROUTER_API_KEY` | Depends on model | Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
 | **Cheaper Inference** | `EMBEDDING_PROVIDER=cheaperinference` + `CHEAPER_INFERENCE_API_KEY` | Depends on model | OpenAI-compatible gateway. Defaults to `text-embedding-3-small`; requires 768-dimensional text embeddings. |
 | **TrustedRouter** | `EMBEDDING_PROVIDER=trustedrouter` + `TRUSTEDROUTER_API_KEY` | Depends on model | OpenAI-compatible router. Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
+| **AI API (aiapi.network)** | `EMBEDDING_PROVIDER=aiapi-network` + `AIAPI_NETWORK_API_KEY` | Depends on model | OpenAI-compatible hosted API. Defaults to `text-embedding-3-large`; requires 768-dimensional text embeddings. |
 | **Local** | None | Free | Runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Requires a model download. |
 
-Priority: an explicit `EMBEDDING_PROVIDER` (`local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, or `trustedrouter`) > `OPENAI_API_KEY` > `GEMINI_API_KEY` > `config.json` > none (semantic search disabled). An explicit hosted provider takes its key from `EMBEDDING_API_KEY` or `config.json` first, then from its own API key variable. `OPENROUTER_API_KEY` alone does not select a provider; select OpenRouter through `EMBEDDING_PROVIDER` or `config.json`. The same applies to `CHEAPER_INFERENCE_API_KEY` and `TRUSTEDROUTER_API_KEY`.
+Priority: an explicit `EMBEDDING_PROVIDER` (`local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, `trustedrouter`, or `aiapi-network`) > `OPENAI_API_KEY` > `GEMINI_API_KEY` > `config.json` > none (semantic search disabled). An explicit hosted provider takes its key from `EMBEDDING_API_KEY` or `config.json` first, then from its own API key variable. `OPENROUTER_API_KEY` alone does not select a provider; select OpenRouter through `EMBEDDING_PROVIDER` or `config.json`. The same applies to `CHEAPER_INFERENCE_API_KEY`, `TRUSTEDROUTER_API_KEY` and `AIAPI_NETWORK_API_KEY`.
 
 When `EMBEDDING_PROVIDER` names another provider than config.json, agent-fs does not use the model and API key from config.json. `EMBEDDING_MODEL` and `EMBEDDING_API_KEY` still apply.
 
@@ -308,6 +309,30 @@ The opt-in live test makes billable requests using `TRUSTEDROUTER_API_KEY`:
 
 ```bash
 AGENT_FS_TEST_TRUSTEDROUTER=1 bun test packages/core/src/__manual_tests__/trustedrouter.test.ts
+```
+
+### AI API (aiapi.network)
+
+[AI API (aiapi.network)](https://aiapi.network) is a hosted, OpenAI-compatible API. Create a key at https://aiapi.network/keys.
+Set these variables on the agent-fs server (or local daemon):
+
+```bash
+EMBEDDING_PROVIDER=aiapi-network
+EMBEDDING_MODEL=text-embedding-3-large
+EMBEDDING_API_KEY=<your-ai-api-key>
+```
+
+`AIAPI_NETWORK_API_KEY` is also accepted when no embedding-specific key is configured.
+The provider uses `https://api.aiapi.network/v1/embeddings` and requests float vectors with 768 dimensions. Requests carry an `X-Title: agent-fs` header that names the calling app.
+`EMBEDDING_MODEL` defaults to `text-embedding-3-large`. You can set any other text embedding model from the [model list](https://aiapi.network/models/embeddings), but it must support 768-dimensional output; incompatible responses fail validation.
+Restart after changing the provider or model. The existing background migration regenerates stored embeddings after a successful warmup. It may incur API charges; search can mix old and new vectors until the migration finishes.
+
+For CLI onboarding, use `agent-fs onboard --embeddings aiapi-network --aiapi-network-key <key>`. Configure a different model afterward with `agent-fs config set embedding.model <model>`.
+
+The opt-in live test makes billable requests using `AIAPI_NETWORK_API_KEY`:
+
+```bash
+AGENT_FS_TEST_AIAPI_NETWORK=1 bun test packages/core/src/__manual_tests__/aiapi-network.test.ts
 ```
 
 ### Text embedding size cap

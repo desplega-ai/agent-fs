@@ -256,6 +256,8 @@ describe("Env var overrides", () => {
     { provider: "cheaperinference", model: "text-embedding-3-small", apiKey: "ci-key", expectedModel: "text-embedding-3-small", expectedKey: "ci-key" },
     { provider: "trustedrouter", model: "", apiKey: "", expectedModel: "", expectedKey: "" },
     { provider: "trustedrouter", model: "openai/text-embedding-3-small", apiKey: "tr-key", expectedModel: "openai/text-embedding-3-small", expectedKey: "tr-key" },
+    { provider: "aiapi-network", model: "", apiKey: "", expectedModel: "", expectedKey: "" },
+    { provider: "aiapi-network", model: "text-embedding-3-large", apiKey: "aiapi-key", expectedModel: "text-embedding-3-large", expectedKey: "aiapi-key" },
     { provider: "openai", model: "", apiKey: "", expectedModel: "text-embedding-3-small", expectedKey: "openai-key" },
     { provider: "", model: "", apiKey: "", expectedModel: "text-embedding-3-small", expectedKey: "openai-key" },
   ])("embedding override $provider model=$model key=$apiKey", ({ provider, model, apiKey, expectedModel, expectedKey }) => {
@@ -271,7 +273,7 @@ describe("Env var overrides", () => {
     });
   });
 
-  test.each(["local", "openai", "gemini", "openrouter", "cheaperinference", "trustedrouter"] as const)("embedding provider %s compares against the default local provider", (provider) => {
+  test.each(["local", "openai", "gemini", "openrouter", "cheaperinference", "trustedrouter", "aiapi-network"] as const)("embedding provider %s compares against the default local provider", (provider) => {
     process.env.EMBEDDING_PROVIDER = provider;
     for (const file of [{}, { embedding: { model: "file-model", apiKey: "file-key" } }]) {
       writeFileSync(join(testHome, "config.json"), JSON.stringify(file));

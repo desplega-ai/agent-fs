@@ -66,6 +66,7 @@ describe("createEmbeddingProviderFromEnv", () => {
     "OPENROUTER_API_KEY",
     "CHEAPER_INFERENCE_API_KEY",
     "TRUSTEDROUTER_API_KEY",
+    "AIAPI_NETWORK_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
   ] as const;
@@ -428,6 +429,51 @@ describe("createEmbeddingProviderFromEnv", () => {
     try {
       expect(await createEmbeddingProviderFromEnv()).toBeNull();
       expect(error.mock.calls[0][0]).toContain("TrustedRouter API key required");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  test("explicit AI API uses its own key and configured model", async () => {
+    process.env.EMBEDDING_PROVIDER = "aiapi-network";
+    process.env.OPENAI_API_KEY = "openai-key";
+    process.env.GEMINI_API_KEY = "gemini-key";
+    process.env.AIAPI_NETWORK_API_KEY = "aiapi-key";
+    process.env.EMBEDDING_MODEL = "text-embedding-3-small";
+    const home = mkdtempSync(join(tmpdir(), "agent-fs-aiapi-network-"));
+    process.env.AGENT_FS_HOME = home;
+    try {
+      const provider = await createEmbeddingProviderFromEnv(getConfig().embedding);
+      expect(provider!.name).toBe("aiapi-network/text-embedding-3-small");
+      expect(provider).toMatchObject({ client: { apiKey: "aiapi-key", baseURL: "https://api.aiapi.network/v1" } });
+      process.env.EMBEDDING_API_KEY = "embedding-key";
+      expect(await createEmbeddingProviderFromEnv(getConfig().embedding)).toMatchObject({ client: { apiKey: "embedding-key" } });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("AI API config uses a stored key before its provider environment key", async () => {
+    process.env.AIAPI_NETWORK_API_KEY = "aiapi-key";
+    const config = { provider: "aiapi-network" as const, model: "", apiKey: "config-key" };
+    expect(await createEmbeddingProviderFromEnv(config)).toMatchObject({ client: { apiKey: "config-key" } });
+    expect(await createEmbeddingProviderFromEnv({ ...config, apiKey: "" })).toMatchObject({ client: { apiKey: "aiapi-key" } });
+  });
+
+  test("an AI API key alone does not change automatic provider selection", async () => {
+    process.env.AIAPI_NETWORK_API_KEY = "aiapi-key";
+    expect(await createEmbeddingProviderFromEnv()).toBeNull();
+    process.env.OPENAI_API_KEY = "openai-key";
+    expect((await createEmbeddingProviderFromEnv())!.name).toBe("openai");
+  });
+
+  test("explicit AI API without a key does not fall back to OpenAI", async () => {
+    process.env.EMBEDDING_PROVIDER = "aiapi-network";
+    process.env.OPENAI_API_KEY = "openai-key";
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await createEmbeddingProviderFromEnv()).toBeNull();
+      expect(error.mock.calls[0][0]).toContain("AI API (aiapi.network) key required");
     } finally {
       error.mockRestore();
     }
