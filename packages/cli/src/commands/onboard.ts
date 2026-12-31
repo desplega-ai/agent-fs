@@ -204,6 +204,8 @@ function configureEmbeddings(
 /** Keep in sync with the minio service image in docker-compose.yml. */
 export const MINIO_IMAGE = "bitnamilegacy/minio:2025.7.23-debian-12-r5";
 
+const STOCK_MINIO_PASSWORD = "minioadmin";
+
 async function setupLocalMinIO(autoYes: boolean) {
   // Docker pre-flight check
   try {
@@ -224,13 +226,22 @@ async function setupLocalMinIO(autoYes: boolean) {
     { encoding: "utf-8" }
   ).trim();
 
-  if (existing === "agent-fs-minio") {
+  const found = existing === "agent-fs-minio";
+  // Before v0.18.28, onboard gave the container MinIO's stock password and
+  // published its ports on every interface. Docker sets both at creation, so
+  // such a container is replaced. Its files stay in the data volume.
+  const recreate = found && readContainerCredentials().password === STOCK_MINIO_PASSWORD;
+
+  if (found) {
     console.log("Found existing MinIO container (agent-fs-minio).");
+  }
+  if (recreate) {
+    console.log("An earlier release created it. Onboard recreates it with its own password and keeps your files.");
   }
 
   // Confirm before Docker operations (unless -y)
   if (!autoYes) {
-    const action = existing === "agent-fs-minio" ? "start the existing" : "create a new";
+    const action = recreate ? "recreate the" : found ? "start the existing" : "create a new";
     process.stdout.write(`This will ${action} MinIO Docker container. Continue? [Y/n] `);
     const reader = Bun.stdin.stream().getReader();
     const { value } = await reader.read();
@@ -247,7 +258,7 @@ async function setupLocalMinIO(autoYes: boolean) {
 
   let credentials: MinioCredentials;
   try {
-    if (existing === "agent-fs-minio") {
+    if (found && !recreate) {
       // A container from an earlier onboard on a root-owned volume died at start.
       const image = execSync("docker inspect --format='{{.Config.Image}}' agent-fs-minio", {
         encoding: "utf-8",
@@ -264,7 +275,13 @@ async function setupLocalMinIO(autoYes: boolean) {
       // docker-compose.yml pins. Its own entrypoint starts the server on
       // 9000/9001 and creates MINIO_DEFAULT_BUCKETS on first start.
       credentials = { user: "minioadmin", password: randomBytes(24).toString("hex") };
+      if (recreate) {
+        assertMinioUsesDataVolume();
+        execSync("docker stop agent-fs-minio", { stdio: "inherit" });
+      }
+      // This also pulls the image, so a failed pull leaves the old container in place.
       chownMinioVolume();
+      if (recreate) execSync("docker rm agent-fs-minio", { stdio: "inherit" });
       execSync(
         "docker run -d --name agent-fs-minio " +
           "-p 127.0.0.1:9000:9000 -p 127.0.0.1:9001:9001 " +
@@ -319,6 +336,9 @@ async function setupLocalMinIO(autoYes: boolean) {
   setConfigValue("s3.secretAccessKey", credentials.password);
 
   console.log("MinIO configured.");
+  if (recreate) {
+    console.log("If the daemon is running, restart it: agent-fs daemon stop && agent-fs daemon start");
+  }
 }
 
 const MINIO_READY_TIMEOUT_MS = 30_000;
@@ -334,6 +354,22 @@ function chownMinioVolume() {
       `${MINIO_IMAGE} -R 1001 /bitnami/minio/data`,
     { stdio: "inherit" }
   );
+}
+
+/** Throws when the container keeps its files outside the volume that a new container mounts. */
+function assertMinioUsesDataVolume() {
+  const binds: string[] | null = JSON.parse(
+    execSync("docker inspect --format='{{json .HostConfig.Binds}}' agent-fs-minio", {
+      encoding: "utf-8",
+    })
+  );
+  if (!binds?.some((bind) => bind.startsWith("agent-fs-minio-data:"))) {
+    throw new Error(
+      "The agent-fs-minio container uses MinIO's stock password, and its files are not in the " +
+        "agent-fs-minio-data volume, so onboard cannot recreate it.\n" +
+        "Copy its files, remove the container, then run onboard again."
+    );
+  }
 }
 
 /**
@@ -398,7 +434,7 @@ function readContainerCredentials(): MinioCredentials {
       ?.slice(name.length + 1);
   return {
     user: value("MINIO_ROOT_USER") || "minioadmin",
-    password: value("MINIO_ROOT_PASSWORD") || "minioadmin",
+    password: value("MINIO_ROOT_PASSWORD") || STOCK_MINIO_PASSWORD,
   };
 }
 

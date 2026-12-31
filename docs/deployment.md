@@ -388,6 +388,18 @@ Environment variables win over this file, except `AGENT_FS_DEFAULT_ORG_ID` and `
 
 ## Upgrading
 
+### Local MinIO container from before 0.18.28
+
+`onboard` now gives its MinIO container a password of its own and publishes the ports on `127.0.0.1` only. Containers from before 0.18.28 have neither. To get both, run `onboard` again and restart the daemon:
+
+```bash
+agent-fs onboard
+agent-fs daemon stop
+agent-fs daemon start
+```
+
+`onboard` stops and removes the old container, creates a new one on the same `agent-fs-minio-data` volume, and saves the new password in `config.json`. Your files stay in the volume. If the old container keeps its files somewhere else, `onboard` stops with an error and does not change it.
+
 ### Automatic file path normalization
 
 Versions up to 0.15.x could store a path without its leading slash. For example, `notes.md` and `/notes.md` could exist as two different files. The server now changes every path to the `/` form before it uses it. When the daemon starts, it also rewrites the old bare paths in the database. You do not have to do anything.
