@@ -404,7 +404,17 @@ async function runMount(pathArg: string, opts: MountOpts): Promise<void> {
 
   // Child env: inherit parent env, then layer the helper-specific keys. We
   // never put the API key on argv (would leak via `ps`).
-  const childEnv = { ...process.env, ...spawnArgs.env };
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...spawnArgs.env };
+  if (mode === "local") {
+    // The helper prefers these to its --socket.
+    if (childEnv.AGENT_FS_API_URL) {
+      console.error(
+        `AGENT_FS_API_URL is set, but this mount uses the local daemon. For ${childEnv.AGENT_FS_API_URL}, pass --remote.`
+      );
+    }
+    delete childEnv.AGENT_FS_API_URL;
+    delete childEnv.AGENT_FS_API_KEY;
+  }
 
   if (opts.foreground) {
     const child = spawn(resolved.binPath, spawnArgs.argv, {
