@@ -88,6 +88,40 @@ describe.each(backends)("share bytes on the %s backend", (_, storage) => {
       expect(await conditional.text()).toBe(BYTES);
     });
 
+    test.each([
+      ["/pic.png", "cross-origin"],
+      ["/song.mp3", "cross-origin"],
+      ["/clip.mp4", "cross-origin"],
+      ["/doc.pdf", "same-origin"],
+      ["/page.html", "same-origin"],
+      // /raw does not serve these two.
+      ...(route === "download" ? [["/logo.svg", "same-origin"], ["/notes.md", "same-origin"]] : []),
+    ])("%s is %s, whole and in part", async (path, policy) => {
+      const { app, op } = await setup(storage());
+      await op({ op: "write", path, content: BYTES });
+      const { sharePath } = await op({ op: "share-create", path });
+      const whole = await app.request(`${sharePath}/${route}`);
+      expect(whole.status).toBe(200);
+      expect(whole.headers.get("cross-origin-resource-policy")).toBe(policy);
+      const part = await app.request(`${sharePath}/${route}`, { headers: { Range: "bytes=2-4" } });
+      // HTML on /raw is always whole.
+      expect(part.status).toBe(route === "raw" && path === "/page.html" ? 200 : 206);
+      expect(part.headers.get("cross-origin-resource-policy")).toBe(policy);
+    });
+
+    test("a password-protected image stays same-origin", async () => {
+      const { app, op } = await setup(storage());
+      await op({ op: "write", path: "/pic.png", content: BYTES });
+      const { sharePath, password } = await op({ op: "share-create", path: "/pic.png", generatePassword: true });
+      const unlocked = await app.request(`${sharePath}/unlock`, { method: "POST", body: new URLSearchParams({ password }) });
+      const Cookie = unlocked.headers.get("set-cookie")!.split(";")[0];
+      for (const range of [undefined, "bytes=2-4"]) {
+        const res = await app.request(`${sharePath}/${route}`, { headers: { Cookie, ...(range && { Range: range }) } });
+        expect(res.status).toBe(range ? 206 : 200);
+        expect(res.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+      }
+    });
+
     test.each(["bytes=2-4", "bytes=99-"])("a revoke during the storage read of %s releases nothing", async (range) => {
       const s3 = storage();
       const { app, op, share } = await setup(s3);
