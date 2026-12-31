@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
 import { expect, test, type Page } from "@playwright/test"
+import { serveMonaco } from "./support/monaco"
 
 // A tab opened before a deploy asks for a TextViewer chunk the new deploy no
 // longer serves. Before the fix the SPA fallback answered with index.html, so
@@ -13,13 +12,7 @@ async function installFixture(page: Page) {
     ]))
     localStorage.setItem("agent-fs-active-credential", "qa")
   })
-  // Serve Monaco's AMD assets locally instead of depending on its CDN.
-  await page.route("https://cdn.jsdelivr.net/**", async route => {
-    const path = new URL(route.request().url()).pathname.split("/min/")[1]
-    if (!path) return route.abort()
-    const body = await readFile(resolve("node_modules/monaco-editor/min", path))
-    await route.fulfill({ body, contentType: path.endsWith(".css") ? "text/css" : "text/javascript" })
-  })
+  await serveMonaco(page)
   await page.route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { serveMonaco } from "./support/monaco"
 
 const SHEET_ID = "7f1c2a4e-9b3d-4e61-8a0f-5c2d1e3b4a67"
 const BOARD_ID = "0d9b6e2a-3c41-4f8e-b7a5-91e2c6f0d384"
@@ -36,6 +37,7 @@ async function installFixture(page: Page, initial: string, swarmUrl: string | nu
     ]))
     localStorage.setItem("agent-fs-active-credential", "qa")
   })
+  await serveMonaco(page)
   await page.route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown

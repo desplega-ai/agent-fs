@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { serveMonaco } from "./support/monaco"
 
 // A long synthetic note with `<slug>`-style placeholders in prose, outside
 // code spans: the pattern that made the rich editor refuse whole files.
@@ -35,6 +36,7 @@ async function installFixture(page: Page): Promise<Fixture> {
     ]))
     localStorage.setItem("agent-fs-active-credential", "qa")
   })
+  await serveMonaco(page)
   await page.route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown

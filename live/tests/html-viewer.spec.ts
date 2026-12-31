@@ -1,6 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test"
-import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
+import { serveMonaco } from "./support/monaco"
 
 const html = "<!doctype html><title>QA page</title><h1 id=\"hello\">Hello from the page</h1>"
 
@@ -17,13 +16,7 @@ async function installFixture(
     ]))
     localStorage.setItem("agent-fs-active-credential", "qa")
   })
-  // Serve Monaco's AMD assets locally instead of depending on its CDN.
-  await page.route("https://cdn.jsdelivr.net/**", async route => {
-    const path = new URL(route.request().url()).pathname.split("/min/")[1]
-    if (!path) return route.abort()
-    const body = await readFile(resolve("node_modules/monaco-editor/min", path))
-    await route.fulfill({ body, contentType: path.endsWith(".css") ? "text/css" : "text/javascript" })
-  })
+  await serveMonaco(page)
   await page.route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown
