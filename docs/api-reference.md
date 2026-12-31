@@ -57,6 +57,8 @@ curl -X POST http://localhost:7433/auth/register \
   -d '{"email": "agent@example.com"}'
 ```
 
+An email can have at most 254 characters. A longer one gets `400 {"error":"VALIDATION_ERROR","field":"email"}`, here and in an invite.
+
 Set `AGENT_FS_REGISTER_ALLOWED_DOMAINS` (comma-separated, e.g. `acme.com,acme.io`) to restrict sign-ups by email domain. The domain after the last `@` must exactly match an entry, case-insensitive. Other domains get `403 {"error":"REGISTRATION_DOMAIN_NOT_ALLOWED"}`; an email with no domain gets `400 {"error":"VALIDATION_ERROR"}`. Unset means open registration.
 
 `agent-fs auth reset-key` rotates your own key while you still hold the current one — it calls `/auth/reset-key`, which sits behind the same auth middleware as every other endpoint, so it cannot help if the key is genuinely lost. It invalidates the old key immediately. An org admin can run `agent-fs member reset-key <email>` for a locked-out member, but the key that returns is scoped to the admin's org: it gives back access to that org only, never to the member's personal drive or other orgs, and the member's own keys are not touched. Nothing an org admin runs can rotate or replace a member's primary key. Keep a second unscoped key from `POST /auth/keys` as a backup: a user who loses every unscoped key cannot get one back through the API.
@@ -120,8 +122,8 @@ Drive member routes need drive `admin`, or `admin` of the owning org.
 | Method | Path | Who | Body | Response |
 |---|---|---|---|---|
 | `GET` | `/orgs` | self | none | `{"orgs":[...]}` with your `role` in each |
-| `POST` | `/orgs` | self | `{"name":"acme"}` | `201` with the new org |
-| `POST` | `/orgs/{orgId}/drives` | org admin | `{"name":"notes"}` | `201` with the new drive; you are its admin |
+| `POST` | `/orgs` | self | `{"name":"acme"}` (at most 255 chars) | `201` with the new org |
+| `POST` | `/orgs/{orgId}/drives` | org admin | `{"name":"notes"}` (at most 255 chars) | `201` with the new drive; you are its admin |
 | `POST` | `/orgs/{orgId}/members/invite` | org admin | `{"email","role","drives"?:[{"driveId","role"?}]}` | `{"ok":true,"status",...}`. `status: "pending"` carries `token`, and `acceptUrl` when the server has `AGENT_FS_APP_URL` |
 | `GET` | `/orgs/{orgId}/invites` | org admin | none | `{"invites":[...]}` |
 | `DELETE` | `/orgs/{orgId}/invites/{inviteId}` | org admin | none | `{"ok":true}` |

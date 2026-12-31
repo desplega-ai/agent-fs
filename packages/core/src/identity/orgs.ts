@@ -3,6 +3,7 @@ import { creationOrder, schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import { createDrive, describeDrives, findSoleAdminDrives, revokeSharesCreatedBy } from "./drives.js";
+import { assertName } from "./field-lengths.js";
 import { grantDriveRole, grantOrgRole } from "./grants.js";
 import { assertDriveInOrg, getUserDriveRole, getUserOrgRole } from "./rbac.js";
 import { createPendingInvite, revokeInvitesCreatedBy, revokeOpenInviteForEmail } from "./invites.js";
@@ -15,6 +16,7 @@ export async function createOrg(
   db: DB,
   params: { name: string; userId: string; isPersonal?: boolean }
 ): Promise<{ id: string; name: string }> {
+  assertName(params.name);
   return db.transaction(async (db) => {
     const id = crypto.randomUUID();
     const now = new Date();

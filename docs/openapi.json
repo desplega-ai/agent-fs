@@ -355,7 +355,8 @@
                 "properties": {
                   "email": {
                     "type": "string",
-                    "format": "email"
+                    "format": "email",
+                    "maxLength": 254
                   }
                 },
                 "required": [
@@ -397,7 +398,7 @@
             }
           },
           "400": {
-            "description": "VALIDATION_ERROR: email missing, or has no domain while AGENT_FS_REGISTER_ALLOWED_DOMAINS is set",
+            "description": "VALIDATION_ERROR: email missing, longer than 254 characters, or without a domain while AGENT_FS_REGISTER_ALLOWED_DOMAINS is set",
             "content": {
               "application/json": {
                 "schema": {

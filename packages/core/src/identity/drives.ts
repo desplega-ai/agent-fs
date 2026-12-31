@@ -2,6 +2,7 @@ import { eq, and, isNull, sql } from "drizzle-orm";
 import { creationOrder, schema } from "../db/index.js";
 import type { DB } from "../db/index.js";
 import { ValidationError } from "../errors.js";
+import { assertName } from "./field-lengths.js";
 import { getUserOrgRole } from "./rbac.js";
 import type { Role } from "./rbac.js";
 
@@ -19,6 +20,7 @@ export async function createDrive(
     creatorUserId?: string;
   }
 ): Promise<{ id: string; name: string }> {
+  assertName(params.name);
   return db.transaction(async (db) => {
     const id = crypto.randomUUID();
     const now = new Date();
