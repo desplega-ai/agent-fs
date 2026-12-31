@@ -197,12 +197,14 @@ export class Vfs {
   private listings = new Map<string, Listing>();
   private listingLoads = new Map<string, Promise<Listing>>();
   private content = new Map<string, Cached>();
-  private fetches = new Map<string, Promise<Uint8Array>>();
+  private fetches = new Map<string, { bytes: Promise<Uint8Array>; atStart: boolean }>();
   private contentBytes = 0;
   private dirty = new Map<string, Dirty>();
   // The drive version that the Mac last saw, per path: each upload sends it as If-Match.
   // 0 means "must not exist". A path with no entry uploads create-only as well.
   private base = new Map<string, number>();
+  /** File id -> the size in the last attributes that the Mac got. The server sets it with each reply. */
+  readonly toldSize = new Map<number, number>();
   // Stored files that a safe-save set aside: drive path -> the memory-only name of its stand-in.
   // The drive file does not move. The Mac does not see it under its own name, and its base stays,
   // so the file that the save puts there uploads against that base.
@@ -412,10 +414,13 @@ export class Vfs {
 
   // ---- data --------------------------------------------------------------
 
-  private async fetch(path: string, attr: Attr): Promise<Uint8Array> {
+  /** `atStart` is false for a READ further into the file: see `saw`. */
+  private async fetch(path: string, attr: Attr, atStart = true): Promise<Uint8Array> {
+    const told = this.toldSize.get(attr.id) ?? attr.size;
     const hit = this.content.get(path);
     // A cached copy stays valid while the drive still reports the same size + mtime.
     if (hit && hit.size === attr.size && hit.mtimeMs === attr.mtimeMs) {
+      if (!this.dirty.has(path)) this.saw(path, hit.bytes, hit.version, told, atStart);
       this.content.delete(path);
       this.content.set(path, hit);
       return hit.bytes;
@@ -424,24 +429,41 @@ export class Vfs {
     const key = `${path}\0${attr.size}\0${attr.mtimeMs}`;
     let load = this.fetches.get(key);
     if (!load) {
-      load = this.readIntact(path)
+      const own = { atStart: false } as { bytes: Promise<Uint8Array>; atStart: boolean };
+      own.bytes = this.readIntact(path)
         .then((res) => {
           // A download sets the base and the cache only if nothing happened to the path meanwhile:
           // a remove, a rename or a conflict unregisters it (forget), a buffer is from an older view,
           // and a download of a version older than the base (a save landed meanwhile) must not move it back.
-          const current = this.fetches.get(key) === load;
+          const current = this.fetches.get(key) === own;
           if (current && !this.dirty.has(path) && res.version >= (this.base.get(path) ?? 0)) {
-            this.base.set(path, res.version);
+            this.saw(path, res.bytes, res.version, told, own.atStart);
             this.remember(path, res.bytes, attr.mtimeMs, res.version);
           }
           return res.bytes;
         })
         .finally(() => {
-          if (this.fetches.get(key) === load) this.fetches.delete(key);
+          if (this.fetches.get(key) === own) this.fetches.delete(key);
         });
-      this.fetches.set(key, load);
+      this.fetches.set(key, (load = own));
     }
-    return load;
+    // One READ from the start of the file is enough, also when it joins a later one.
+    load.atStart ||= atStart;
+    return load.bytes;
+  }
+
+  /**
+   * The Mac gets these bytes, so its next save replaces this version. But it cuts or pads them to
+   * the size it was told before the READ, and the app can save that text. So when the size is another
+   * one, the base stays on an older version: that save becomes a conflict copy, until a READ from
+   * the start of the file fits. A later READ does not count: it can belong to the cut read, after
+   * the first reply told the Mac the new size.
+   */
+  private saw(path: string, bytes: Uint8Array, version: number, told: number, atStart: boolean): void {
+    const base = this.base.get(path);
+    if (version < (base ?? 0)) return;
+    if (bytes.length === told && (atStart || base === undefined)) this.base.set(path, version);
+    else if (base === undefined) this.base.set(path, Math.max(version - 1, 0));
   }
 
   /**
@@ -487,10 +509,15 @@ export class Vfs {
   }
 
   async read(path: string, offset: number, count: number): Promise<{ data: Uint8Array; eof: boolean; attr: Attr }> {
-    const attr = await this.attr(path);
+    let attr = await this.attr(path);
     if (attr.type === "directory") throw new FsError(NFS3ERR_ISDIR);
     const d = this.dirty.get(path);
-    const bytes = d ? d.buf.subarray(0, d.len) : await this.fetch(path, attr);
+    const bytes = d ? d.buf.subarray(0, d.len) : await this.fetch(path, attr, offset === 0);
+    if (!d && bytes.length !== attr.size) {
+      // An agent changed the file after its listing loaded. The next question must get the new size.
+      this.dropListing(parentOf(path));
+      attr = { ...attr, size: bytes.length };
+    }
     const end = Math.min(bytes.length, offset + count);
     const data = offset >= bytes.length ? new Uint8Array(0) : bytes.slice(offset, end);
     return { data, eof: end >= bytes.length, attr };
@@ -1044,6 +1071,7 @@ export class Vfs {
     if (id !== undefined && id !== ROOT_ID) {
       this.ids.delete(path);
       this.paths.delete(id);
+      this.toldSize.delete(id);
     }
   }
 
