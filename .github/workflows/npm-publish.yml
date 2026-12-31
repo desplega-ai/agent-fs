@@ -61,8 +61,7 @@ jobs:
 
   # ----------------------------------------------------------------------
   # 2. Build the Rust FUSE helper for each Linux target (musl-static).
-  #    Each job stages the binary into the matching sub-package directory
-  #    and uploads it as an artifact.
+  #    Each job uploads its binary, and only the binary, as an artifact.
   # ----------------------------------------------------------------------
   build-fuse:
     needs: validate
@@ -109,17 +108,18 @@ jobs:
              ${{ matrix.pkg_dir }}/bin/agent-fs-fuse
           chmod +x ${{ matrix.pkg_dir }}/bin/agent-fs-fuse
 
-      - name: Upload prepared sub-package
+      - name: Upload binary
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
           name: fuse-subpackage-${{ matrix.target }}
-          path: ${{ matrix.pkg_dir }}
+          path: ${{ matrix.pkg_dir }}/bin/agent-fs-fuse
           if-no-files-found: error
           retention-days: 7
 
   # ----------------------------------------------------------------------
   # 3. Publish each sub-package to npm. Must run BEFORE publish-main so that
-  #    `optionalDependencies` resolve cleanly for end-users.
+  #    `optionalDependencies` resolve cleanly for end-users. The binary comes
+  #    from build-fuse; package.json and README.md come from the checkout.
   # ----------------------------------------------------------------------
   publish-fuse-subpackages:
     needs: [validate, build-fuse]
@@ -145,18 +145,18 @@ jobs:
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: fuse-subpackage-x86_64-unknown-linux-musl
-          path: packages/fuse-helper-linux-x64
+          path: fuse-artifacts/linux-x64
 
       - name: Download linux-arm64 artifact
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: fuse-subpackage-aarch64-unknown-linux-musl
-          path: packages/fuse-helper-linux-arm64
+          path: fuse-artifacts/linux-arm64
 
-      - name: Restore +x on staged binaries
+      - name: Copy binaries into the sub-packages
         run: |
-          chmod +x packages/fuse-helper-linux-x64/bin/agent-fs-fuse
-          chmod +x packages/fuse-helper-linux-arm64/bin/agent-fs-fuse
+          install -m 755 fuse-artifacts/linux-x64/agent-fs-fuse packages/fuse-helper-linux-x64/bin/agent-fs-fuse
+          install -m 755 fuse-artifacts/linux-arm64/agent-fs-fuse packages/fuse-helper-linux-arm64/bin/agent-fs-fuse
 
       - name: Publish linux-x64 sub-package
         # `cd` into the package — npm 10+ parses a path like "packages/x" as a
@@ -171,7 +171,7 @@ jobs:
             exit 0
           fi
           for ATTEMPT in 1 2 3; do
-            if npm publish --provenance --access public; then
+            if npm publish --ignore-scripts --provenance --access public; then
               exit 0
             fi
             if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
@@ -194,7 +194,7 @@ jobs:
             exit 0
           fi
           for ATTEMPT in 1 2 3; do
-            if npm publish --provenance --access public; then
+            if npm publish --ignore-scripts --provenance --access public; then
               exit 0
             fi
             if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
@@ -230,13 +230,18 @@ jobs:
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: fuse-subpackage-x86_64-unknown-linux-musl
-          path: packages/fuse-helper-linux-x64
+          path: fuse-artifacts/linux-x64
 
       - name: Download linux-arm64 artifact
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: fuse-subpackage-aarch64-unknown-linux-musl
-          path: packages/fuse-helper-linux-arm64
+          path: fuse-artifacts/linux-arm64
+
+      - name: Copy binaries into the sub-packages
+        run: |
+          install -m 755 fuse-artifacts/linux-x64/agent-fs-fuse packages/fuse-helper-linux-x64/bin/agent-fs-fuse
+          install -m 755 fuse-artifacts/linux-arm64/agent-fs-fuse packages/fuse-helper-linux-arm64/bin/agent-fs-fuse
 
       - name: Compute manifest
         run: bun run packages/cli/scripts/build-fuse-manifest.ts
