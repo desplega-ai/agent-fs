@@ -38,6 +38,20 @@ import type {
 /** Mirrors the `disposition` param of the core `signed-url` op. */
 export type SignedUrlDisposition = "inline" | "attachment"
 
+/**
+ * A URL for bytes read into the page. An object URL has the app's origin, so it
+ * keeps a stored type only for plain media. SVG is a document that an <img>
+ * loads only under its own type, so it goes in a data: URL, which has no origin.
+ */
+async function storedBytesUrl(blob: Blob): Promise<string> {
+  if (/^image\/svg\+xml/i.test(blob.type)) {
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    return `data:image/svg+xml;base64,${btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""))}`
+  }
+  const isMedia = /^(image|audio|video)\/(?!.*xml)/i.test(blob.type)
+  return URL.createObjectURL(isMedia ? blob : new Blob([blob], { type: "application/octet-stream" }))
+}
+
 /** Result of the core `share-create` op. */
 export interface ShareCreateResult {
   id: string
@@ -568,8 +582,9 @@ export class AgentFsClient {
    * A URL the browser can load for `path`. Backends without presigned URLs
    * answer `signed-url` with an `app` link, which is the viewer page rather
    * than the bytes; those are read through the authenticated raw route into
-   * an object URL that the caller must revoke. `type` sets the object URL's
-   * type instead of the stored one, so a viewer loads only the type it renders.
+   * an object URL that the caller must revoke (for SVG a data: URL, where
+   * revoking does nothing). `type` sets the object URL's type instead of the
+   * stored one, so a viewer loads only the type it renders.
    */
   async fetchableUrl(
     orgId: string,
@@ -580,8 +595,10 @@ export class AgentFsClient {
     const result = await this.getSignedUrl(orgId, driveId, path, options)
     if (result.kind !== "app") return { url: result.url, expiresAt: result.expiresAt, objectUrl: false }
     const blob = await this.fetchRaw(orgId, driveId, path, { signal: options?.signal })
-    const typed = options?.type ? new Blob([blob], { type: options.type }) : blob
-    return { url: URL.createObjectURL(typed), expiresAt: "", objectUrl: true }
+    const url = options?.type
+      ? URL.createObjectURL(new Blob([blob], { type: options.type }))
+      : await storedBytesUrl(blob)
+    return { url, expiresAt: "", objectUrl: true }
   }
 
   /** Share links in `driveId` (or, with `scope: "mine"`, the caller's links across the org). */
