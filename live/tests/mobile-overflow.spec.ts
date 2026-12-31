@@ -1,7 +1,6 @@
 import { test, expect } from "@playwright/test"
-import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
 import type { editor as MonacoEditor } from "monaco-editor"
+import { serveMonaco } from "./support/monaco"
 
 const longLine = "A long raw preview line that should wrap within the available space. ".repeat(20)
 const markdown = [
@@ -23,13 +22,7 @@ test.beforeEach(async ({ page }) => {
     ]))
     localStorage.setItem("agent-fs-active-credential", "qa")
   })
-  // Serve Monaco's AMD assets locally instead of depending on its CDN.
-  await page.route("https://cdn.jsdelivr.net/**", async route => {
-    const path = new URL(route.request().url()).pathname.split("/min/")[1]
-    if (!path) return route.abort()
-    const body = await readFile(resolve("node_modules/monaco-editor/min", path))
-    await route.fulfill({ body, contentType: path.endsWith(".css") ? "text/css" : "text/javascript" })
-  })
+  await serveMonaco(page)
   await page.route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown

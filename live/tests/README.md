@@ -12,7 +12,8 @@ pnpm test:e2e
 
 The tests serve the production build and intercept API requests with local fixtures.
 They never connect to a live account. Monaco assets are served from the installed
-package instead of the CDN. To use a preinstalled Chromium, set
+package instead of the CDN: a spec that opens the source editor calls `serveMonaco` from
+`tests/support/monaco.ts`. The browser cannot reach the CDN, so a spec without it always fails. To use a preinstalled Chromium, set
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable.
 
 Coverage: document/pane widths at 360, 390 and 768 px, independent table and fenced

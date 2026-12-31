@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { injectHtmlCommentOverlay } from "../../packages/server/src/share/html-comment-overlay"
+import { serveMonaco } from "./support/monaco"
 
 const html = "<!doctype html><title>QA page</title><h1 id=\"hello\">Hello from the page</h1>"
 // A paragraph after the one a test selects: a triple-click runs to the start of the next block.
@@ -33,6 +34,7 @@ async function installFixture(page: Page, { features = ["share-links", "html-sit
     })
   }
   // On the context, so a tab the app opens gets the same fixture.
+  await serveMonaco(page.context())
   await page.context().route("http://fixture.test/**", async route => {
     const url = new URL(route.request().url())
     let json: unknown
