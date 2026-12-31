@@ -33,12 +33,13 @@ export function onboardCommand() {
     .option("--s3-access-key <key>", "S3 access key ID")
     .option("--s3-secret-key <key>", "S3 secret access key")
     .option("--s3-region <region>", "S3 region")
-    .option("--embeddings <provider>", "Embedding provider: openai, gemini, openrouter, cheaperinference, trustedrouter, local, none")
+    .option("--embeddings <provider>", "Embedding provider: openai, gemini, openrouter, cheaperinference, trustedrouter, aiapi-network, local, none")
     .option("--openai-key <key>", "OpenAI API key for embeddings")
     .option("--gemini-key <key>", "Gemini API key for embeddings")
     .option("--openrouter-key <key>", "OpenRouter API key for embeddings")
     .option("--cheaperinference-key <key>", "Cheaper Inference API key for embeddings")
     .option("--trustedrouter-key <key>", "TrustedRouter API key for embeddings")
+    .option("--aiapi-network-key <key>", "AI API (aiapi.network) key for embeddings")
     .option("--no-daemon", "No effect: onboard does not start the daemon")
     .action(async (opts) => {
       // Step 0: API mode
@@ -141,7 +142,7 @@ export function onboardCommand() {
 
 function configureEmbeddings(
   provider: string,
-  opts: { openaiKey?: string; geminiKey?: string; openrouterKey?: string; cheaperinferenceKey?: string; trustedrouterKey?: string }
+  opts: { openaiKey?: string; geminiKey?: string; openrouterKey?: string; cheaperinferenceKey?: string; trustedrouterKey?: string; aiapiNetworkKey?: string }
 ) {
   switch (provider) {
     case "openai":
@@ -184,6 +185,14 @@ function configureEmbeddings(
       }
       console.log("Embeddings: TrustedRouter (openai/text-embedding-3-small)");
       break;
+    case "aiapi-network":
+      setConfigValue("embedding.provider", "aiapi-network");
+      setConfigValue("embedding.model", "text-embedding-3-large");
+      if (opts.aiapiNetworkKey) {
+        setConfigValue("embedding.apiKey", opts.aiapiNetworkKey);
+      }
+      console.log("Embeddings: AI API (text-embedding-3-large)");
+      break;
     case "local":
       setConfigValue("embedding.provider", "local");
       console.log("Embeddings: local llama.cpp");
@@ -196,7 +205,7 @@ function configureEmbeddings(
       break;
     default:
       console.error(`Unknown embedding provider: ${provider}`);
-      console.error("Valid options: openai, gemini, openrouter, cheaperinference, trustedrouter, local, none");
+      console.error("Valid options: openai, gemini, openrouter, cheaperinference, trustedrouter, aiapi-network, local, none");
       process.exit(1);
   }
 }

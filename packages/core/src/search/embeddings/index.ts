@@ -107,6 +107,13 @@ export async function createEmbeddingProvider(
       const { TrustedRouterEmbeddingProvider } = await import("./trustedrouter.js");
       return new TrustedRouterEmbeddingProvider(config.apiKey, config.model || undefined);
     }
+    case "aiapi-network": {
+      if (!config.apiKey) {
+        throw new Error("AI API (aiapi.network) key required. Set embedding.apiKey in config or AIAPI_NETWORK_API_KEY with EMBEDDING_PROVIDER=aiapi-network.");
+      }
+      const { AiapiNetworkEmbeddingProvider } = await import("./aiapi-network.js");
+      return new AiapiNetworkEmbeddingProvider(config.apiKey, config.model || undefined);
+    }
     case "gemini": {
       if (!config.apiKey) {
         throw new Error("Gemini API key required. Set embedding.apiKey in config.");
@@ -137,6 +144,7 @@ export async function createEmbeddingProviderFromEnv(
       openrouter: process.env.OPENROUTER_API_KEY,
       cheaperinference: process.env.CHEAPER_INFERENCE_API_KEY,
       trustedrouter: process.env.TRUSTEDROUTER_API_KEY,
+      "aiapi-network": process.env.AIAPI_NETWORK_API_KEY,
     };
     try {
       return await createEmbeddingProvider({
@@ -173,6 +181,7 @@ export async function createEmbeddingProviderFromEnv(
   const providerEnvKey = config?.provider === "openrouter" ? process.env.OPENROUTER_API_KEY
     : config?.provider === "cheaperinference" ? process.env.CHEAPER_INFERENCE_API_KEY
     : config?.provider === "trustedrouter" ? process.env.TRUSTEDROUTER_API_KEY
+    : config?.provider === "aiapi-network" ? process.env.AIAPI_NETWORK_API_KEY
     : undefined;
   const configKey = config?.apiKey || providerEnvKey;
   if (config?.provider && config.provider !== "local" && configKey) {
