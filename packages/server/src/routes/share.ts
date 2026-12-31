@@ -46,6 +46,10 @@ import { renderMarkdownDocument } from "../share/markdown.js";
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const isTextPreview = ({ kind }: ShareFileType) => kind === "markdown" || kind === "text" || kind === "sniff";
 
+/** Other sites may embed media. A password link's bytes stay on this host. */
+const isCrossOriginMedia = ({ kind }: ShareFileType, share: ShareRecord) =>
+  share.passwordHash === null && (kind === "image" || kind === "video" || kind === "audio");
+
 function isNotFound(err: any): boolean {
   return err?.name === "NotFound" || err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404;
 }
@@ -317,6 +321,7 @@ export function shareRoutes(
 
     return streamObject(s3, key, shareContentType(type), contentDisposition("inline", filename), {
       embed: { pdf: type.kind === "pdf" },
+      crossOrigin: isCrossOriginMedia(type, share),
       range: rangeToServe(c.req),
       stillAllowed: async () => (await authorizeBytes(c)).ok,
     });
@@ -334,6 +339,7 @@ export function shareRoutes(
     const key = shareStorageKey(share);
     if (!key) return plain(404, "This file is no longer available");
     return streamObject(s3, key, shareContentType(type), contentDisposition("attachment", filenameOf(share)), {
+      crossOrigin: isCrossOriginMedia(type, share),
       range: rangeToServe(c.req),
       stillAllowed: async () => (await authorizeBytes(c)).ok,
     });
@@ -390,6 +396,8 @@ async function streamObject(
   disposition: string,
   opts: {
     embed?: { pdf?: boolean; csp?: string };
+    /** Let a page on another site load the bytes. */
+    crossOrigin?: boolean;
     /** The object, when the caller already read it. */
     bytes?: Uint8Array | null;
     maxBytes?: number;
@@ -431,7 +439,7 @@ async function streamObject(
         ...(size !== undefined && { "Content-Length": String(size) }),
         "Content-Disposition": disposition,
         "Content-Security-Policy": csp,
-        "Cross-Origin-Resource-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": opts.crossOrigin ? "cross-origin" : "same-origin",
         ...(embed && { "X-Frame-Options": "SAMEORIGIN" }),
       }),
     });
