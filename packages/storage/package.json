@@ -1,6 +1,6 @@
 {
   "name": "@desplega.ai/agent-fs-storage",
-  "version": "0.18.66",
+  "version": "0.18.67",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
