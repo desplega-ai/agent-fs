@@ -5,7 +5,7 @@ import { NotFoundError, ValidationError } from "../errors.js";
 import { createDrive, describeDrives, findSoleAdminDrives, revokeSharesCreatedBy } from "./drives.js";
 import { grantDriveRole, grantOrgRole } from "./grants.js";
 import { assertDriveInOrg, getUserDriveRole, getUserOrgRole } from "./rbac.js";
-import { createPendingInvite, revokeOpenInviteForEmail } from "./invites.js";
+import { createPendingInvite, revokeInvitesCreatedBy, revokeOpenInviteForEmail } from "./invites.js";
 import { ambiguousEmailError, resolveUserByEmail } from "./users.js";
 import { revokeGrantedKeys } from "./api-keys.js";
 import type { EmailUser } from "./users.js";
@@ -205,9 +205,11 @@ export async function updateOrgMemberRole(
         )
       )
       .run();
-    // Keys this user minted for others here were granted on their admin role.
+    // Keys this user minted for others here, and invites they sent, were
+    // granted on their admin role.
     if (existing.role === "admin" && params.role !== "admin") {
       await revokeGrantedKeys(db, { reason: "adminDemoted", orgId: params.orgId, userId: params.userId });
+      await revokeInvitesCreatedBy(db, { orgId: params.orgId, userId: params.userId });
     }
   });
 }
@@ -307,6 +309,7 @@ export async function removeOrgMember(
     // org, and any key they minted here for someone else as an admin.
     await revokeGrantedKeys(tx, { reason: "memberLeftOrg", orgId: params.orgId, userId: params.userId });
     await revokeSharesCreatedBy(tx, { orgId: params.orgId, userId: params.userId });
+    await revokeInvitesCreatedBy(tx, { orgId: params.orgId, userId: params.userId });
   });
 }
 

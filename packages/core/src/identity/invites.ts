@@ -5,6 +5,7 @@ import type { DB } from "../db/index.js";
 import { NotFoundError, PermissionDeniedError } from "../errors.js";
 import type { DriveGrant, MemberRole } from "./orgs.js";
 import { grantDriveRole, grantOrgRole } from "./grants.js";
+import { getUserOrgRole } from "./rbac.js";
 import { ambiguousEmailError, resolveUserByEmail } from "./users.js";
 
 /** How long an accept link stays valid. */
@@ -137,6 +138,19 @@ export async function revokeOpenInviteForEmail(db: DB, orgId: string, email: str
 }
 
 /**
+ * Invites are sent on an org admin role, so they end with it, the way the keys
+ * an admin mints for others do (revokeGrantedKeys). Call inside the transaction
+ * that demotes or removes the admin.
+ */
+export async function revokeInvitesCreatedBy(tx: DB, params: { orgId: string; userId: string }): Promise<void> {
+  await tx
+    .update(schema.orgInvites)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(schema.orgInvites.orgId, params.orgId), eq(schema.orgInvites.createdBy, params.userId), isOpen))
+    .run();
+}
+
+/**
  * Create a pending invite with a fresh accept token, replacing any open invite
  * for the same org and email. `drives` must already be validated against the
  * org (inviteToOrg does that).
@@ -177,7 +191,7 @@ export async function createPendingInvite(
   return { status: "pending", inviteId: id, email, token, expiresAt, drives: params.drives };
 }
 
-/** The open, unexpired invite for a token, or null. */
+/** The open, unexpired invite for a token, or null. Its creator must still be an admin of the org. */
 export async function getInviteByToken(db: DB, token: string): Promise<InviteRecord | null> {
   if (!TOKEN_RE.test(token)) return null;
   const row = await db
@@ -186,6 +200,9 @@ export async function getInviteByToken(db: DB, token: string): Promise<InviteRec
     .where(and(eq(schema.orgInvites.tokenHash, hashInviteToken(token)), isOpen))
     .get();
   if (!row || row.expiresAt.getTime() <= Date.now()) return null;
+  // Covers invites that revokeInvitesCreatedBy did not see: one stored just
+  // after the role ended, or one from a release before it existed.
+  if ((await getUserOrgRole(db, row.createdBy, row.orgId)) !== "admin") return null;
   return toRecord(row);
 }
 
