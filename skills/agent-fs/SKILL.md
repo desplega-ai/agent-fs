@@ -270,6 +270,9 @@ For Cheaper Inference text embeddings, set `EMBEDDING_PROVIDER=cheaperinference`
 For TrustedRouter text embeddings, set `EMBEDDING_PROVIDER=trustedrouter` and `EMBEDDING_API_KEY` (or `TRUSTEDROUTER_API_KEY`) on the server.
 `EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`; other models must support 768 dimensions. The same restart and re-embedding rules apply.
 
+For MartLLM text embeddings, set `EMBEDDING_PROVIDER=martllm` and `EMBEDDING_API_KEY` (or `MARTLLM_API_KEY`) on the server.
+`EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`; other models must support 768 dimensions. The same restart and re-embedding rules apply.
+
 `vec-search` scores are cosine similarity. The score scale depends on the model. A good match with nomic scores about 0.6. Ranking matters more than the absolute score. Every query returns its nearest files, so check their relevance before you trust a result. Hybrid `search` scores are ranks, scaled to 0 to 1: 1 means first in every list that can match the file. All three search ops return `tookMs`, the server time for the query. If the embedding provider returns an unusable vector, `search` and `vec-search` fail with `EMBEDDING_PROVIDER_ERROR` (HTTP 502). Check the provider configuration, then try again.
 
 `fts` accepts raw FTS5 syntax. Quote punctuation-bearing terms with FTS double quotes inside shell single quotes:

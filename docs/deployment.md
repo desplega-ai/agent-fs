@@ -227,9 +227,10 @@ Semantic search requires an embedding provider. Configure via environment variab
 | **OpenRouter** | `EMBEDDING_PROVIDER=openrouter` + `OPENROUTER_API_KEY` | Depends on model | Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
 | **Cheaper Inference** | `EMBEDDING_PROVIDER=cheaperinference` + `CHEAPER_INFERENCE_API_KEY` | Depends on model | OpenAI-compatible gateway. Defaults to `text-embedding-3-small`; requires 768-dimensional text embeddings. |
 | **TrustedRouter** | `EMBEDDING_PROVIDER=trustedrouter` + `TRUSTEDROUTER_API_KEY` | Depends on model | OpenAI-compatible router. Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
+| **MartLLM** | `EMBEDDING_PROVIDER=martllm` + `MARTLLM_API_KEY` | Depends on model | OpenAI-compatible model marketplace. Defaults to `openai/text-embedding-3-small`; requires 768-dimensional text embeddings. |
 | **Local** | None | Free | Runs nomic-embed-text-v1.5 on llama.cpp or EmbeddingGemma 2 on transformers.js. Requires a model download. |
 
-Priority: an explicit `EMBEDDING_PROVIDER` (`local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, or `trustedrouter`) > `OPENAI_API_KEY` > `GEMINI_API_KEY` > `config.json` > none (semantic search disabled). An explicit hosted provider takes its key from `EMBEDDING_API_KEY` or `config.json` first, then from its own API key variable. `OPENROUTER_API_KEY` alone does not select a provider; select OpenRouter through `EMBEDDING_PROVIDER` or `config.json`. The same applies to `CHEAPER_INFERENCE_API_KEY` and `TRUSTEDROUTER_API_KEY`.
+Priority: an explicit `EMBEDDING_PROVIDER` (`local`, `openai`, `gemini`, `openrouter`, `cheaperinference`, `trustedrouter`, or `martllm`) > `OPENAI_API_KEY` > `GEMINI_API_KEY` > `config.json` > none (semantic search disabled). An explicit hosted provider takes its key from `EMBEDDING_API_KEY` or `config.json` first, then from its own API key variable. `OPENROUTER_API_KEY` alone does not select a provider; select OpenRouter through `EMBEDDING_PROVIDER` or `config.json`. The same applies to `CHEAPER_INFERENCE_API_KEY`, `TRUSTEDROUTER_API_KEY` and `MARTLLM_API_KEY`.
 
 When `EMBEDDING_PROVIDER` names another provider than config.json, agent-fs does not use the model and API key from config.json. `EMBEDDING_MODEL` and `EMBEDDING_API_KEY` still apply.
 
@@ -308,6 +309,32 @@ The opt-in live test makes billable requests using `TRUSTEDROUTER_API_KEY`:
 
 ```bash
 AGENT_FS_TEST_TRUSTEDROUTER=1 bun test packages/core/src/__manual_tests__/trustedrouter.test.ts
+```
+
+### MartLLM
+
+[MartLLM](https://martllm.com) is an OpenAI-compatible marketplace of third-party model sellers. Create a key in the [dashboard](https://martllm.com/dashboard/keys).
+Set these variables on the agent-fs server (or local daemon):
+
+```bash
+EMBEDDING_PROVIDER=martllm
+EMBEDDING_MODEL=openai/text-embedding-3-small
+EMBEDDING_API_KEY=<your-martllm-key>
+```
+
+`MARTLLM_API_KEY` is also accepted when no embedding-specific key is configured.
+The provider uses `https://api.martllm.com/v1/embeddings` and requests float vectors with 768 dimensions.
+`EMBEDDING_MODEL` defaults to `openai/text-embedding-3-small`. You can set any other text embedding model from the [public model list](https://api.martllm.com/v1/models?type=embedding), but it must support 768-dimensional output; incompatible responses fail validation. Calls are charged to the account's prepaid balance.
+Restart after changing the provider or model. The existing background migration regenerates stored embeddings after a successful warmup. It may incur API charges; search can mix old and new vectors until the migration finishes.
+
+With Agent Swarm's Compose deployment, use `AGENT_FS_EMBEDDING_PROVIDER`, `AGENT_FS_EMBEDDING_MODEL`, and `AGENT_FS_EMBEDDING_API_KEY` instead. The agent-fs image must include MartLLM support.
+
+For CLI onboarding, use `agent-fs onboard --embeddings martllm --martllm-key <key>`. Configure a different model afterward with `agent-fs config set embedding.model <model>`.
+
+The opt-in live test makes billable requests using `MARTLLM_API_KEY`:
+
+```bash
+AGENT_FS_TEST_MARTLLM=1 bun test packages/core/src/__manual_tests__/martllm.test.ts
 ```
 
 ### Text embedding size cap
